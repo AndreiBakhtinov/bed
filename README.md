@@ -31,6 +31,10 @@ make lint    # lint rules
 make clean
 ```
 
+`make build` and `make run` embed the version from `git describe --tags --match 'v*' --dirty`
+(falling back to the `package.blood` version when no matching tag exists) and show it at the
+bottom left as `bed vX.Y.Z`.
+
 ## Start screen
 
 Until a file is opened, the Editor pane shows a structured quick-start guide instead of an empty

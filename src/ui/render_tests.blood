@@ -53,6 +53,7 @@ test "draw renders explorer, editor and git panels" {
     app.draw { mut v => draw(mut state, mut v) }
     assert app.contains("│ project")
     assert !app.contains("Explorer · project")
+    assert app.contains("bed ${VERSION}")
     assert app.contains("src")
     assert app.contains("main.blood")
     assert app.contains("Editor")

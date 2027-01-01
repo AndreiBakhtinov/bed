@@ -438,7 +438,7 @@ fn draw_status<Msg>(mut v: tui.View<Msg>, s: State, th: tui.Theme) {
     }
     v.row_keyed("status", width: .Fill, height: .fixed(1), gap: 1, padding: .x(1), background: th.sunken) { mut v =>
         v.rich { mut v =>
-            v.span("bed", tui.Style { foreground: th.title.foreground, attributes: th.title.attributes })
+            v.span("bed ${VERSION}", tui.Style { foreground: th.title.foreground, attributes: th.title.attributes })
             v.span("  ")
             v.span(mode_label, tui.Style { foreground: th.accent.foreground, attributes: th.accent.attributes | ui.tokens.ATTR_BOLD })
             if in_editor {

@@ -1,0 +1,6 @@
+/// Build-time version string. `make build` / `make run` temporarily replace the value with
+/// `git describe --tags --dirty` output (falling back to the package version without tags),
+/// then restore this committed fallback so the working tree stays clean.
+namespace bed
+
+pub const VERSION: str = "v0.1.0"
