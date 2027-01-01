@@ -260,7 +260,40 @@ pub fn selection_grid_text(grid: terminal.Grid, s: State) -> str {
     out
 }
 
+fn selection_cell_is_blank(cell: terminal.Cell) -> bool {
+    // Wide-character continuation cells are part of a visible glyph, not empty space.
+    if terminal.unpack_width(cell.a) == 0u8 {
+        return false
+    }
+    let glyph: u32 = terminal.unpack_glyph(cell.a)
+    glyph == 32u32 || glyph == 0u32
+}
+
+/// Rightmost non-blank cell inside the panel row, or `.None` for a blank row.
+fn selection_row_content_end(
+    grid: terminal.Grid, p: SelectionPaint, row: u64,
+) -> Option<u64> {
+    if p.x >= grid.cols || row >= grid.rows {
+        return .None
+    }
+    let right0: u64 = p.x + p.w - 1u64
+    let right: u64 = if right0 >= grid.cols { grid.cols - 1u64 } else { right0 }
+    let c: u64 = right
+    while true {
+        if !selection_cell_is_blank(terminal.cell(grid, c, row)) {
+            return .Some(c)
+        }
+        if c == p.x {
+            break
+        }
+        c -= 1u64
+    }
+    .None
+}
+
 /// Post-paint pass turning selected screen cells into reverse video inside the anchored panel.
+/// Only cells up to the last visible glyph on each row are highlighted, so empty padding and
+/// blank lines are not painted as selected.
 pub fn paint_selection_highlight(mut grid: terminal.Grid, p: SelectionPaint) {
     if !p.active || p.w == 0u64 || p.h == 0u64 {
         return
@@ -276,21 +309,30 @@ pub fn paint_selection_highlight(mut grid: terminal.Grid, p: SelectionPaint) {
         let changed: bool = false
         if x0 < grid.cols {
             let last_col: u64 = if x1 >= grid.cols { grid.cols - 1u64 } else { x1 }
-            for c in x0..=last_col {
-                let idx: u64 = r * grid.cols + c
-                let a: u64 = grid.next_a.get(idx)
-                let attr: terminal.Attr = terminal.unpack_attr(a)
-                if !terminal.attr_has(attr, terminal.ATTR_REVERSE) {
-                    let next_attr: terminal.Attr = terminal.attr_with(attr, terminal.ATTR_REVERSE)
-                    let na: u64 = terminal.pack_cell_a_flags(
-                        terminal.unpack_glyph(a),
-                        next_attr,
-                        terminal.unpack_width(a),
-                        terminal.unpack_flags(a),
-                    )
-                    grid.next_a.set(idx, na)
-                    changed = true
-                }
+            let content_end: Option<u64> = selection_row_content_end(grid, p, r)
+            match content_end {
+                .Some(last_content) => {
+                    let hi: u64 = if last_col > last_content { last_content } else { last_col }
+                    if hi >= x0 {
+                        for c in x0..=hi {
+                            let idx: u64 = r * grid.cols + c
+                            let a: u64 = grid.next_a.get(idx)
+                            let attr: terminal.Attr = terminal.unpack_attr(a)
+                            if !terminal.attr_has(attr, terminal.ATTR_REVERSE) {
+                                let next_attr: terminal.Attr = terminal.attr_with(attr, terminal.ATTR_REVERSE)
+                                let na: u64 = terminal.pack_cell_a_flags(
+                                    terminal.unpack_glyph(a),
+                                    next_attr,
+                                    terminal.unpack_width(a),
+                                    terminal.unpack_flags(a),
+                                )
+                                grid.next_a.set(idx, na)
+                                changed = true
+                            }
+                        }
+                    }
+                },
+                .None => (),
             }
         }
         if changed {

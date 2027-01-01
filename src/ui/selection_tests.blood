@@ -162,3 +162,27 @@ test "editor drag highlight excludes the line-number gutter" {
     let code_style: terminal.Style = terminal.cell_style(app.rt.grid, x + 7u64, y)
     assert terminal.attr_has(code_style.attr, terminal.ATTR_REVERSE)
 }
+
+test "mouse selection highlight skips trailing blank space and blank rows" {
+    let grid: terminal.Grid = terminal.new_grid(20u64, 3u64)
+    let _ = terminal.put_str(mut grid, 2u64, 0u64, "hello", terminal.default_style())
+    // Row 1 is blank; row 2 has text.
+    let _ = terminal.put_str(mut grid, 2u64, 2u64, "tail", terminal.default_style())
+    let s: State = render_state()
+    s.selection_begin(SELECTION_EXPLORER, 2u64, 0u64, 14u64, 3u64, 0u64, 2u64)
+    s.selection_update(2u64, 10u64)
+    let snap: SelectionPaint = selection_paint_of(s)
+    paint_selection_highlight(mut grid, snap)
+    let inside: terminal.Style = terminal.cell_style(grid, 2u64, 0u64)
+    assert terminal.attr_has(inside.attr, terminal.ATTR_REVERSE)
+    let last_text: terminal.Style = terminal.cell_style(grid, 6u64, 0u64)
+    assert terminal.attr_has(last_text.attr, terminal.ATTR_REVERSE)
+    let trailing_space: terminal.Style = terminal.cell_style(grid, 8u64, 0u64)
+    assert !terminal.attr_has(trailing_space.attr, terminal.ATTR_REVERSE)
+    let blank_row: terminal.Style = terminal.cell_style(grid, 3u64, 1u64)
+    assert !terminal.attr_has(blank_row.attr, terminal.ATTR_REVERSE)
+    let second_row_text: terminal.Style = terminal.cell_style(grid, 2u64, 2u64)
+    assert terminal.attr_has(second_row_text.attr, terminal.ATTR_REVERSE)
+    let second_row_trail: terminal.Style = terminal.cell_style(grid, 8u64, 2u64)
+    assert !terminal.attr_has(second_row_trail.attr, terminal.ATTR_REVERSE)
+}
