@@ -35,6 +35,18 @@ make clean
 (falling back to the `package.blood` version when no matching tag exists) and show it at the
 bottom left as `bed vX.Y.Z`.
 
+Release targets (require a clean worktree, an `origin` remote and run `check`, `test`, `lint` first):
+
+```sh
+make release-patch   # bump patch
+make release-minor   # bump minor
+make release-major   # bump major
+```
+
+Release targets determine the next version from the latest `vX.Y.Z` tag (or `v0.0.0` when there
+are no tags), create an annotated tag on `HEAD` and push it to `origin`. They do not modify or
+commit project files. Set `RELEASE_DRY_RUN=1` to print the computed tag without changing anything.
+
 ## Start screen
 
 Until a file is opened, the Editor pane shows a structured quick-start guide instead of an empty
