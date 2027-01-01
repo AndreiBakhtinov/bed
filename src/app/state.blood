@@ -1022,6 +1022,23 @@ pub fn State.focus_right(mut s: State) {
     }
 }
 
+/// Cycles keyboard focus between Explorer, Editor and Git panels (Tab / Shift-Tab).
+pub fn State.cycle_focus(mut s: State, forward: bool) {
+    s.focus = if forward {
+        match s.focus {
+            .Explorer => .Editor,
+            .Editor => .Git,
+            .Git => .Explorer,
+        }
+    } else {
+        match s.focus {
+            .Explorer => .Git,
+            .Editor => .Explorer,
+            .Git => .Editor,
+        }
+    }
+}
+
 /// Commits the selected panel and switches to panel interaction mode.
 pub fn State.enter_panel(mut s: State) {
     s.mode = .Panel

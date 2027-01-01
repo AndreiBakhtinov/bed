@@ -35,8 +35,9 @@ to return to panel selection.
 
 | Keys | Action |
 |---|---|
-| `h` / `←`, `l` / `→` | Select panel (Explorer → Editor → Git, clamped at edges) |
+| `h` / `←`, `l` / `→` | Select panel (Explorer → Editor → Git, clamped at edges; in Git panel `h` selects History — use `←` to leave it) |
 | `Enter`, `j` | Commit selection and work in that panel |
+| `Tab` / `Shift-Tab` | Cycle keyboard focus between Explorer, Editor and Git panels |
 | `~` / `` ` `` | Open centered terminal overlay (works in any non-input mode) |
 | `Alt+F` | Open fuzzy file finder (works outside editor Insert/Command input) |
 | `?` | Toggle key help overlay |
@@ -59,8 +60,8 @@ bottom bar. In the Editor, the line-number/diff gutter is excluded from the copi
 | `Enter` | In Git History, open centered commit-details overlay |
 | `g g` / `G` | Jump to top / bottom |
 | `/` | Search in Explorer (file names) or Git History (tags / commit messages) |
-| `c` / `h` | In the Git panel, switch directly to **Changes** / **History** |
-| `Tab` | In the Git panel, toggle between **Changes** and **History** (also before activation, in PANES mode) |
+| `c` / `h` | In the Git panel, switch directly to **Changes** / **History** (also in PANES mode) |
+| `↓` | In the Git panel, toggle between **Changes** and **History** (also in PANES mode) |
 | `r` | Reload tree and Git status/history (Git also auto-refreshes on panel focus/Tab/terminal close) |
 | `?` | Toggle key help overlay |
 | `q` | Quit |
@@ -73,7 +74,8 @@ for recent commits reachable from `HEAD`
 (newest first, up to 200 commits; an unborn branch shows `no commits`). History is grouped into
 date sections (`── 2026-01-01 · 3 commits`) with a sticky current-date header while scrolling
 and tags rendered as compact yellow pills next to the
-short hash before the summary. Press `c` for Changes or `h` for History (`Tab` still toggles); `j`/`k`, `g g`/`G`
+short hash before the summary. Press `c` for Changes, `h` for History, or `↓` to toggle the sections
+(these work in PANES mode too); `j`/`k`, `g g`/`G`
 and scrolling apply to the selected section. In the Git panel `/` opens a History search over tags
 and commit messages (case-insensitive; whitespace-separated terms must all match, across tags and
 the commit message); `↑`/`↓` move matches, `Enter` opens the selected commit, and `Esc` closes the
@@ -94,7 +96,7 @@ tags are rendered as bright yellow pills in the metadata and in the history list
 `Esc`, `Enter` or `q`.
 The snapshot (changes, history and the editor diff baseline) refreshes automatically when
 closing the terminal overlay, when the app regains terminal focus, when entering the Git panel,
-and whenever `Tab` switches sections. The event loop also polls a cheap Git metadata fingerprint
+and whenever panel focus or the Git section changes. The event loop also polls a cheap Git metadata fingerprint
 (`HEAD`, current branch ref, `packed-refs`, `index`) every 500 ms, so external commits, checkouts
 and staging updates appear automatically; a slower 5 s poll refreshes worktree-only status without
 walking commit history. History is reloaded only when Git metadata changes, and `r` performs a full

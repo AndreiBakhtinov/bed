@@ -358,6 +358,32 @@ pub fn on_event(mut s: State, ev: terminal.Event) -> tui.Action needs { std.sys.
         }
         return .Redraw
     }
+    if code == terminal.KEY_TAB && !editor_input {
+        let forward: bool = (mods & terminal.MOD_SHIFT) == 0u8
+        s.pending_g = false
+        s.cycle_focus(forward)
+        if s.focus is .Git {
+            s.refresh_git()
+        }
+        return .Redraw
+    }
+    if s.focus is .Git {
+        if code == 'c' {
+            s.refresh_git()
+            s.select_git_section(.Changes)
+            return .Redraw
+        }
+        if code == 'h' {
+            s.refresh_git()
+            s.select_git_section(.History)
+            return .Redraw
+        }
+        if code == terminal.KEY_DOWN {
+            s.refresh_git()
+            s.toggle_git_section()
+            return .Redraw
+        }
+    }
     if s.mode is .Panes {
         if code == 'q' {
             return .Quit
@@ -375,11 +401,6 @@ pub fn on_event(mut s: State, ev: terminal.Event) -> tui.Action needs { std.sys.
             if s.focus is .Git {
                 s.refresh_git()
             }
-            return .Redraw
-        }
-        if code == terminal.KEY_TAB && s.focus is .Git {
-            s.refresh_git()
-            s.toggle_git_section()
             return .Redraw
         }
         if (code == 'z' || code == 'Z') && s.focus is .Explorer {
@@ -411,11 +432,6 @@ pub fn on_event(mut s: State, ev: terminal.Event) -> tui.Action needs { std.sys.
         s.leave_panel()
         return .Redraw
     }
-    if code == terminal.KEY_TAB && s.focus is .Git {
-        s.refresh_git()
-        s.toggle_git_section()
-        return .Redraw
-    }
     if code == '/' && s.focus is .Git {
         s.open_git_search()
         return .Redraw
@@ -432,16 +448,6 @@ pub fn on_event(mut s: State, ev: terminal.Event) -> tui.Action needs { std.sys.
             s.sync_preview()
             return .Redraw
         }
-        return .Redraw
-    }
-    if code == 'c' && s.focus is .Git {
-        s.refresh_git()
-        s.select_git_section(.Changes)
-        return .Redraw
-    }
-    if code == 'h' && s.focus is .Git {
-        s.refresh_git()
-        s.select_git_section(.History)
         return .Redraw
     }
     if s.focus is .Explorer && (code == 'z' || code == 'Z') {

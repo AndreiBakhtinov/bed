@@ -70,7 +70,7 @@ test "pane selection with h/l, Enter commits, Escape returns" {
         assert s.mode is .Panes
         assert s.focus is .Git
 
-        let _ = on_event(mut s, key_event('h'))
+        let _ = on_event(mut s, key_event(terminal.KEY_LEFT))
         assert s.focus is .Editor
         let _ = on_event(mut s, key_event('h'))
         assert s.focus is .Explorer
@@ -187,7 +187,7 @@ test "tilde opens terminal from explorer and git panels" {
     }
 }
 
-test "git panel Tab toggles changes/history and navigates each section" {
+test "git panel down and c keys navigate changes and history sections" {
     provide { std.sys.SystemFs } {
         let s: State = sample_state()
         s.mode = .Panel
@@ -196,7 +196,7 @@ test "git panel Tab toggles changes/history and navigates each section" {
         let _ = on_event(mut s, key_event('j'))
         assert s.git_sel == 1u64
 
-        let _ = on_event(mut s, key_event(terminal.KEY_TAB))
+        let _ = on_event(mut s, key_event(terminal.KEY_DOWN))
         assert s.git_section is .History
         let _ = on_event(mut s, key_event('j'))
         assert s.git_history_sel == 1u64
@@ -221,7 +221,7 @@ test "git panel Tab toggles changes/history and navigates each section" {
         assert s.git_history_sel == 0u64
         assert s.git_history_scroll == 1u64
 
-        let _ = on_event(mut s, key_event(terminal.KEY_TAB))
+        let _ = on_event(mut s, key_event('c'))
         assert s.git_section is .Changes
         let _ = on_event(mut s, key_event('k'))
         assert s.git_sel == 0u64
@@ -760,22 +760,63 @@ test "explorer z collapses all folders and Z expands all" {
     }
 }
 
-test "git panel Tab toggles sections in PANES mode without activation" {
+test "git panel sections use down and c/h in PANES mode without activation" {
     provide { std.sys.SystemFs } {
         let s: State = sample_state()
         s.mode = .Panes
         s.focus = .Git
         s.git_section = .Changes
-        let _ = on_event(mut s, key_event(terminal.KEY_TAB))
+        let _ = on_event(mut s, key_event(terminal.KEY_DOWN))
         assert s.mode is .Panes
         assert s.git_section is .History
-        let _ = on_event(mut s, key_event(terminal.KEY_TAB))
+        let _ = on_event(mut s, key_event('c'))
         assert s.mode is .Panes
         assert s.git_section is .Changes
-
-        s.focus = .Editor
-        let _ = on_event(mut s, key_event(terminal.KEY_TAB))
+        let _ = on_event(mut s, key_event('h'))
+        assert s.mode is .Panes
+        assert s.git_section is .History
+        let _ = on_event(mut s, key_event('c'))
         assert s.git_section is .Changes
+    }
+}
+
+test "Tab cycles panels in PANES and PANEL modes" {
+    provide { std.sys.SystemFs } {
+        let s: State = sample_state()
+        s.mode = .Panes
+        s.focus = .Explorer
+        let _ = on_event(mut s, key_event(terminal.KEY_TAB))
+        assert s.mode is .Panes
+        assert s.focus is .Editor
+        let _ = on_event(mut s, key_event(terminal.KEY_TAB))
+        assert s.focus is .Git
+        let _ = on_event(mut s, key_event(terminal.KEY_TAB))
+        assert s.focus is .Explorer
+
+        let shift_tab: terminal.Event = terminal.Event.Key {
+            code: terminal.KEY_TAB,
+            mods: terminal.MOD_SHIFT,
+            kind: terminal.KEY_PRESS,
+        }
+        let _ = on_event(mut s, shift_tab)
+        assert s.focus is .Git
+
+        s.mode = .Panel
+        s.focus = .Explorer
+        let _ = on_event(mut s, key_event(terminal.KEY_TAB))
+        assert s.mode is .Panel
+        assert s.focus is .Editor
+        let _ = on_event(mut s, key_event(terminal.KEY_TAB))
+        assert s.focus is .Git
+        let _ = on_event(mut s, key_event(terminal.KEY_TAB))
+        assert s.focus is .Explorer
+
+        // Tab still switches panels after navigating/folding inside Explorer in PANEL mode.
+        let _ = on_event(mut s, key_event('h'))
+        let _ = on_event(mut s, key_event('l'))
+        let _ = on_event(mut s, key_event(terminal.KEY_TAB))
+        assert s.mode is .Panel
+        assert s.focus is .Editor
     }
 }
 
