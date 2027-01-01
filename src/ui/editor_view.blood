@@ -216,26 +216,8 @@ fn blank_gutter(num_w: u64) -> str {
 /// Computes the editor text wrap width from the screen width using visible panel weights.
 /// Hidden side panels transfer their 3-unit weight to the editor (the total remains 11).
 pub fn editor_wrap_cols(cols: u16, total_lines: u64, s: State) -> u64 {
-    let c: u64 = cols.to_u64()
-    let w0: u64 = if s.explorer_visible { 3u64 } else { 0u64 }
-    let w2: u64 = if s.git_visible { 3u64 } else { 0u64 }
-    let w1: u64 = 11u64 - w0 - w2
-    let b0: u64 = (c * w0) / 11u64
-    let b1: u64 = (c * w1) / 11u64
-    let b2: u64 = (c * w2) / 11u64
-    let r0: u64 = (c * w0) % 11u64
-    let r1: u64 = (c * w1) % 11u64
-    let r2: u64 = (c * w2) % 11u64
-    let extra: u64 = c - b0 - b1 - b2
-    let e1: u64 = b1
-    if extra > 0u64 {
-        let p0: bool = r0 >= r1
-        let p2: bool = r2 > r1
-        let rank: u64 = (if p0 { 1u64 } else { 0u64 }) + (if p2 { 1u64 } else { 0u64 })
-        if rank < extra {
-            e1 += 1u64
-        }
-    }
+    let (_, ed_w, _) = panel_widths(s, cols)
+    let e1: u64 = ed_w.to_u64()
     let content: u64 = if e1 > 4u64 { e1 - 4u64 } else { 1u64 }
     let gutter: u64 = number_width(total_lines) + 4u64
     if content > gutter { content - gutter } else { 1u64 }
@@ -551,7 +533,7 @@ fn editor_title(s: State) -> str {
     out
 }
 
-pub fn draw_editor<Msg>(mut v: tui.View<Msg>, s: State, th: tui.Theme) {
+pub fn draw_editor<Msg>(mut v: tui.View<Msg>, s: State, th: tui.Theme, width: u16) {
     let active: bool = s.focus is .Editor
     let border = if active { th.border_focus } else { th.border }
     let title: str = editor_title(s)
@@ -560,7 +542,7 @@ pub fn draw_editor<Msg>(mut v: tui.View<Msg>, s: State, th: tui.Theme) {
         "editor",
         title,
         tui.Box {
-            width: tui.Sizing.fill_weight(editor_panel_weight(s)),
+            width: tui.Sizing.fixed(width),
             height: .Fill,
             border: .Rounded,
             border_color: border,

@@ -185,7 +185,7 @@ fn root_dir_name(root: str) -> str {
     root[i..end].clone()
 }
 
-fn draw_explorer<Msg>(mut v: tui.View<Msg>, s: State, th: tui.Theme) {
+fn draw_explorer<Msg>(mut v: tui.View<Msg>, s: State, th: tui.Theme, width: u16) {
     let active: bool = s.focus is .Explorer
     let border = if active { th.border_focus } else { th.border }
     let dir_name: str = root_dir_name(s.root)
@@ -196,7 +196,7 @@ fn draw_explorer<Msg>(mut v: tui.View<Msg>, s: State, th: tui.Theme) {
         "explorer",
         title,
         tui.Box {
-            width: tui.Sizing.fill_weight(3u8),
+            width: tui.Sizing.fixed(width),
             height: .Fill,
             border: .Rounded,
             border_color: border,
@@ -258,7 +258,7 @@ fn draw_explorer<Msg>(mut v: tui.View<Msg>, s: State, th: tui.Theme) {
     }
 }
 
-fn draw_git<Msg>(mut v: tui.View<Msg>, s: State, th: tui.Theme) {
+fn draw_git<Msg>(mut v: tui.View<Msg>, s: State, th: tui.Theme, width: u16) {
     let active: bool = s.focus is .Git
     let border = if active { th.border_focus } else { th.border }
     let title: str = if s.git.available && s.git.branch.len() > 0 {
@@ -271,7 +271,7 @@ fn draw_git<Msg>(mut v: tui.View<Msg>, s: State, th: tui.Theme) {
         "git",
         title,
         tui.Box {
-            width: tui.Sizing.fill_weight(3u8),
+            width: tui.Sizing.fixed(width),
             height: .Fill,
             border: .Rounded,
             border_color: border,
@@ -609,16 +609,76 @@ fn draw_help<Msg>(mut v: tui.View<Msg>) {
     }
 }
 
-/// Editor panel width weight; hidden side panels give their 3-unit share to the editor.
-pub fn editor_panel_weight(s: State) -> u8 {
-    let w: u8 = 5u8
-    if !s.explorer_visible {
-        w += 3u8
+/// Explorer stays compact on wide terminals; extra width goes to the editor.
+pub const EXPLORER_MAX_WIDTH: u16 = 28u16;
+
+/// Computes `(explorer, editor, git)` panel widths for the current visibility using the
+/// 3:5:3 fill weights and largest-remainder rounding, capping Explorer at `EXPLORER_MAX_WIDTH`.
+pub fn panel_widths(s: State, cols: u16) -> (u16, u16, u16) {
+    let c: u64 = cols.to_u64()
+    if c == 0u64 {
+        return (0u16, 0u16, 0u16)
     }
-    if !s.git_visible {
-        w += 3u8
+    let w0: u64 = if s.explorer_visible { 3u64 } else { 0u64 }
+    let w2: u64 = if s.git_visible { 3u64 } else { 0u64 }
+    let w1: u64 = 11u64 - w0 - w2
+    let b0: u64 = (c * w0) / 11u64
+    let b1: u64 = (c * w1) / 11u64
+    let b2: u64 = (c * w2) / 11u64
+    let r0: u64 = (c * w0) % 11u64
+    let r1: u64 = (c * w1) % 11u64
+    let r2: u64 = (c * w2) % 11u64
+    let x0: u64 = b0
+    let x1: u64 = b1
+    let x2: u64 = b2
+    let extra: u64 = c - b0 - b1 - b2
+    let used0: bool = false
+    let used1: bool = false
+    let used2: bool = false
+    let left: u64 = extra
+    while left > 0u64 {
+        let pick: u8 = 255u8
+        let best: u64 = 0u64
+        let found: bool = false
+        if w0 > 0u64 && !used0 && (!found || r0 > best) {
+            pick = 0u8
+            best = r0
+            found = true
+        }
+        if w1 > 0u64 && !used1 && (!found || r1 > best) {
+            pick = 1u8
+            best = r1
+            found = true
+        }
+        if w2 > 0u64 && !used2 && (!found || r2 > best) {
+            pick = 2u8
+            best = r2
+            found = true
+        }
+        if !found {
+            break
+        }
+        if pick == 0u8 {
+            x0 += 1u64
+            used0 = true
+        } else if pick == 1u8 {
+            x1 += 1u64
+            used1 = true
+        } else {
+            x2 += 1u64
+            used2 = true
+        }
+        left -= 1u64
     }
-    w
+    let cap: u64 = EXPLORER_MAX_WIDTH.to_u64()
+    if x0 > cap {
+        x1 += x0 - cap
+        x0 = cap
+    }
+    let e_w: u16 = if x0 > 65535u64 { 65535u16 } else { x0.to_u16() }
+    let ed_w: u16 = if x1 > 65535u64 { 65535u16 } else { x1.to_u16() }
+    let g_w: u16 = if x2 > 65535u64 { 65535u16 } else { x2.to_u16() }
+    (e_w, ed_w, g_w)
 }
 
 fn min_u64(a: u64, b: u64) -> u64 {
@@ -645,6 +705,7 @@ pub fn draw(mut s: State, mut v: tui.View<Msg>) {
     }
     let wrap_cols: u64 = editor_wrap_cols(v.width(), total_lines, s)
     s.editor.prepare_view(list_h, wrap_cols)
+    let (exp_w, ed_w, git_w) = panel_widths(s, v.width())
     let (term_rows, full_term_cols) = terminal_content_size(v.width(), v.height())
     let term_cols: u64 = terminal_grid_cols(full_term_cols, s.terminal)
     s.terminal.resize_grid(term_rows, term_cols)
@@ -652,11 +713,11 @@ pub fn draw(mut s: State, mut v: tui.View<Msg>) {
     v.col(width: .Fill, height: .Fill, background: th.base) { mut v =>
         v.row(width: .Fill, height: .Fill) { mut v =>
             if s.explorer_visible {
-                draw_explorer(mut v, s, th)
+                draw_explorer(mut v, s, th, exp_w)
             }
-            draw_editor(mut v, s, th)
+            draw_editor(mut v, s, th, ed_w)
             if s.git_visible {
-                draw_git(mut v, s, th)
+                draw_git(mut v, s, th, git_w)
             }
         }
         draw_status(mut v, s, th)

@@ -496,7 +496,8 @@ test "file modal overlay renders editable centered editor with syntax tones" {
 test "panel toggles hide side panels and give their width weight to editor" {
     let state: State = render_state()
     state.focus = .Editor
-    assert editor_panel_weight(state) == 5u8
+    let (ew0, edw0, gw0) = panel_widths(state, 120u16)
+    assert ew0 == 28u16 && edw0 == 59u16 && gw0 == 33u16
     let wrap_all: u64 = editor_wrap_cols(120u16, 10u64, state)
     let state_no_git: State = render_state()
     state_no_git.git_visible = false
@@ -514,7 +515,8 @@ test "panel toggles hide side panels and give their width weight to editor" {
     assert app.contains("Editor")
 
     state.explorer_visible = false
-    assert editor_panel_weight(state) == 8u8
+    let (ew1, edw1, gw1) = panel_widths(state, 120u16)
+    assert ew1 == 0u16 && edw1 == 87u16 && gw1 == 33u16
     let app2 = headless(120u16, 24u16)
     app2.draw { mut v => draw(mut state, mut v) }
     assert !app2.contains("Explorer · project")
@@ -523,7 +525,8 @@ test "panel toggles hide side panels and give their width weight to editor" {
 
     state.explorer_visible = true
     state.git_visible = false
-    assert editor_panel_weight(state) == 8u8
+    let (ew2, edw2, gw2) = panel_widths(state, 120u16)
+    assert ew2 == 28u16 && edw2 == 92u16 && gw2 == 0u16
     let app3 = headless(120u16, 24u16)
     app3.draw { mut v => draw(mut state, mut v) }
     assert app3.contains("Explorer · project")
@@ -532,7 +535,8 @@ test "panel toggles hide side panels and give their width weight to editor" {
 
     state.explorer_visible = false
     state.git_visible = false
-    assert editor_panel_weight(state) == 11u8
+    let (ew3, edw3, gw3) = panel_widths(state, 120u16)
+    assert ew3 == 0u16 && edw3 == 120u16 && gw3 == 0u16
     let app4 = headless(120u16, 24u16)
     app4.draw { mut v => draw(mut state, mut v) }
     assert !app4.contains("Explorer · project")
