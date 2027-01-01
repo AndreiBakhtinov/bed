@@ -194,6 +194,17 @@ pub fn load_tree(root: str) -> TreeData needs { std.sys.Fs } {
     TreeData { nodes: sort_tree_nodes(nodes), truncated: truncated }
 }
 
+/// Set of every directory path in `nodes` (used for the default folded Explorer).
+pub fn all_folder_paths(nodes: [Node]) -> std.Set<str> {
+    let out: std.Set<str> = std.Set.new()
+    for i in 0..nodes.len() {
+        if nodes[i].is_dir {
+            let _ = out.insert(nodes[i].path.clone())
+        }
+    }
+    out
+}
+
 /// Rebuilds the visible row list: a collapsed directory hides its whole subtree.
 pub fn rebuild_visible(nodes: [Node], collapsed: std.Set<str>) -> Vec<u64> {
     let out: Vec<u64> = Vec.with_capacity(nodes.len())

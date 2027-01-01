@@ -308,8 +308,9 @@ test "git history renders date sections and tag pills" {
     assert app.contains("rc")
     assert app.contains("ship")
     let ansi: str = app.ansi_str()
-    // tag pill uses Helix warn yellow #ffcd1c
+    // tag pill uses Helix warn yellow text on a muted raised background
     assert std.text.contains(ansi, "255;205;28")
+    assert std.text.contains(ansi, "69;40;89")
 }
 
 test "commit diff tracks line numbers and emphasizes changed spans" {
@@ -467,4 +468,28 @@ test "explorer search shows prompt and filters file names only" {
     app2.draw { mut v => draw(mut state, mut v) }
     assert app2.contains("/bloodzzz")
     assert app2.contains("no matches")
+}
+
+test "State.open starts with all folders folded" {
+    provide { std.sys.SystemEnv, std.sys.SystemFs } {
+        let td: std.r#test.TempDir = std.r#test.TempDir.with_prefix("bed-fold-default")?
+        defer std.r#test.TempDir.close_quiet(move td)
+        let root: str = std.r#test.TempDir.path(td)
+        std.sys.Fs.make_dir_all(std.path.join(root, "src/ui"))?
+        std.sys.Fs.write(std.path.join(root, "src/main.blood"), [65u8])?
+        std.sys.Fs.write(std.path.join(root, "src/ui/render.blood"), [65u8])?
+        std.sys.Fs.write(std.path.join(root, "README.md"), [66u8])?
+        let s: State = State.open(root)
+        assert s.collapsed.contains_str("src")
+        assert s.collapsed.contains_str("src/ui")
+        // Top-level directories and files are visible; children are hidden.
+        assert s.visible.len() == 2u64
+        let first: Node = s.nodes[s.visible[0u64]]
+        assert first.is_dir && first.path == "src"
+        let second: Node = s.nodes[s.visible[1u64]]
+        assert !second.is_dir && second.path == "README.md"
+        // Expanding all restores nested rows.
+        s.toggle_all_folder_folds()
+        assert s.visible.len() == 5u64
+    }
 }

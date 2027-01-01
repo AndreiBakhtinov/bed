@@ -394,9 +394,9 @@ bed/
 
 - No filesystem or Git I/O while drawing; a frame renders only cached model data, and only the
   visible list rows are emitted (cost depends on terminal height, not project size).
-- Explorer shows all project files immediately (hidden and `.gitignore`-ignored paths included),
-  skips `.git`, sorts folders first with case-insensitive natural names, and bounds cached entries
-  at `MAX_NODES`.
+- Explorer shows all project files (hidden and `.gitignore`-ignored paths included) and starts
+  with every folder folded; `l`/`Enter` expands a folder and `z` toggles all folds. It skips `.git`,
+  sorts folders first with case-insensitive natural names, and bounds cached entries at `MAX_NODES`.
 - Git status works without shelling out; outside a repository the panel degrades gracefully.
 - Headless tests cover folding, scrolling, navigation, pane switching, help state and rendering.
 - Roadmap and performance gates: [`PLAN.md`](PLAN.md).

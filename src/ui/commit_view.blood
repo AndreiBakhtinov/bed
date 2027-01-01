@@ -892,9 +892,9 @@ pub fn draw_commit_overlay<Msg>(mut v: tui.View<Msg>, mut s: State, th: tui.Them
                             v.span(
                                 " ${tags[ti]} ",
                                 tui.Style {
-                                    foreground: th.sunken,
-                                    background: th.warn.foreground,
-                                    attributes: ui.tokens.ATTR_BOLD,
+                                    foreground: th.warn.foreground,
+                                    background: th.raised,
+                                    attributes: 0u16,
                                 },
                             )
                         }

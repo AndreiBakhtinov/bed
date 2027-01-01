@@ -137,9 +137,9 @@ fn draw_git_commit_row<Msg>(
             v.span(
                 " ${commit.tags[i]} ",
                 tui.Style {
-                    foreground: th.base,
-                    background: th.warn.foreground,
-                    attributes: ui.tokens.ATTR_BOLD,
+                    foreground: th.warn.foreground,
+                    background: th.raised,
+                    attributes: 0u16,
                 },
             )
         }

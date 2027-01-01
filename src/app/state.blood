@@ -111,7 +111,7 @@ pub fn State.open(root_arg: str) -> State needs { std.sys.Fs } {
         std.sys.IoError { .. } => root_arg.clone()
     }
     let tree: TreeData = load_tree(root)
-    let collapsed: std.Set<str> = std.Set.new()
+    let collapsed: std.Set<str> = all_folder_paths(tree.nodes)
     let visible: Vec<u64> = rebuild_visible(tree.nodes, collapsed)
     let git: GitInfo = load_git(root) ?? unavailable()
     State {
@@ -1083,14 +1083,7 @@ pub fn State.set_all_folder_folds(mut s: State, folded: bool) {
     }
     let selected: Option<u64> = s.explorer_node_at(s.tree_sel)
     if folded {
-        let next: std.Set<str> = std.Set.new()
-        for i in 0..s.nodes.len() {
-            let n: Node = s.nodes[i]
-            if n.is_dir {
-                let _ = next.insert(n.path.clone())
-            }
-        }
-        s.collapsed = next
+        s.collapsed = all_folder_paths(s.nodes)
     } else {
         s.collapsed = std.Set.new()
     }
