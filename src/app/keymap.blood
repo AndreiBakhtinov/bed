@@ -435,7 +435,7 @@ pub fn on_event(mut s: State, ev: terminal.Event) -> tui.Action needs { std.sys.
         return .Redraw
     }
     if s.focus is .Explorer && (code == 'z' || code == 'Z') {
-        s.set_all_folder_folds(code == 'z')
+        s.toggle_all_folder_folds()
         s.sync_preview()
         return .Redraw
     }

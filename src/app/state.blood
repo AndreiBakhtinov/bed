@@ -1088,6 +1088,22 @@ pub fn State.set_all_folder_folds(mut s: State, folded: bool) {
     s.tree_scroll = fit_scroll(s.tree_sel, s.tree_scroll, tn, s.list_h)
 }
 
+/// Toggles all folders: expands them when every directory is collapsed, otherwise collapses all.
+pub fn State.toggle_all_folder_folds(mut s: State) {
+    let any_dir: bool = false
+    let all_collapsed: bool = true
+    for i in 0..s.nodes.len() {
+        let n: Node = s.nodes[i]
+        if n.is_dir {
+            any_dir = true
+            if !s.collapsed.contains_str(n.path) {
+                all_collapsed = false
+            }
+        }
+    }
+    s.set_all_folder_folds(!(any_dir && all_collapsed))
+}
+
 pub fn State.collapse_or_parent(mut s: State) {
     if s.tree_search_open || !(s.focus is .Explorer) || s.tree_sel >= s.visible.len() {
         return

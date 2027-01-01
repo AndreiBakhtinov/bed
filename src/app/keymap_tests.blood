@@ -747,10 +747,15 @@ test "explorer z collapses all folders and Z expands all" {
         assert s.visible.len() == 2u64
         assert s.selected_path() == "src"
 
-        let _ = on_event(mut s, key_event('Z'))
+        let _ = on_event(mut s, key_event('z'))
         assert !s.collapsed.contains_str("src")
         assert !s.collapsed.contains_str("src/ui")
         assert s.visible.len() == 5u64
         assert s.selected_path() == "src"
+
+        let _ = on_event(mut s, key_event('z'))
+        assert s.visible.len() == 2u64
+        let _ = on_event(mut s, key_event('Z'))
+        assert s.visible.len() == 5u64
     }
 }
