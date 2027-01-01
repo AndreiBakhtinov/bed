@@ -374,6 +374,81 @@ fn FinderWorker.close(move w: FinderWorker) {
     }
 }
 
+struct GrepWorker {
+    thread: Option<std.sys.Thread<GrepOutcome>>,
+    busy: bool,
+    inflight_serial: u64,
+}
+
+fn GrepWorker.new() -> GrepWorker {
+    GrepWorker {
+        thread: .None,
+        busy: false,
+        inflight_serial: 0u64,
+    }
+}
+
+fn GrepWorker.is_busy(w: GrepWorker) -> bool {
+    w.busy
+}
+
+fn GrepWorker.install(
+    mut w: GrepWorker, move handle: std.sys.Thread<GrepOutcome>, serial: u64,
+) {
+    let old: Option<std.sys.Thread<GrepOutcome>> = std.mem.replace<Option<std.sys.Thread<GrepOutcome>>>(
+        mut w.thread, .Some(handle),
+    )
+    match old {
+        .Some(previous) => {
+            let _ = std.sys.Thread.join(move previous)
+        },
+        .None => (),
+    }
+    w.inflight_serial = serial
+    w.busy = true
+}
+
+fn GrepWorker.poll_results(mut w: GrepWorker, mut s: State) -> bool {
+    if !w.busy {
+        return false
+    }
+    let taken: Option<std.sys.Thread<GrepOutcome>> = std.mem.replace<Option<std.sys.Thread<GrepOutcome>>>(
+        mut w.thread, .None,
+    )
+    let .Some(handle) = taken else {
+        w.busy = false
+        return false
+    }
+    if !std.sys.Thread.is_finished(handle) {
+        w.install(move handle, w.inflight_serial);
+        return false
+    }
+    let out: GrepOutcome = std.sys.Thread.join(move handle)
+    let serial: u64 = out.serial
+    w.inflight_serial = 0u64
+    w.busy = false
+    if serial == s.grep_serial {
+        s.grep_apply_outcome(move out)
+        s.grep_requested = false
+        s.grep_searching = false
+        return true
+    }
+    if !s.grep_requested {
+        s.grep_searching = false
+    }
+    false
+}
+
+fn GrepWorker.close(move w: GrepWorker) {
+    let GrepWorker { thread, .. } = w
+    match thread {
+        .Some(handle) => {
+            let _ = std.sys.Thread.join(move handle)
+        },
+        .None => (),
+    }
+}
+
 struct HostSession {
     item: u64,
     pty: pty.Pty,
@@ -704,6 +779,7 @@ fn run_loop_with_pty(
     mut state: State,
     mut probe: ProbeWorker,
     mut finder: FinderWorker,
+    mut grep: GrepWorker,
     mut lsp: LspHost,
     mut hub: SessionHub,
     mut rt: tui.Runtime<Msg>,
@@ -884,7 +960,7 @@ fn run_loop_with_pty(
             let diff: u64 = wait_until - now_wait
             let capped: u64 = if diff > 60_000_000_000u64 { 60_000_000_000u64 } else { diff }
             let probe_capped: u64 = if probe.is_busy() && capped > 25_000_000u64 { 25_000_000u64 } else { capped }
-            let finder_capped: u64 = if finder.is_busy() && probe_capped > 10_000_000u64 { 10_000_000u64 } else { probe_capped }
+            let finder_capped: u64 = if (finder.is_busy() || grep.is_busy()) && probe_capped > 10_000_000u64 { 10_000_000u64 } else { probe_capped }
             let bg_capped: u64 = if hub.has_background_alive(active_item) && finder_capped > 100_000_000u64 {
                 100_000_000u64
             } else {
@@ -1064,6 +1140,32 @@ fn run_loop_with_pty(
                     },
                 }
             }
+            if grep.poll_results(mut state) {
+                rt.mark_dirty()
+            }
+            if !grep.is_busy() && state.grep_requested {
+                state.grep_requested = false
+                let job: GrepJob = GrepJob {
+                    serial: state.grep_serial,
+                    root: state.root.clone(),
+                    query: state.grep_query.clone(),
+                    files: state.grep_files.clone(),
+                }
+                let serial: u64 = job.serial
+                let spawned_grep = std.sys.Thread.spawn(
+                    move job, std.sys.Thread.Options {}, grep_worker,
+                )
+                match spawned_grep {
+                    .Ok(handle) => {
+                        grep.install(move handle, serial)
+                        state.grep_searching = true
+                    },
+                    .Err(_) => {
+                        state.grep_sync_refresh()
+                        rt.mark_dirty()
+                    },
+                }
+            }
             if probe.poll_results(mut state.terminal) {
                 rt.mark_dirty()
             }
@@ -1174,12 +1276,15 @@ pub fn run_app(
     state.terminal.running = true
     state.terminal.exited = false
     state.finder_defer_search = true
+    state.grep_defer_search = true
     let probe: ProbeWorker = ProbeWorker.new()
     let finder: FinderWorker = FinderWorker.new()
+    let grep: GrepWorker = GrepWorker.new()
     let lsp: LspHost = LspHost.new()
-    let status: i32 = run_loop_with_pty(mut state, mut probe, mut finder, mut lsp, mut hub, mut rt, mut h, wake)
+    let status: i32 = run_loop_with_pty(mut state, mut probe, mut finder, mut grep, mut lsp, mut hub, mut rt, mut h, wake)
     lsp.close(mut state)
     finder.close()
+    grep.close()
     probe.close()
     hub.close()
     let hc: i32 = terminal.Host.close(move h)

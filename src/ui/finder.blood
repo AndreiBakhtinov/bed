@@ -117,33 +117,47 @@ fn finder_after_query_change(mut s: State) {
     }
 }
 
-pub fn State.open_finder(mut s: State) {
-    s.finder_open = true
-    s.finder_query = ""
-    s.finder_sel = 0u64
-    s.finder_scroll = 0u64
-    s.finder_results = Vec.new()
-    s.finder_files = Vec.new()
-    s.finder_paths = Vec.new()
-    s.finder_file_gen += 1u64
-    s.finder_serial += 1u64
-    s.finder_requested = false
-    s.finder_searching = false
-    for i in 0..s.nodes.len() {
-        let node: Node = s.nodes[i]
-        if !node.is_dir {
-            s.finder_files.push(i)
-            s.finder_paths.push(node.path.clone())
-        }
-    }
-    fill_finder_initial(mut s)
-}
-
 pub fn State.close_finder(mut s: State) {
     s.finder_open = false
     s.finder_requested = false
     s.finder_searching = false
     s.finder_serial += 1u64
+}
+
+/// Re-enters the Files mode of the unified picker, preserving its query/results.
+pub fn State.finder_activate(mut s: State) {
+    s.finder_open = true
+    s.finder_requested = false
+    s.finder_searching = false
+    s.finder_serial += 1u64
+    if s.finder_files.len() == 0u64 {
+        s.finder_results = Vec.new()
+        for i in 0..s.nodes.len() {
+            let node: Node = s.nodes[i]
+            if !node.is_dir {
+                s.finder_files.push(i)
+                s.finder_paths.push(node.path.clone())
+            }
+        }
+        s.finder_file_gen += 1u64
+    }
+    let query: str = std.text.trim(s.finder_query)
+    if query.len() == 0u64 {
+        fill_finder_initial(mut s)
+    } else if s.finder_defer_search {
+        s.finder_requested = true
+        s.finder_searching = true
+    } else {
+        refresh_finder_results_sync(mut s)
+    }
+    let n: u64 = s.finder_results.len()
+    if n == 0u64 {
+        s.finder_sel = 0u64
+        s.finder_scroll = 0u64
+    } else if s.finder_sel >= n {
+        s.finder_sel = n - 1u64
+    }
+    clamp_finder_scroll(mut s)
 }
 
 pub fn State.finder_push(mut s: State, text: str) {
@@ -259,32 +273,6 @@ fn finder_highlight_with(
     out
 }
 
-pub fn finder_overlay_size(cols: u16, rows: u16) -> (u16, u16) {
-    let c: u64 = cols.to_u64()
-    let r: u64 = rows.to_u64()
-    let max_w: u64 = if c > 2u64 { c - 2u64 } else { c }
-    let max_h: u64 = if r > 2u64 { r - 2u64 } else { r }
-    let want_w: u64 = (c * 4u64) / 5u64
-    let want_h: u64 = (r * 4u64) / 5u64
-    let w0: u64 = if want_w > max_w {
-        max_w
-    } else if want_w < 40u64 && max_w >= 40u64 {
-        40u64
-    } else {
-        want_w
-    }
-    let h0: u64 = if want_h > max_h {
-        max_h
-    } else if want_h < 10u64 && max_h >= 10u64 {
-        10u64
-    } else {
-        want_h
-    }
-    let w: u64 = if w0 < 1u64 { 1u64 } else { w0 }
-    let h: u64 = if h0 < 1u64 { 1u64 } else { h0 }
-    (w.to_u16(), h.to_u16())
-}
-
 fn finder_hl_range(positions: [u64], start: u64, end: u64) -> bool {
     for i in 0..positions.len() {
         let p: u64 = positions[i]
@@ -328,7 +316,7 @@ pub fn draw_finder_overlay<Msg>(mut v: tui.View<Msg>, mut s: State, th: tui.Them
     if !s.finder_open {
         return
     }
-    let (ow, oh) = finder_overlay_size(v.width(), v.height())
+    let (ow, oh) = picker_overlay_size(v.width(), v.height(), 80u64, 80u64, 40u64, 10u64)
     let inner_h: u64 = if oh.to_u64() > 4u64 { oh.to_u64() - 4u64 } else { 0u64 }
     let body_h: u64 = if inner_h > 2u64 { inner_h - 2u64 } else { 0u64 }
     s.finder_viewport_h = body_h
@@ -364,10 +352,10 @@ pub fn draw_finder_overlay<Msg>(mut v: tui.View<Msg>, mut s: State, th: tui.Them
     ) { mut v =>
         if inner_h > 0u64 {
             v.row_keyed("finder-head", width: .Fill, height: .fixed(1), padding: .x(1), background: th.raised) { mut v =>
-                v.text("Files", foreground: th.title.foreground, attributes: th.title.attributes, bold: true)
+                picker_tabs(mut v, false, th)
                 v.spacer(.Fill, .fixed(1))
                 v.text(
-                    "Esc close · Enter open · ↑/↓ move",
+                    "Tab files/content · Esc close · Enter open · ↑/↓ move",
                     foreground: th.quiet.foreground,
                     attributes: th.quiet.attributes,
                 )

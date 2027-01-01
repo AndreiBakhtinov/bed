@@ -1,0 +1,570 @@
+/// Project-wide content grep: background worker, previewable picker results and navigation.
+namespace bed
+
+pub const MAX_GREP_RESULTS: u64 = 500u64
+pub const MAX_GREP_FILE_BYTES: u64 = 1_048_576u64
+
+pub struct GrepHit {
+    pub path: str
+    pub row: u64
+    pub col: u64
+    pub len: u64
+    pub line: str
+    pub prev: str = ""
+    pub next: str = ""
+    pub has_prev: bool = false
+    pub has_next: bool = false
+}
+
+pub struct GrepJob {
+    pub serial: u64
+    pub root: str
+    pub query: str
+    pub files: Vec<str>
+}
+
+pub struct GrepOutcome {
+    pub serial: u64
+    pub hits: Vec<GrepHit>
+    pub truncated: bool
+    pub scanned: u64
+}
+
+fn grep_has_upper(text: str) -> bool {
+    for i in 0..text.len() {
+        let b: u8 = text.byte(i)
+        if b >= 'A' && b <= 'Z' {
+            return true
+        }
+    }
+    false
+}
+
+fn grep_find_once(hay: str, needle: str) -> Option<u64> {
+    let res: Option<u64> = try {
+        .Some(hay.find(needle)?)
+    } catch {
+        NotFound {} => .None,
+    }
+    res
+}
+
+fn grep_read_bounded(path: str) -> Option<str> needs { std.sys.Fs } {
+    let st: std.sys.Stat = try {
+        std.sys.Fs.lstat(path)?
+    } catch {
+        std.sys.IoError { .. } => return .None,
+    }
+    if st.len > MAX_GREP_FILE_BYTES {
+        return .None
+    }
+    let res: Option<str> = try {
+        .Some(std.sys.Fs.read_text(path)?)
+    } catch {
+        std.sys.IoError { .. } => .None,
+        std.Malformed { .. } => .None,
+    }
+    res
+}
+
+/// Background worker: scans project files for a literal smart-case query.
+pub fn grep_worker(move job: GrepJob) -> GrepOutcome needs { std.sys.Fs } {
+    let hits: Vec<GrepHit> = Vec.new()
+    let query: str = std.text.trim(job.query)
+    let scanned: u64 = 0u64
+    let truncated: bool = false
+    if query.len() == 0u64 {
+        return GrepOutcome {
+            serial: job.serial, hits: hits, truncated: false, scanned: 0u64,
+        }
+    }
+    let sensitive: bool = grep_has_upper(query)
+    let needle: str = if sensitive { query.clone() } else { std.text.ascii_lower_str(query) }
+    let nlen: u64 = needle.len()
+    for fi in 0..job.files.len() {
+        if hits.len() >= MAX_GREP_RESULTS {
+            truncated = true
+            break
+        }
+        let rel: str = job.files[fi]
+        let full: str = std.path.join(job.root, rel)
+        let text_opt: Option<str> = grep_read_bounded(full)
+        let .Some(text) = text_opt else { continue }
+        scanned += 1u64
+        let lines: Vec<str> = std.text.split(text, "\n")
+        let i: u64 = 0u64
+        while i < lines.len() {
+            if hits.len() >= MAX_GREP_RESULTS {
+                truncated = true
+                break
+            }
+            let line: str = lines[i]
+            if line.len() >= nlen {
+                let hay: str = if sensitive { line.clone() } else { std.text.ascii_lower_str(line) }
+                match grep_find_once(hay, needle) {
+                    .Some(col) => {
+                        let prev: str = if i > 0u64 { lines[i - 1u64].clone() } else { "" }
+                        let has_next: bool = i + 1u64 < lines.len()
+                        let next: str = if has_next { lines[i + 1u64].clone() } else { "" }
+                        hits.push(GrepHit {
+                            path: rel.clone(),
+                            row: i,
+                            col: col,
+                            len: nlen,
+                            line: line.clone(),
+                            prev: prev,
+                            next: next,
+                            has_prev: i > 0u64,
+                            has_next: has_next,
+                        })
+                    },
+                    .None => (),
+                }
+            }
+            i += 1u64
+        }
+    }
+    GrepOutcome {
+        serial: job.serial,
+        hits: hits,
+        truncated: truncated,
+        scanned: scanned,
+    }
+}
+
+pub fn State.grep_apply_outcome(mut s: State, move out: GrepOutcome) {
+    s.grep_results = out.hits
+    s.grep_truncated = out.truncated
+    s.grep_scanned = out.scanned
+    let n: u64 = s.grep_results.len()
+    if n == 0u64 {
+        s.grep_sel = 0u64
+        s.grep_scroll = 0u64
+    } else if s.grep_sel >= n {
+        s.grep_sel = n - 1u64
+    }
+}
+
+pub fn State.open_grep(mut s: State) {
+    s.grep_open = true
+    s.grep_query = ""
+    s.grep_sel = 0u64
+    s.grep_scroll = 0u64
+    s.grep_results = Vec.new()
+    s.grep_files = Vec.new()
+    s.grep_serial += 1u64
+    s.grep_requested = false
+    s.grep_searching = false
+    s.grep_truncated = false
+    s.grep_scanned = 0u64
+    for i in 0..s.nodes.len() {
+        let node: Node = s.nodes[i]
+        if !node.is_dir {
+            s.grep_files.push(node.path.clone())
+        }
+    }
+}
+
+pub fn State.close_grep(mut s: State) {
+    s.grep_open = false
+    s.grep_requested = false
+    s.grep_searching = false
+    s.grep_serial += 1u64
+    s.grep_results = Vec.new()
+}
+
+/// Re-enters the Content mode of the unified picker, preserving its query/results.
+pub fn State.grep_activate(mut s: State) needs { std.sys.Fs } {
+    s.grep_open = true
+    s.grep_requested = false
+    s.grep_searching = false
+    s.grep_serial += 1u64
+    if s.grep_files.len() == 0u64 {
+        s.grep_results = Vec.new()
+        for i in 0..s.nodes.len() {
+            let node: Node = s.nodes[i]
+            if !node.is_dir {
+                s.grep_files.push(node.path.clone())
+            }
+        }
+    }
+    let query: str = std.text.trim(s.grep_query)
+    if query.len() == 0u64 {
+        s.grep_results = Vec.new()
+        s.grep_truncated = false
+        s.grep_scanned = 0u64
+        s.grep_sel = 0u64
+        s.grep_scroll = 0u64
+    } else if s.grep_defer_search {
+        s.grep_requested = true
+        s.grep_searching = true
+    } else {
+        s.grep_sync_refresh()
+    }
+    let n: u64 = s.grep_results.len()
+    if n == 0u64 {
+        s.grep_sel = 0u64
+        s.grep_scroll = 0u64
+    } else if s.grep_sel >= n {
+        s.grep_sel = n - 1u64
+    }
+    clamp_grep_scroll(mut s)
+}
+
+pub fn State.grep_sync_refresh(mut s: State) needs { std.sys.Fs } {
+    let query: str = std.text.trim(s.grep_query)
+    if query.len() == 0u64 {
+        s.grep_results = Vec.new()
+        s.grep_truncated = false
+        s.grep_scanned = 0u64
+        s.grep_sel = 0u64
+        s.grep_scroll = 0u64
+    } else {
+        let job: GrepJob = GrepJob {
+            serial: s.grep_serial,
+            root: s.root.clone(),
+            query: s.grep_query.clone(),
+            files: s.grep_files.clone(),
+        }
+        let out: GrepOutcome = grep_worker(move job)
+        s.grep_apply_outcome(move out)
+    }
+    s.grep_requested = false
+    s.grep_searching = false
+}
+
+fn grep_after_query_change(mut s: State) needs { std.sys.Fs } {
+    s.grep_sel = 0u64
+    s.grep_scroll = 0u64
+    s.grep_serial += 1u64
+    let query: str = std.text.trim(s.grep_query)
+    if query.len() == 0u64 {
+        s.grep_results = Vec.new()
+        s.grep_truncated = false
+        s.grep_scanned = 0u64
+        s.grep_requested = false
+        s.grep_searching = false
+    } else if s.grep_defer_search {
+        s.grep_requested = true
+        s.grep_searching = true
+    } else {
+        s.grep_sync_refresh()
+    }
+}
+
+pub fn State.grep_push(mut s: State, text: str) needs { std.sys.Fs } {
+    if !s.grep_open {
+        return
+    }
+    s.grep_query.push(text)
+    grep_after_query_change(mut s)
+}
+
+pub fn State.grep_backspace(mut s: State) needs { std.sys.Fs } {
+    if !s.grep_open {
+        return
+    }
+    let n: u64 = s.grep_query.len()
+    if n == 0u64 {
+        return
+    }
+    let prev: u64 = Buffer.prev_boundary(s.grep_query, n)
+    s.grep_query = s.grep_query[0u64..prev].clone()
+    grep_after_query_change(mut s)
+}
+
+pub fn State.grep_clear(mut s: State) needs { std.sys.Fs } {
+    if !s.grep_open || s.grep_query.len() == 0u64 {
+        return
+    }
+    s.grep_query = ""
+    grep_after_query_change(mut s)
+}
+
+fn clamp_grep_scroll(mut s: State) {
+    let h: u64 = if s.grep_viewport_h > 0u64 { s.grep_viewport_h } else { 1u64 }
+    s.grep_scroll = fit_scroll(s.grep_sel, s.grep_scroll, s.grep_results.len(), h)
+}
+
+pub fn State.grep_move(mut s: State, down: bool) {
+    if !s.grep_open || s.grep_results.len() == 0u64 {
+        return
+    }
+    let n: u64 = s.grep_results.len()
+    if down {
+        if s.grep_sel + 1u64 < n {
+            s.grep_sel += 1u64
+        }
+    } else if s.grep_sel > 0u64 {
+        s.grep_sel -= 1u64
+    }
+    clamp_grep_scroll(mut s)
+}
+
+pub fn State.grep_page(mut s: State, down: bool) {
+    if !s.grep_open || s.grep_results.len() == 0u64 {
+        return
+    }
+    let n: u64 = s.grep_results.len()
+    let page: u64 = if s.grep_viewport_h > 1u64 { s.grep_viewport_h - 1u64 } else { 8u64 }
+    if down {
+        let target: u64 = s.grep_sel + page
+        s.grep_sel = if target >= n { n - 1u64 } else { target }
+    } else {
+        s.grep_sel = if page >= s.grep_sel { 0u64 } else { s.grep_sel - page }
+    }
+    clamp_grep_scroll(mut s)
+}
+
+pub fn State.grep_accept(mut s: State) needs { std.sys.Fs } {
+    if !s.grep_open || s.grep_requested || s.grep_searching {
+        return
+    }
+    if s.grep_sel >= s.grep_results.len() {
+        s.close_grep()
+        return
+    }
+    let hit: GrepHit = s.grep_results[s.grep_sel]
+    let rel: str = hit.path.clone()
+    let hit_row: u64 = hit.row
+    let hit_col: u64 = hit.col
+    let full: str = std.path.join(s.root, rel)
+    s.close_grep()
+    match s.editor.open_path(full) {
+        .Some(msg) => {
+            s.editor.message = msg
+        },
+        .None => {
+            load_git_base(mut s.editor, s.root)
+            sync_diff(mut s.editor)
+            if s.editor.buffer.lines.len() > 0u64 {
+                let last: u64 = s.editor.buffer.lines.len() - 1u64
+                let target_row: u64 = if hit_row > last { last } else { hit_row }
+                let line: str = s.editor.buffer.lines[target_row]
+                let target_col: u64 = if hit_col > line.len() { line.len() } else { hit_col }
+                Buffer.set_cursor(mut s.editor.buffer, target_row, target_col)
+                Buffer.clamp_normal(mut s.editor.buffer)
+            }
+            s.editor.vim_mode = .Normal
+            s.editor.reset_pending()
+            s.focus = .Editor
+            s.pending_g = false
+        },
+    }
+}
+
+fn grep_match_spans<Msg>(
+    mut v: tui.View<Msg>, text: str, col: u64, mlen: u64,
+    normal_fg: ui.tokens.PackedColor, normal_attrs: u16,
+    hit_fg: ui.tokens.PackedColor, hit_attrs: u16,
+) {
+    let a: u64 = if col > text.len() { text.len() } else { col }
+    let b0: u64 = a + mlen
+    let b: u64 = if b0 > text.len() { text.len() } else { b0 }
+    if a > 0u64 {
+        v.span(
+            text[0u64..a].clone(),
+            tui.Style { foreground: normal_fg, attributes: normal_attrs },
+        )
+    }
+    if b > a {
+        v.span(
+            text[a..b].clone(),
+            tui.Style { foreground: hit_fg, attributes: hit_attrs },
+        )
+    }
+    if b < text.len() {
+        v.span(
+            text[b..text.len()].clone(),
+            tui.Style { foreground: normal_fg, attributes: normal_attrs },
+        )
+    }
+}
+
+fn grep_preview_line<Msg>(
+    mut v: tui.View<Msg>, num: u64, text: str, th: tui.Theme, hit: Option<(u64, u64)>,
+) {
+    let num_txt: str = "${num + 1u64}"
+    let pad_n: u64 = if num_txt.len() < 5u64 { 5u64 - num_txt.len() } else { 0u64 }
+    let padded = ""
+    for _ in 0..pad_n {
+        padded.push(" ")
+    }
+    padded.push(num_txt)
+    v.row(width: .Fill, height: .fixed(1), gap: 1) { mut v =>
+        v.text(
+            padded,
+            foreground: th.faint.foreground,
+            attributes: 0u16,
+            width: .fixed(5u16),
+            height: .fixed(1),
+        )
+        v.rich(width: .Fill, height: .fixed(1)) { mut v =>
+            match hit {
+                .Some((c, l)) => grep_match_spans(
+                    mut v, text, c, l,
+                    th.text.foreground, th.text.attributes,
+                    th.warn.foreground, ui.tokens.ATTR_BOLD,
+                ),
+                .None => v.span(
+                    text.clone(),
+                    tui.Style { foreground: th.text.foreground, attributes: th.text.attributes },
+                ),
+            }
+        }
+    }
+}
+
+pub fn draw_grep_overlay<Msg>(mut v: tui.View<Msg>, mut s: State, th: tui.Theme) {
+    if !s.grep_open {
+        return
+    }
+    let (ow, oh) = picker_overlay_size(v.width(), v.height(), 90u64, 80u64, 60u64, 12u64)
+    let inner_h: u64 = if oh.to_u64() > 4u64 { oh.to_u64() - 4u64 } else { 0u64 }
+    let inner_w: u64 = if ow.to_u64() > 4u64 { ow.to_u64() - 4u64 } else { 1u64 }
+    let body_h: u64 = if inner_h > 2u64 { inner_h - 2u64 } else { 0u64 }
+    s.grep_viewport_h = body_h
+    let n: u64 = s.grep_results.len()
+    if n == 0u64 {
+        s.grep_sel = 0u64
+    } else if s.grep_sel >= n {
+        s.grep_sel = n - 1u64
+    }
+    if body_h > 0u64 && n > 0u64 {
+        s.grep_scroll = fit_scroll(s.grep_sel, s.grep_scroll, n, body_h)
+    }
+    let count_txt: str = if s.grep_truncated {
+        "${n}+ matches · ${s.grep_scanned} files · truncated"
+    } else if s.grep_query.len() == 0u64 {
+        "${s.grep_files.len()} files"
+    } else if s.grep_searching {
+        "searching…"
+    } else {
+        "${n} matches · ${s.grep_scanned} files"
+    }
+    v.overlay(
+        "grep",
+        tui.Overlay {
+            anchor: .Center,
+            width: .fixed(ow),
+            height: .fixed(oh),
+            border: .Rounded,
+            border_color: th.border_focus,
+            background: th.sunken,
+            padding: .all(1),
+            trap_focus: false,
+        },
+    ) { mut v =>
+        if inner_h > 0u64 {
+            v.row_keyed("grep-head", width: .Fill, height: .fixed(1), padding: .x(1), background: th.raised) { mut v =>
+                picker_tabs(mut v, true, th)
+                v.spacer(.Fill, .fixed(1))
+                v.text(
+                    "Tab files/content · Esc close · Enter open · ↑/↓ move",
+                    foreground: th.quiet.foreground,
+                    attributes: th.quiet.attributes,
+                )
+            }
+        }
+        if inner_h > 1u64 {
+            v.row_keyed("grep-query", width: .Fill, height: .fixed(1), padding: .x(1), background: th.sunken) { mut v =>
+                v.rich { mut v =>
+                    v.span("› ", tui.Style { foreground: th.accent.foreground, attributes: ui.tokens.ATTR_BOLD })
+                    v.span(
+                        s.grep_query,
+                        tui.Style { foreground: th.title.foreground, attributes: th.title.attributes },
+                    )
+                    v.span("▌", tui.Style { foreground: th.accent.foreground, attributes: 0u16 })
+                }
+                v.spacer(.Fill, .fixed(1))
+                v.text(count_txt, foreground: th.quiet.foreground, attributes: th.quiet.attributes)
+            }
+        }
+        if body_h == 0u64 {
+            return
+        }
+        if n == 0u64 {
+            let msg: str = if s.grep_query.len() == 0u64 {
+                "type a query to search project"
+            } else if s.grep_searching {
+                "searching…"
+            } else {
+                "no matches"
+            };
+            v.row(width: .Fill, height: .fixed(1), align: .Center, justify: .Center) { mut v =>
+                v.text(msg, foreground: th.faint.foreground, attributes: th.faint.attributes)
+            }
+            return
+        }
+        let (left_w, right_w) = picker_preview_split(inner_w)
+        let list_end: u64 = if s.grep_scroll + body_h < n {
+            s.grep_scroll + body_h
+        } else {
+            n
+        }
+        let hit: GrepHit = s.grep_results[s.grep_sel]
+        v.row(width: .Fill, height: .fixed(body_h.to_u16())) { mut v =>
+            v.col(width: .fixed(left_w.to_u16()), height: .Fill) { mut v =>
+                for idx in s.grep_scroll..list_end {
+                    let item: GrepHit = s.grep_results[idx]
+                    let selected: bool = idx == s.grep_sel
+                    let bg: ui.tokens.PackedColor = if selected { th.selected } else { th.sunken }
+                    let path_fg: ui.tokens.PackedColor = if selected {
+                        th.title.foreground
+                    } else {
+                        th.accent.foreground
+                    }
+                    let text_fg: ui.tokens.PackedColor = if selected {
+                        th.title.foreground
+                    } else {
+                        th.text.foreground
+                    }
+                    let lead: u64 = Buffer.first_nonblank(item.line)
+                    let shown: str = item.line[lead..item.line.len()].clone()
+                    let rel_col: u64 = if item.col >= lead { item.col - lead } else { 0u64 }
+                    v.rich(width: .Fill, height: .fixed(1), background: bg) { mut v =>
+                        v.span(
+                            " ${item.path}:${item.row + 1u64} ",
+                            tui.Style { foreground: path_fg, attributes: th.accent.attributes },
+                        )
+                        grep_match_spans(
+                            mut v, shown, rel_col, item.len,
+                            text_fg, 0u16,
+                            th.warn.foreground, ui.tokens.ATTR_BOLD,
+                        )
+                    }
+                }
+            }
+            if right_w > 0u64 {
+                v.col(width: .Fill, height: .Fill) { mut v =>
+                    v.row(width: .Fill, height: .fixed(1), padding: .x(1), background: th.raised) { mut v =>
+                        v.text(
+                            "${hit.path}:${hit.row + 1u64}",
+                            foreground: th.title.foreground,
+                            attributes: th.title.attributes,
+                            bold: true,
+                        )
+                    }
+                    let shown_rows: u64 = if body_h > 1u64 { body_h - 1u64 } else { 0u64 }
+                    if shown_rows == 0u64 {
+                        return
+                    }
+                    let row_ix: u64 = 0u64
+                    if hit.has_prev && row_ix < shown_rows {
+                        grep_preview_line(mut v, hit.row - 1u64, hit.prev.clone(), th, .None)
+                        row_ix += 1u64
+                    }
+                    if row_ix < shown_rows {
+                        grep_preview_line(
+                            mut v, hit.row, hit.line.clone(), th, .Some((hit.col, hit.len)),
+                        )
+                        row_ix += 1u64
+                    }
+                    if hit.has_next && row_ix < shown_rows {
+                        grep_preview_line(mut v, hit.row + 1u64, hit.next.clone(), th, .None)
+                    }
+                }
+            }
+        }
+    }
+}

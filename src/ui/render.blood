@@ -509,6 +509,11 @@ fn draw_hints<Msg>(mut v: tui.View<Msg>, s: State, th: tui.Theme) {
                     },
                 )
             }
+        } else if s.grep_open || s.finder_open {
+            draw_hint(mut v, "Tab", "files/content", th)
+            draw_hint(mut v, "Enter", "open", th)
+            draw_hint(mut v, "↑/↓", "move", th)
+            draw_hint(mut v, "Esc", "close", th)
         } else if s.diag_open {
             draw_hint(mut v, "Esc", "close", th)
             draw_hint(mut v, "Enter", "jump", th)
@@ -674,7 +679,7 @@ fn help_column_left<Msg>(mut v: tui.View<Msg>, fg: ui.tokens.PackedColor) {
         help_row(mut v, "Enter · Alt+H", "Open / history", fg)
         help_row(mut v, "Alt+T", "TODO list", fg)
         help_heading(mut v, "OVERLAYS · FOLDS", fg)
-        help_row(mut v, "~ / Alt-F", "Terminal / finder", fg)
+        help_row(mut v, "~ / Alt-F", "Terminal / picker", fg)
         help_row(mut v, "Ctrl-P / Alt+1..9", "Profiles / switch", fg)
         help_row(mut v, "? / Esc", "Help / close", fg)
         help_row(mut v, "z a/o/c · z R/M", "Fold toggles", fg)
@@ -874,6 +879,9 @@ pub fn draw(mut s: State, mut v: tui.View<Msg>) {
     }
     if s.finder_open {
         draw_finder_overlay(mut v, mut s, th)
+    }
+    if s.grep_open {
+        draw_grep_overlay(mut v, mut s, th)
     }
     if s.diag_open {
         draw_diag_overlay(mut v, mut s, th)

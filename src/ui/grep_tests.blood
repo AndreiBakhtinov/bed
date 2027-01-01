@@ -1,0 +1,140 @@
+/// Project grep worker, picker navigation, preview rendering and open-at-match tests.
+namespace bed
+
+fn grep_state(root: str, nodes: Vec<Node>) -> State {
+    let ed: EditorState = EditorState.new()
+    State {
+        root: root.clone(),
+        nodes: nodes.clone(),
+        truncated: false,
+        collapsed: std.Set.new(),
+        visible: Vec.new(),
+        tree_sel: 0u64,
+        tree_scroll: 0u64,
+        git: unavailable(),
+        git_sel: 0u64,
+        git_scroll: 0u64,
+        git_history_sel: 0u64,
+        git_history_scroll: 0u64,
+        git_section: .Changes,
+        focus: .Explorer,
+        show_help: false,
+        pending_g: false,
+        list_h: 10u64,
+        editor: ed,
+        terminal: TerminalPane.new(),
+    }
+}
+
+fn grep_key(code: u32, mods: u8) -> terminal.Event {
+    terminal.Event.Key { code: code, mods: mods, kind: terminal.KEY_PRESS }
+}
+
+fn grep_type(mut s: State, text: str) needs { std.sys.Fs, TreeSitterSys } {
+    for i in 0..text.len() {
+        let _ = on_event(mut s, grep_key(text.byte(i).to_u32(), 0u8))
+    }
+}
+
+test "grep worker finds smart-case matches with context" {
+    provide { std.sys.SystemEnv, std.sys.SystemFs } {
+        let td: std.r#test.TempDir = std.r#test.TempDir.with_prefix("bed-grep-worker")?
+        defer std.r#test.TempDir.close_quiet(move td)
+        let root: str = std.r#test.TempDir.path(td)
+        std.sys.Fs.make_dir_all(std.path.join(root, "src"))?
+        std.sys.write_text(std.path.join(root, "a.txt"), "needle here\nother\nneedle again\n")?
+        std.sys.write_text(std.path.join(root, "src/b.txt"), "NEEDLE upper\n")?
+        let files: Vec<str> = ["a.txt", "src/b.txt"]
+        let job: GrepJob = GrepJob {
+            serial: 7u64, root: root.clone(), query: "needle", files: files,
+        }
+        let out: GrepOutcome = grep_worker(move job)
+        assert out.serial == 7u64
+        assert out.hits.len() == 3u64
+        assert out.scanned == 2u64
+        assert !out.truncated
+        assert out.hits[0].path == "a.txt"
+        assert out.hits[0].row == 0u64
+        assert out.hits[0].col == 0u64
+        assert out.hits[0].next == "other"
+        assert out.hits[1].row == 2u64
+        assert out.hits[1].prev == "other"
+        assert out.hits[1].has_next
+        assert out.hits[2].path == "src/b.txt"
+
+        let files2: Vec<str> = ["a.txt", "src/b.txt"]
+        let job2: GrepJob = GrepJob {
+            serial: 8u64, root: root.clone(), query: "NEEDLE", files: files2,
+        }
+        let out2: GrepOutcome = grep_worker(move job2)
+        assert out2.hits.len() == 1u64
+        assert out2.hits[0].path == "src/b.txt"
+    }
+}
+
+test "grep picker searches, moves, previews and opens match" {
+    provide { std.sys.SystemEnv, std.sys.SystemFs, TreeSitterSys } {
+        let td: std.r#test.TempDir = std.r#test.TempDir.with_prefix("bed-grep")?
+        defer std.r#test.TempDir.close_quiet(move td)
+        let root: str = std.r#test.TempDir.path(td)
+        std.sys.Fs.make_dir_all(std.path.join(root, "src"))?
+        std.sys.write_text(std.path.join(root, "a.txt"), "alpha\nneedle one\nomega\n")?
+        std.sys.write_text(std.path.join(root, "src/b.txt"), "beta\nneedle two\n")?
+        let tree: TreeData = load_tree(root)
+        let s: State = grep_state(root, tree.nodes)
+
+        let _ = on_event(mut s, grep_key('f', terminal.MOD_ALT))
+        assert s.grep_open
+        assert !s.finder_open
+        assert s.grep_files.len() == 2u64
+        grep_type(mut s, "needle")
+        assert s.grep_query == "needle"
+        assert s.grep_results.len() == 2u64
+        assert s.grep_sel == 0u64
+        let app = tui.TestApp.new<Msg>(120u16, 30u16)
+        app.rt.set_theme(helix_theme(std.sys.ColorDepth.Truecolor))
+        app.draw { mut v => draw(mut s, mut v) }
+        assert app.contains("Content")
+        assert app.contains("Files")
+        assert app.contains("› needle")
+        assert app.contains("2 matches · 2 files")
+        assert app.contains("needle one")
+        assert app.contains("needle two")
+
+        let _ = on_event(mut s, grep_key(terminal.KEY_TAB, 0u8))
+        assert s.finder_open
+        assert !s.grep_open
+        assert s.finder_files.len() == 2u64
+        let _ = on_event(mut s, grep_key(terminal.KEY_TAB, 0u8))
+        assert s.grep_open
+        assert !s.finder_open
+        assert s.grep_query == "needle"
+        assert s.grep_results.len() == 2u64
+
+        let _ = on_event(mut s, grep_key(terminal.KEY_DOWN, 0u8))
+        assert s.grep_sel == 1u64
+        let _ = on_event(mut s, grep_key(terminal.KEY_UP, 0u8))
+        assert s.grep_sel == 0u64
+        let _ = on_event(mut s, grep_key(terminal.KEY_ENTER, 0u8))
+        assert !s.grep_open
+        assert s.editor.loaded
+        assert s.editor.buffer.path == std.path.join(root, "src/b.txt") || s.editor.buffer.path == std.path.join(root, "a.txt")
+        assert s.editor.buffer.cursor_col == 0u64
+
+        let s2: State = grep_state(root.clone(), load_tree(root).nodes)
+        s2.open_grep()
+        s2.grep_push("needle")
+        assert s2.grep_results.len() == 2u64
+        s2.grep_move(true)
+        s2.grep_accept()
+        assert s2.editor.buffer.path == std.path.join(root, "a.txt")
+        assert s2.editor.buffer.cursor_row == 1u64
+        assert s2.editor.buffer.cursor_col == 0u64
+        assert s2.focus is .Editor
+
+        let s3: State = grep_state("/project", Vec.new())
+        s3.open_grep()
+        let _ = on_event(mut s3, grep_key(terminal.KEY_ESCAPE, 0u8))
+        assert !s3.grep_open
+    }
+}

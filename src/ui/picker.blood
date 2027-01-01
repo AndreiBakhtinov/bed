@@ -1,0 +1,99 @@
+/// Shared picker shell: overlay sizing, tabs and split geometry for finder-style overlays.
+namespace bed
+
+pub fn picker_tabs<Msg>(mut v: tui.View<Msg>, content_active: bool, th: tui.Theme) {
+    let active_style: tui.Style = tui.Style {
+        foreground: th.title.foreground,
+        background: th.selected,
+        attributes: ui.tokens.ATTR_BOLD,
+    }
+    let inactive_style: tui.Style = tui.Style {
+        foreground: th.quiet.foreground,
+        background: th.raised,
+        attributes: 0u16,
+    }
+    let gap_style: tui.Style = tui.Style {
+        foreground: th.quiet.foreground,
+        background: th.raised,
+        attributes: 0u16,
+    }
+    v.rich { mut v =>
+        if content_active {
+            v.span(" Content ", active_style)
+            v.span(" ", gap_style)
+            v.span(" Files ", inactive_style)
+        } else {
+            v.span(" Content ", inactive_style)
+            v.span(" ", gap_style)
+            v.span(" Files ", active_style)
+        }
+    }
+}
+
+/// Opens the unified picker in its default Content mode and resets per-mode state.
+pub fn State.open_picker(mut s: State) {
+    s.finder_open = false
+    s.finder_query = ""
+    s.finder_sel = 0u64
+    s.finder_scroll = 0u64
+    s.finder_results = Vec.new()
+    s.finder_files = Vec.new()
+    s.finder_paths = Vec.new()
+    s.finder_serial += 1u64
+    s.finder_requested = false
+    s.finder_searching = false
+    s.open_grep()
+}
+
+/// Switches the active picker between Content (grep) and Files (fuzzy finder).
+pub fn State.switch_picker_mode(mut s: State) needs { std.sys.Fs } {
+    if s.grep_open {
+        s.grep_open = false
+        s.grep_requested = false
+        s.grep_searching = false
+        s.grep_serial += 1u64
+        s.finder_activate()
+    } else if s.finder_open {
+        s.finder_open = false
+        s.finder_requested = false
+        s.finder_searching = false
+        s.finder_serial += 1u64
+        s.grep_activate()
+    }
+}
+
+pub fn picker_overlay_size(
+    cols: u16, rows: u16, pct_w: u64, pct_h: u64, min_w: u64, min_h: u64,
+) -> (u16, u16) {
+    let c: u64 = cols.to_u64()
+    let r: u64 = rows.to_u64()
+    let max_w: u64 = if c > 2u64 { c - 2u64 } else { c }
+    let max_h: u64 = if r > 2u64 { r - 2u64 } else { r }
+    let want_w: u64 = (c * pct_w) / 100u64
+    let want_h: u64 = (r * pct_h) / 100u64
+    let w0: u64 = if want_w > max_w {
+        max_w
+    } else if want_w < min_w && max_w >= min_w {
+        min_w
+    } else {
+        want_w
+    }
+    let h0: u64 = if want_h > max_h {
+        max_h
+    } else if want_h < min_h && max_h >= min_h {
+        min_h
+    } else {
+        want_h
+    }
+    let w: u64 = if w0 < 1u64 { 1u64 } else if w0 > 65535u64 { 65535u64 } else { w0 }
+    let h: u64 = if h0 < 1u64 { 1u64 } else if h0 > 65535u64 { 65535u64 } else { h0 }
+    (w.to_u16(), h.to_u16())
+}
+
+pub fn picker_preview_split(inner_w: u64) -> (u64, u64) {
+    if inner_w < 44u64 {
+        return (inner_w, 0u64)
+    }
+    let left: u64 = (inner_w * 3u64) / 5u64
+    (left, inner_w - left)
+}

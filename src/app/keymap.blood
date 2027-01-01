@@ -220,17 +220,66 @@ pub fn on_event(mut s: State, ev: terminal.Event) -> tui.Action needs { std.sys.
         s.toggle_git_panel()
         return .Redraw
     }
+    if s.grep_open {
+        let ctrl: bool = (mods & terminal.MOD_CTRL) != 0u8
+        if code == terminal.KEY_ESCAPE {
+            s.close_grep()
+            return .Redraw
+        }
+        if code == terminal.KEY_TAB {
+            s.switch_picker_mode()
+            return .Redraw
+        }
+        if code == terminal.KEY_ENTER || code == '\n' {
+            s.grep_accept()
+            return .Redraw
+        }
+        if code == terminal.KEY_DOWN || (ctrl && (code == 'n' || code == 'N')) {
+            s.grep_move(true)
+            return .Redraw
+        }
+        if code == terminal.KEY_UP || (ctrl && (code == 'p' || code == 'P')) {
+            s.grep_move(false)
+            return .Redraw
+        }
+        if code == terminal.KEY_PAGE_DOWN || (ctrl && (code == 'd' || code == 'D')) {
+            s.grep_page(true)
+            return .Redraw
+        }
+        if code == terminal.KEY_PAGE_UP {
+            s.grep_page(false)
+            return .Redraw
+        }
+        if ctrl && (code == 'u' || code == 'U') {
+            s.grep_clear()
+            return .Redraw
+        }
+        if code == terminal.KEY_BACKSPACE || code == 127u32 {
+            s.grep_backspace()
+            return .Redraw
+        }
+        let text_mods: bool = ctrl || (mods & (terminal.MOD_ALT | terminal.MOD_SUPER)) != 0u8
+        if !text_mods && is_form_text_code(code) {
+            s.grep_push(std.text.from_scalar(code))
+            return .Redraw
+        }
+        return .None
+    }
     if s.finder_open {
         let ctrl: bool = (mods & terminal.MOD_CTRL) != 0u8
         if code == terminal.KEY_ESCAPE {
             s.close_finder()
             return .Redraw
         }
+        if code == terminal.KEY_TAB {
+            s.switch_picker_mode()
+            return .Redraw
+        }
         if code == terminal.KEY_ENTER || code == '\n' {
             s.finder_accept()
             return .Redraw
         }
-        if code == terminal.KEY_DOWN || (ctrl && (code == 'n' || code == 'N')) || code == terminal.KEY_TAB {
+        if code == terminal.KEY_DOWN || (ctrl && (code == 'n' || code == 'N')) {
             s.finder_move(true)
             return .Redraw
         }
@@ -584,7 +633,7 @@ pub fn on_event(mut s: State, ev: terminal.Event) -> tui.Action needs { std.sys.
         && (s.editor.vim_mode is .Insert || s.editor.vim_mode is .Command)
     if !editor_input && (mods & terminal.MOD_ALT) != 0u8 && (code == 'f' || code == 'F') {
         s.show_help = false
-        s.open_finder()
+        s.open_picker()
         return .Redraw
     }
     if !editor_input && (mods & terminal.MOD_ALT) != 0u8 && (code == 'd' || code == 'D') {

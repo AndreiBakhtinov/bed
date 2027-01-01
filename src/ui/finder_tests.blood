@@ -42,7 +42,7 @@ fn finder_path_ranked(s: State, node: u64) -> bool {
 
 test "fuzzy finder ranks files with scored matching and smart-case terms" {
     let s: State = finder_state_with("/project", finder_nodes())
-    s.open_finder()
+    s.finder_activate()
     assert s.finder_open
     assert s.finder_files.len() == 5u64
     assert s.finder_results.len() == 5u64
@@ -80,7 +80,7 @@ test "fuzzy finder accept opens the selected file and closes the overlay" {
         std.sys.write_text(std.path.join(root, "README.md"), "# readme\n")?
         let tree: TreeData = load_tree(root)
         let s: State = finder_state_with(root, tree.nodes)
-        s.open_finder()
+        s.finder_activate()
         s.finder_push("read")
         assert s.finder_results.len() == 1u64
         s.finder_accept()
@@ -93,13 +93,15 @@ test "fuzzy finder accept opens the selected file and closes the overlay" {
 
 test "fuzzy finder overlay renders prompt, results, highlight and fits tiny screens" {
     let s: State = finder_state_with("/project", finder_nodes())
-    s.open_finder()
+    s.finder_activate()
     s.finder_push("main")
     let app = tui.TestApp.new<Msg>(100u16, 24u16)
     app.rt.set_theme(helix_theme(std.sys.ColorDepth.Truecolor))
     app.draw { mut v => draw(mut s, mut v) }
     assert app.contains("Files")
+    assert app.contains("Content")
     assert app.contains("Esc close")
+    assert app.contains("Tab files/content")
     assert app.contains("› main")
     assert app.contains("src/main.blood")
     assert app.contains("1/5 files")
@@ -107,9 +109,9 @@ test "fuzzy finder overlay renders prompt, results, highlight and fits tiny scre
     assert std.text.contains(ansi, "84;0;153")
     assert std.text.contains(ansi, "159;242;143")
 
-    let (w1, h1) = finder_overlay_size(1u16, 1u16)
+    let (w1, h1) = picker_overlay_size(1u16, 1u16, 80u64, 80u64, 40u64, 10u64)
     assert w1 >= 1u16 && h1 >= 1u16
-    let (w2, h2) = finder_overlay_size(100u16, 24u16)
+    let (w2, h2) = picker_overlay_size(100u16, 24u16, 80u64, 80u64, 40u64, 10u64)
     assert w2 == 80u16 && h2 == 19u16
 }
 
@@ -121,7 +123,11 @@ test "Alt+F opens finder, text edits query, arrows move and Esc closes" {
     provide { std.sys.SystemFs, TreeSitterSys } {
         let s: State = finder_state_with("/project", finder_nodes())
         let _ = on_event(mut s, finder_key('f', terminal.MOD_ALT))
+        assert s.grep_open
+        assert !s.finder_open
+        let _ = on_event(mut s, finder_key(terminal.KEY_TAB, 0u8))
         assert s.finder_open
+        assert !s.grep_open
         assert s.finder_results.len() == 5u64
         let _ = on_event(mut s, finder_key('s', 0u8))
         let _ = on_event(mut s, finder_key('r', 0u8))
@@ -144,7 +150,7 @@ test "Alt+F opens finder, text edits query, arrows move and Esc closes" {
 test "background finder worker reuses warm matcher and deferred queries queue" {
     let s: State = finder_state_with("/project", finder_nodes())
     s.finder_defer_search = true
-    s.open_finder()
+    s.finder_activate()
     assert !s.finder_requested
     assert !s.finder_searching
     let serial0: u64 = s.finder_serial
