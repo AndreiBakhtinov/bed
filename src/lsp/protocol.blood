@@ -1,0 +1,1551 @@
+/// Language Server Protocol wire helpers: framing, JSON-RPC bodies, capability and diagnostic
+/// parsing, URI encoding, UTF-16 position conversion and incremental change ranges.
+namespace bed
+
+@derive(Copy, Eq)
+pub enum LspMessageKind {
+    Response
+    Request
+    Notification
+    Invalid
+}
+
+pub struct LspMessageInfo {
+    pub kind: LspMessageKind
+    pub id_json: str
+    pub id_num: Option<u64>
+    pub method: str
+}
+
+@derive(Copy)
+pub struct LspSyncCaps {
+    pub change_kind: u8
+    pub save_include_text: bool
+}
+
+pub struct LspInitializeOutcome {
+    pub ok: bool
+    pub caps: LspSyncCaps
+    pub error: str
+}
+
+pub struct LspDiagnostic {
+    pub line: u64
+    pub col: u64
+    pub end_line: u64
+    pub end_col: u64
+    pub severity: u8
+    pub message: str
+    pub source: str
+    pub code: str
+}
+
+pub struct LspPublishDiagnostics {
+    pub uri: str
+    pub version: Option<u64>
+    pub items: Vec<LspDiagnostic>
+}
+
+pub struct LspTextChange {
+    pub start_line: u64
+    pub start_col: u64
+    pub end_line: u64
+    pub end_col: u64
+    pub text: str
+    pub empty: bool
+}
+
+pub struct LspLocation {
+    pub uri: str
+    pub line: u64
+    pub col: u64
+    pub end_line: u64
+    pub end_col: u64
+}
+
+pub struct LspTextEdit {
+    pub start_line: u64
+    pub start_col: u64
+    pub end_line: u64
+    pub end_col: u64
+    pub new_text: str
+}
+
+pub struct LspFileEdit {
+    pub uri: str
+    pub edits: Vec<LspTextEdit>
+}
+
+pub struct LspWorkspaceEdit {
+    pub files: Vec<LspFileEdit>
+}
+
+pub struct LspCompletionItem {
+    pub label: str
+    pub insert_text: str
+    pub detail: str
+    pub kind: u8
+    pub filter_text: str
+    pub has_edit: bool
+    pub edit_start_line: u64
+    pub edit_start_col: u64
+    pub edit_end_line: u64
+    pub edit_end_col: u64
+    pub edit_new_text: str
+}
+
+pub struct LspCompletionList {
+    pub items: Vec<LspCompletionItem>
+    pub is_incomplete: bool
+}
+
+/// Wraps one JSON-RPC body in an LSP `Content-Length` frame.
+pub fn lsp_frame(body: str) -> str {
+    let out = "Content-Length: ${body.len()}\r\n\r\n"
+    out.push(body)
+    out
+}
+
+fn find_sub(hay: [u8], needle: [u8], from: u64) -> Option<u64> {
+    let n: u64 = hay.len()
+    let m: u64 = needle.len()
+    if m == 0u64 {
+        return .Some(from)
+    }
+    if m > n {
+        return .None
+    }
+    let i: u64 = from
+    while i + m <= n {
+        let ok: bool = for j in 0..m {
+            if hay[i + j] != needle[j] {
+                break false
+            }
+        } else {
+            true
+        }
+        if ok {
+            return .Some(i)
+        }
+        i += 1u64
+    }
+    .None
+}
+
+fn ascii_lower_byte(b: u8) -> u8 {
+    if b >= 65u8 && b <= 90u8 { b + 32u8 } else { b }
+}
+
+fn header_has_prefix(line: [u8], prefix: str) -> bool {
+    if line.len() < prefix.len() {
+        return false
+    }
+    for i in 0..prefix.len() {
+        if ascii_lower_byte(line[i]) != ascii_lower_byte(prefix.byte(i)) {
+            return false
+        }
+    }
+    true
+}
+
+fn parse_content_length(headers: [u8]) -> Option<u64> {
+    let start: u64 = 0u64
+    let n: u64 = headers.len()
+    while start < n {
+        let end: u64 = start
+        while end < n && headers[end] != '\r' && headers[end] != '\n' {
+            end += 1u64
+        }
+        let line: [u8] = headers[start..end]
+        if header_has_prefix(line, "content-length:") {
+            let p: u64 = 15u64
+            let v: u64 = 0u64
+            let digits: bool = false
+            let i: u64 = p
+            while i < line.len() {
+                let b: u8 = line[i]
+                if b >= 48u8 && b <= 57u8 {
+                    digits = true
+                    v = v * 10u64 + (b - 48u8).to_u64()
+                } else if b == 32u8 || b == 9u8 {
+                    if digits {
+                        break
+                    }
+                } else {
+                    return .None
+                }
+                i += 1u64
+            }
+            if digits {
+                return .Some(v)
+            }
+            return .None
+        }
+        while end < n && (headers[end] == '\r' || headers[end] == '\n') {
+            end += 1u64
+        }
+        start = end
+    }
+    .None
+}
+
+/// Extracts one complete `Content-Length` framed message from `buf`, consuming its bytes.
+/// Returns `.None` when the buffer does not hold a complete frame yet.
+pub fn lsp_take_frame(mut buf: std.bytes.Bytes) -> Option<str> {
+    let view: [u8] = buf.view_of()
+    let sep_crlf: [u8] = [13u8, 10u8, 13u8, 10u8]
+    let sep_lf: [u8] = [10u8, 10u8]
+    let found_crlf: Option<u64> = find_sub(view, sep_crlf, 0u64)
+    let found_lf: Option<u64> = find_sub(view, sep_lf, 0u64)
+    let (header_end, sep_len) = match found_crlf {
+        .Some(i) => (i, 4u64),
+        .None => match found_lf {
+            .Some(j) => (j, 2u64),
+            .None => return .None,
+        },
+    }
+    let headers: [u8] = view[0u64..header_end]
+    let len: u64 = parse_content_length(headers) ?? return .None
+    let body_start: u64 = header_end + sep_len
+    if len > view.len() - body_start {
+        return .None
+    }
+    let body: str = std.text.from_utf8_lossy(view[body_start..body_start + len])
+    let rest: std.bytes.Bytes = std.bytes.Bytes.with_capacity(view.len() - body_start - len)
+    if body_start + len < view.len() {
+        rest.push_bytes(view[body_start + len..view.len()])
+    }
+    buf.clear()
+    buf.push_bytes(rest.view_of())
+    .Some(body)
+}
+
+fn push_quoted(mut b: std.bytes.Bytes, s: str) {
+    std.json.push_str(mut b, s)
+}
+
+fn bytes_to_str(b: std.bytes.Bytes) -> str {
+    std.text.from_utf8_lossy(b.view_of())
+}
+
+pub fn lsp_request_body(id: u64, method: str, params_json: str) -> str {
+    let b: std.bytes.Bytes = std.bytes.Bytes.with_capacity(96u64 + params_json.len())
+    b.push_str("{\"jsonrpc\":\"2.0\",\"id\":")
+    b.push_u64(id)
+    b.push_str(",\"method\":")
+    push_quoted(mut b, method)
+    if params_json.len() > 0u64 {
+        b.push_str(",\"params\":")
+        b.push_str(params_json)
+    }
+    b.push_byte('}')
+    bytes_to_str(b)
+}
+
+pub fn lsp_notification_body(method: str, params_json: str) -> str {
+    let b: std.bytes.Bytes = std.bytes.Bytes.with_capacity(80u64 + params_json.len())
+    b.push_str("{\"jsonrpc\":\"2.0\",\"method\":")
+    push_quoted(mut b, method)
+    if params_json.len() > 0u64 {
+        b.push_str(",\"params\":")
+        b.push_str(params_json)
+    }
+    b.push_byte('}')
+    bytes_to_str(b)
+}
+
+pub fn lsp_result_body(id_json: str, result_json: str) -> str {
+    let b: std.bytes.Bytes = std.bytes.Bytes.with_capacity(64u64 + result_json.len())
+    b.push_str("{\"jsonrpc\":\"2.0\",\"id\":")
+    b.push_str(id_json)
+    b.push_str(",\"result\":")
+    b.push_str(result_json)
+    b.push_byte('}')
+    bytes_to_str(b)
+}
+
+pub fn lsp_error_body(id_json: str, code: i64, message: str) -> str {
+    let b: std.bytes.Bytes = std.bytes.Bytes.with_capacity(96u64 + message.len())
+    b.push_str("{\"jsonrpc\":\"2.0\",\"id\":")
+    b.push_str(id_json)
+    b.push_str(",\"error\":{\"code\":")
+    b.push_i64(code)
+    b.push_str(",\"message\":")
+    push_quoted(mut b, message)
+    b.push_str("}}")
+    bytes_to_str(b)
+}
+
+pub fn lsp_initialize_params(root_uri: str, root_name: str) -> str {
+    let b: std.bytes.Bytes = std.bytes.Bytes.with_capacity(320u64 + root_uri.len() + root_name.len())
+    b.push_str("{\"processId\":null,\"clientInfo\":{\"name\":\"bed\",\"version\":\"0.1.0\"},\"rootUri\":")
+    push_quoted(mut b, root_uri)
+    b.push_str(",\"workspaceFolders\":[{\"uri\":")
+    push_quoted(mut b, root_uri)
+    b.push_str(",\"name\":")
+    push_quoted(mut b, root_name)
+    b.push_str("}],\"capabilities\":{\"workspace\":{\"configuration\":true,\"workspaceFolders\":true},\"textDocument\":{\"synchronization\":{\"didSave\":true,\"willSave\":false,\"willSaveWaitUntil\":false},\"publishDiagnostics\":{\"relatedInformation\":false,\"versionSupport\":false}},\"window\":{\"workDoneProgress\":true}}}")
+    bytes_to_str(b)
+}
+
+pub fn lsp_workspace_folders_json(root: str, name: str) -> str {
+    let root_uri: str = lsp_uri_for_path(root)
+    let b: std.bytes.Bytes = std.bytes.Bytes.with_capacity(64u64 + root_uri.len() + name.len())
+    b.push_str("[{\"uri\":")
+    push_quoted(mut b, root_uri)
+    b.push_str(",\"name\":")
+    push_quoted(mut b, name)
+    b.push_str("}]")
+    bytes_to_str(b)
+}
+
+pub fn lsp_text_document_position_params(uri: str, line: u64, character: u64) -> str {
+    let b: std.bytes.Bytes = std.bytes.Bytes.with_capacity(128u64 + uri.len())
+    b.push_str("{\"textDocument\":{\"uri\":")
+    push_quoted(mut b, uri)
+    b.push_str("},\"position\":{\"line\":")
+    b.push_u64(line)
+    b.push_str(",\"character\":")
+    b.push_u64(character)
+    b.push_str("}}")
+    bytes_to_str(b)
+}
+
+pub fn lsp_references_params(uri: str, line: u64, character: u64) -> str {
+    let b: std.bytes.Bytes = std.bytes.Bytes.with_capacity(160u64 + uri.len())
+    b.push_str("{\"textDocument\":{\"uri\":")
+    push_quoted(mut b, uri)
+    b.push_str("},\"position\":{\"line\":")
+    b.push_u64(line)
+    b.push_str(",\"character\":")
+    b.push_u64(character)
+    b.push_str("},\"context\":{\"includeDeclaration\":true}}")
+    bytes_to_str(b)
+}
+
+pub fn lsp_rename_params(uri: str, line: u64, character: u64, new_name: str) -> str {
+    let b: std.bytes.Bytes = std.bytes.Bytes.with_capacity(160u64 + uri.len() + new_name.len())
+    b.push_str("{\"textDocument\":{\"uri\":")
+    push_quoted(mut b, uri)
+    b.push_str("},\"position\":{\"line\":")
+    b.push_u64(line)
+    b.push_str(",\"character\":")
+    b.push_u64(character)
+    b.push_str("},\"newName\":")
+    push_quoted(mut b, new_name)
+    b.push_byte('}')
+    bytes_to_str(b)
+}
+
+pub fn lsp_completion_params(
+    uri: str, line: u64, character: u64, trigger_character: str, trigger_kind: u64,
+) -> str {
+    let b: std.bytes.Bytes = std.bytes.Bytes.with_capacity(180u64 + uri.len() + trigger_character.len())
+    b.push_str("{\"textDocument\":{\"uri\":")
+    push_quoted(mut b, uri)
+    b.push_str("},\"position\":{\"line\":")
+    b.push_u64(line)
+    b.push_str(",\"character\":")
+    b.push_u64(character)
+    b.push_str("},\"context\":{\"triggerKind\":")
+    b.push_u64(trigger_kind)
+    if trigger_character.len() > 0u64 {
+        b.push_str(",\"triggerCharacter\":")
+        push_quoted(mut b, trigger_character)
+    }
+    b.push_str("}}")
+    bytes_to_str(b)
+}
+
+pub fn lsp_did_open_params(uri: str, language: str, version: u64, text: str) -> str {
+    let b: std.bytes.Bytes = std.bytes.Bytes.with_capacity(128u64 + uri.len() + language.len() + text.len())
+    b.push_str("{\"textDocument\":{\"uri\":")
+    push_quoted(mut b, uri)
+    b.push_str(",\"languageId\":")
+    push_quoted(mut b, language)
+    b.push_str(",\"version\":")
+    b.push_u64(version)
+    b.push_str(",\"text\":")
+    push_quoted(mut b, text)
+    b.push_str("}}")
+    bytes_to_str(b)
+}
+
+pub fn lsp_did_change_full_params(uri: str, version: u64, text: str) -> str {
+    let b: std.bytes.Bytes = std.bytes.Bytes.with_capacity(112u64 + uri.len() + text.len())
+    b.push_str("{\"textDocument\":{\"uri\":")
+    push_quoted(mut b, uri)
+    b.push_str(",\"version\":")
+    b.push_u64(version)
+    b.push_str("},\"contentChanges\":[{\"text\":")
+    push_quoted(mut b, text)
+    b.push_str("}]}")
+    bytes_to_str(b)
+}
+
+pub fn lsp_did_change_range_params(
+    uri: str, version: u64, start_line: u64, start_col: u64, end_line: u64, end_col: u64, text: str,
+) -> str {
+    let b: std.bytes.Bytes = std.bytes.Bytes.with_capacity(160u64 + uri.len() + text.len())
+    b.push_str("{\"textDocument\":{\"uri\":")
+    push_quoted(mut b, uri)
+    b.push_str(",\"version\":")
+    b.push_u64(version)
+    b.push_str("},\"contentChanges\":[{\"range\":{\"start\":{\"line\":")
+    b.push_u64(start_line)
+    b.push_str(",\"character\":")
+    b.push_u64(start_col)
+    b.push_str("},\"end\":{\"line\":")
+    b.push_u64(end_line)
+    b.push_str(",\"character\":")
+    b.push_u64(end_col)
+    b.push_str("}},\"text\":")
+    push_quoted(mut b, text)
+    b.push_str("}]}")
+    bytes_to_str(b)
+}
+
+pub fn lsp_did_save_params(uri: str, include_text: bool, text: str) -> str {
+    let b: std.bytes.Bytes = std.bytes.Bytes.with_capacity(112u64 + uri.len() + text.len())
+    b.push_str("{\"textDocument\":{\"uri\":")
+    push_quoted(mut b, uri)
+    if include_text {
+        b.push_str("},\"text\":")
+        push_quoted(mut b, text)
+    } else {
+        b.push_str("}")
+    }
+    b.push_byte('}')
+    bytes_to_str(b)
+}
+
+pub fn lsp_did_close_params(uri: str) -> str {
+    let b: std.bytes.Bytes = std.bytes.Bytes.with_capacity(64u64 + uri.len())
+    b.push_str("{\"textDocument\":{\"uri\":")
+    push_quoted(mut b, uri)
+    b.push_str("}}")
+    bytes_to_str(b)
+}
+
+pub fn lsp_empty_object() -> str {
+    "{}"
+}
+
+fn id_token(node: std.json.DocNode) -> str {
+    let raw: [u8] = node.raw_bytes()
+    std.text.from_utf8_lossy(raw)
+}
+
+pub fn lsp_inspect_message(body: str) -> LspMessageInfo {
+    let parsed: std.json.Doc = try {
+        std.json.Doc.parse(body)?
+    } catch {
+        std.json.Bad { .. } => {
+            return LspMessageInfo {
+                kind: .Invalid,
+                id_json: "",
+                id_num: .None,
+                method: "",
+            }
+        },
+    }
+    let root: std.json.DocNode = parsed.root()
+    if !root.is_object() {
+        return LspMessageInfo {
+            kind: .Invalid,
+            id_json: "",
+            id_num: .None,
+            method: "",
+        }
+    }
+    let method: str = match root.get("method") {
+        .Some(m) => m.as_str() ?? "",
+        .None => "",
+    }
+    let id_json: str = ""
+    let id_num: Option<u64> = .None
+    let has_id: bool = match root.get("id") {
+        .Some(idn) => {
+            id_json = id_token(idn)
+            id_num = idn.as_u64()
+            true
+        },
+        .None => false,
+    }
+    let kind: LspMessageKind = if method.len() > 0u64 {
+        if has_id { .Request } else { .Notification }
+    } else if has_id {
+        .Response
+    } else {
+        .Invalid
+    }
+    LspMessageInfo {
+        kind: kind,
+        id_json: id_json,
+        id_num: id_num,
+        method: method,
+    }
+}
+
+pub fn lsp_parse_initialize_outcome(body: str) -> LspInitializeOutcome {
+    let failed: LspSyncCaps = LspSyncCaps { change_kind: 1u8, save_include_text: false }
+    let parsed: std.json.Doc = try {
+        std.json.Doc.parse(body)?
+    } catch {
+        std.json.Bad { .. } => {
+            return LspInitializeOutcome { ok: false, caps: failed, error: "invalid initialize response" }
+        },
+    }
+    let root: std.json.DocNode = parsed.root()
+    match root.get("error") {
+        .Some(err) => {
+            let msg: str = match err.get("message") {
+                .Some(m) => m.as_str() ?? "initialize failed",
+                .None => "initialize failed",
+            }
+            return LspInitializeOutcome { ok: false, caps: failed, error: msg }
+        },
+        .None => (),
+    }
+    let result: std.json.DocNode = match root.get("result") {
+        .Some(r) => r,
+        .None => return LspInitializeOutcome { ok: false, caps: failed, error: "missing initialize result" },
+    }
+    let change_kind: u8 = 1u8
+    let save_include: bool = false
+    match result.get("capabilities") {
+        .Some(caps) => {
+            match caps.get("textDocumentSync") {
+                .Some(sync) => {
+                    if sync.is_number() {
+                        let v: u64 = sync.as_u64() ?? 1u64
+                        if v == 2u64 {
+                            change_kind = 2u8
+                        }
+                    } else if sync.is_object() {
+                        match sync.get("change") {
+                            .Some(ch) => {
+                                if (ch.as_u64() ?? 1u64) == 2u64 {
+                                    change_kind = 2u8
+                                }
+                            },
+                            .None => (),
+                        }
+                        match sync.get("save") {
+                            .Some(save) => {
+                                if save.is_object() {
+                                    if save.get("includeText") is .Some(inc) {
+                                        save_include = inc.as_bool() ?? false
+                                    }
+                                }
+                            },
+                            .None => (),
+                        }
+                    }
+                },
+                .None => (),
+            }
+        },
+        .None => (),
+    }
+    LspInitializeOutcome {
+        ok: true,
+        caps: LspSyncCaps { change_kind: change_kind, save_include_text: save_include },
+        error: "",
+    }
+}
+
+fn push_position(p: std.json.DocNode) -> (u64, u64) {
+    let line: u64 = match p.get("line") {
+        .Some(v) => v.as_u64() ?? 0u64,
+        .None => 0u64,
+    }
+    let ch: u64 = match p.get("character") {
+        .Some(v) => v.as_u64() ?? 0u64,
+        .None => 0u64,
+    }
+    (line, ch)
+}
+
+fn parse_diagnostic(node: std.json.DocNode) -> Option<LspDiagnostic> {
+    if !node.is_object() {
+        return .None
+    }
+    let range = match node.get("range") {
+        .Some(r) => r,
+        .None => return .None,
+    }
+    let start = match range.get("start") {
+        .Some(s) => s,
+        .None => return .None,
+    }
+    let end = match range.get("end") {
+        .Some(e) => e,
+        .None => return .None,
+    }
+    let (sl, sc) = push_position(start)
+    let (el, ec) = push_position(end)
+    let message: str = match node.get("message") {
+        .Some(m) => m.as_str() ?? "",
+        .None => "",
+    }
+    let severity: u8 = match node.get("severity") {
+        .Some(s) => {
+            let v: u64 = s.as_u64() ?? 1u64
+            if v < 1u64 { 1u8 } else if v > 4u64 { 4u8 } else { v.to_u8() }
+        },
+        .None => 1u8,
+    }
+    let source: str = match node.get("source") {
+        .Some(s) => s.as_str() ?? "",
+        .None => "",
+    }
+    let code: str = ""
+    match node.get("code") {
+        .Some(c) => {
+            if c.is_str() {
+                code = c.as_str() ?? ""
+            } else if c.is_number() {
+                code = id_token(c)
+            }
+        },
+        .None => (),
+    }
+    .Some(LspDiagnostic {
+        line: sl,
+        col: sc,
+        end_line: el,
+        end_col: ec,
+        severity: severity,
+        message: message,
+        source: source,
+        code: code,
+    })
+}
+
+fn sort_diagnostics(items: Vec<LspDiagnostic>) -> Vec<LspDiagnostic> {
+    let n: u64 = items.len()
+    if n <= 1u64 {
+        return items.clone()
+    }
+    let order: Vec<u64> = Vec.with_capacity(n)
+    for i in 0..n {
+        order.push(i)
+    }
+    order.sort_by(|a: u64, b: u64| -> std.Ordering {
+        let da = items[a]
+        let db = items[b]
+        if da.line != db.line {
+            return if da.line < db.line { .Less } else { .Greater }
+        }
+        if da.col != db.col {
+            return if da.col < db.col { .Less } else { .Greater }
+        }
+        if da.severity != db.severity {
+            return if da.severity < db.severity { .Less } else { .Greater }
+        }
+        .Equal
+    })
+    let out: Vec<LspDiagnostic> = Vec.with_capacity(n)
+    for i in 0..n {
+        let d = items[order[i]]
+        out.push(LspDiagnostic {
+            line: d.line,
+            col: d.col,
+            end_line: d.end_line,
+            end_col: d.end_col,
+            severity: d.severity,
+            message: d.message.clone(),
+            source: d.source.clone(),
+            code: d.code.clone(),
+        })
+    }
+    out
+}
+
+pub fn lsp_parse_publish_diagnostics(body: str) -> Option<LspPublishDiagnostics> {
+    let parsed: std.json.Doc = try {
+        std.json.Doc.parse(body)?
+    } catch {
+        std.json.Bad { .. } => return .None,
+    }
+    let root: std.json.DocNode = parsed.root()
+    let params = match root.get("params") {
+        .Some(p) => p,
+        .None => return .None,
+    }
+    let uri: str = match params.get("uri") {
+        .Some(u) => u.as_str() ?? "",
+        .None => return .None,
+    }
+    let version: Option<u64> = match params.get("version") {
+        .Some(v) => v.as_u64(),
+        .None => .None,
+    }
+    let items: Vec<LspDiagnostic> = Vec.new()
+    match params.get("diagnostics") {
+        .Some(list) => {
+            if list.is_array() {
+                let it = list.elems()
+                while true {
+                    let next_opt: Option<std.json.DocNode> = it.next(list)
+                    let .Some(node) = next_opt else {
+                        break
+                    }
+                    match parse_diagnostic(node) {
+                        .Some(d) => items.push(d),
+                        .None => (),
+                    }
+                }
+            }
+        },
+        .None => (),
+    }
+    .Some(LspPublishDiagnostics { uri: uri, version: version, items: sort_diagnostics(items) })
+}
+
+/// Number of requested workspace/configuration items (used to answer with null entries).
+pub fn lsp_configuration_count(body: str) -> u64 {
+    let parsed: std.json.Doc = try {
+        std.json.Doc.parse(body)?
+    } catch {
+        std.json.Bad { .. } => return 0u64,
+    }
+    let root: std.json.DocNode = parsed.root()
+    let params = match root.get("params") {
+        .Some(p) => p,
+        .None => return 0u64,
+    }
+    match params.get("items") {
+        .Some(items) => if items.is_array() { items.len() } else { 0u64 },
+        .None => 0u64,
+    }
+}
+
+pub fn lsp_null_array(count: u64) -> str {
+    if count == 0u64 {
+        return "[]"
+    }
+    let b: std.bytes.Bytes = std.bytes.Bytes.with_capacity(count * 5u64 + 2u64)
+    b.push_byte('[')
+    for i in 0..count {
+        if i > 0u64 {
+            b.push_byte(',')
+        }
+        b.push_str("null")
+    }
+    b.push_byte(']')
+    bytes_to_str(b)
+}
+
+fn push_hex_byte(mut b: std.bytes.Bytes, v: u8) {
+    let hex: str = "0123456789ABCDEF"
+    b.push_byte(hex.byte((v / 16u8).to_u64()))
+    b.push_byte(hex.byte((v % 16u8).to_u64()))
+}
+
+fn uri_unreserved(b: u8) -> bool {
+    (b >= 'A' && b <= 'Z') || (b >= 'a' && b <= 'z') || (b >= '0' && b <= '9')
+        || b == '-' || b == '.' || b == '_' || b == '~' || b == '/'
+}
+
+/// `file://` URI for a filesystem path, percent-encoding bytes outside the URI unreserved set.
+pub fn lsp_uri_for_path(path: str) -> str {
+    let b: std.bytes.Bytes = std.bytes.Bytes.with_capacity(path.len() + 16u64)
+    b.push_str("file://")
+    for i in 0..path.len() {
+        let ch: u8 = path.byte(i)
+        if uri_unreserved(ch) {
+            b.push_byte(ch)
+        } else {
+            b.push_byte('%')
+            push_hex_byte(mut b, ch)
+        }
+    }
+    bytes_to_str(b)
+}
+
+fn hex_val(b: u8) -> Option<u8> {
+    if b >= '0' && b <= '9' {
+        return .Some(b - '0')
+    }
+    if b >= 'a' && b <= 'f' {
+        return .Some(b - 'a' + 10u8)
+    }
+    if b >= 'A' && b <= 'F' {
+        return .Some(b - 'A' + 10u8)
+    }
+    .None
+}
+
+/// Decodes a `file://` URI back to a filesystem path; other schemes are returned verbatim.
+pub fn lsp_path_from_uri(uri: str) -> str {
+    if !std.text.starts_with(uri, "file://") {
+        return uri.clone()
+    }
+    let tail: str = uri[7u64..uri.len()]
+    let b: std.bytes.Bytes = std.bytes.Bytes.with_capacity(tail.len())
+    let i: u64 = 0u64
+    while i < tail.len() {
+        let ch: u8 = tail.byte(i)
+        if ch == '%' && i + 2u64 < tail.len() {
+            let hi: Option<u8> = hex_val(tail.byte(i + 1u64))
+            let lo: Option<u8> = hex_val(tail.byte(i + 2u64))
+            match hi {
+                .Some(h) => match lo {
+                    .Some(l) => {
+                        b.push_byte(h * 16u8 + l)
+                        i += 3u64
+                    },
+                    .None => {
+                        b.push_byte(ch)
+                        i += 1u64
+                    },
+                },
+                .None => {
+                    b.push_byte(ch)
+                    i += 1u64
+                },
+            }
+        } else {
+            b.push_byte(ch)
+            i += 1u64
+        }
+    }
+    let text: str = try {
+        b.to_str()?
+    } catch {
+        std.Malformed { .. } => tail.clone(),
+    }
+    text
+}
+
+/// Converts a byte column inside `line` to an LSP UTF-16 code-unit column.
+pub fn lsp_utf16_col(line: str, byte_col: u64) -> u64 {
+    let end: u64 = if byte_col > line.len() { line.len() } else { byte_col }
+    let units: u64 = 0u64
+    let i: u64 = 0u64
+    while i < end {
+        let dec = std.text.decode_char_bounded(line, i, end)
+        let len: u64 = if dec.len == 0u64 { 1u64 } else { dec.len }
+        let scalar: u32 = dec.c
+        units += if scalar > 0xFFFFu32 { 2u64 } else { 1u64 }
+        i += len
+    }
+    units
+}
+
+/// Converts an LSP UTF-16 line column to a UTF-8 byte offset clamped to a character boundary.
+pub fn lsp_byte_col(line: str, utf16_col: u64) -> u64 {
+    let units: u64 = 0u64
+    let i: u64 = 0u64
+    while i < line.len() && units < utf16_col {
+        let dec = std.text.decode_char_bounded(line, i, line.len())
+        let len: u64 = if dec.len == 0u64 { 1u64 } else { dec.len }
+        let scalar: u32 = dec.c
+        let w: u64 = if scalar > 0xFFFFu32 { 2u64 } else { 1u64 }
+        if units + w > utf16_col {
+            break
+        }
+        units += w
+        i += len
+    }
+    i
+}
+
+/// Converts an absolute byte offset in `text` to an LSP `(line, UTF-16 column)` position.
+pub fn lsp_position_at(text: str, byte_offset: u64) -> (u64, u64) {
+    let limit: u64 = if byte_offset > text.len() { text.len() } else { byte_offset }
+    let line: u64 = 0u64
+    let line_start: u64 = 0u64
+    let i: u64 = 0u64
+    while i < limit {
+        if text.byte(i) == '\n' {
+            line += 1u64
+            line_start = i + 1u64
+        }
+        i += 1u64
+    }
+    let col: u64 = lsp_utf16_col(text[line_start..limit], limit - line_start)
+    (line, col)
+}
+
+fn is_boundary_both(old: str, new: str, at: u64) -> bool {
+    std.text.is_char_boundary(old, at) && std.text.is_char_boundary(new, at)
+}
+
+/// Computes one minimal incremental `contentChanges` range between two document texts.
+/// `.empty` is true when the texts are equal.
+pub fn lsp_diff_change(old: str, new: str) -> LspTextChange {
+    let n_old: u64 = old.len()
+    let n_new: u64 = new.len()
+    if old == new {
+        let (line, col) = lsp_position_at(old, n_old)
+        return LspTextChange {
+            start_line: line,
+            start_col: col,
+            end_line: line,
+            end_col: col,
+            text: "",
+            empty: true,
+        }
+    }
+    let min_len: u64 = if n_old < n_new { n_old } else { n_new }
+    let prefix: u64 = 0u64
+    while prefix < min_len && old.byte(prefix) == new.byte(prefix) {
+        prefix += 1u64
+    }
+    while prefix > 0u64 && !is_boundary_both(old, new, prefix) {
+        prefix -= 1u64
+    }
+    let suffix: u64 = 0u64
+    while prefix + suffix < min_len
+        && old.byte(n_old - 1u64 - suffix) == new.byte(n_new - 1u64 - suffix)
+    {
+        suffix += 1u64
+    }
+    while suffix > 0u64
+        && (!std.text.is_char_boundary(old, n_old - suffix)
+            || !std.text.is_char_boundary(new, n_new - suffix))
+    {
+        suffix -= 1u64
+    }
+    let old_end: u64 = n_old - suffix
+    let new_end: u64 = n_new - suffix
+    let (sl, sc) = lsp_position_at(old, prefix)
+    let (el, ec) = lsp_position_at(old, old_end)
+    LspTextChange {
+        start_line: sl,
+        start_col: sc,
+        end_line: el,
+        end_col: ec,
+        text: new[prefix..new_end].clone(),
+        empty: prefix == old_end && prefix == new_end,
+    }
+}
+
+fn push_marked_string(mut out: str, node: std.json.DocNode, first: bool) {
+    if !first {
+        out.push("\n\n")
+    }
+    if node.is_str() {
+        out.push(node.as_str() ?? "")
+        return
+    }
+    if node.is_object() {
+        match node.get("value") {
+            .Some(v) => out.push(v.as_str() ?? ""),
+            .None => out.push(node.as_str() ?? ""),
+        }
+        return
+    }
+    if node.is_array() {
+        let it = node.elems()
+        let first_item: bool = true
+        while true {
+            let next: Option<std.json.DocNode> = it.next(node)
+            let .Some(item) = next else {
+                break
+            }
+            push_marked_string(mut out, item, first_item)
+            first_item = false
+        }
+    }
+}
+
+/// Extracts `error.message` from a JSON-RPC error response.
+pub fn lsp_parse_error_message(body: str) -> Option<str> {
+    let parsed: std.json.Doc = try {
+        std.json.Doc.parse(body)?
+    } catch {
+        std.json.Bad { .. } => return .None,
+    }
+    let root: std.json.DocNode = parsed.root()
+    let err = match root.get("error") {
+        .Some(e) => e,
+        .None => return .None,
+    }
+    match err.get("message") {
+        .Some(m) => .Some(m.as_str() ?? "LSP request failed"),
+        .None => .Some("LSP request failed"),
+    }
+}
+
+/// Parses `textDocument/hover` result contents (MarkupContent, MarkedString, or array).
+pub fn lsp_parse_hover(body: str) -> Option<str> {
+    let parsed: std.json.Doc = try {
+        std.json.Doc.parse(body)?
+    } catch {
+        std.json.Bad { .. } => return .None,
+    }
+    let root: std.json.DocNode = parsed.root()
+    let result = match root.get("result") {
+        .Some(r) => r,
+        .None => return .None,
+    }
+    if result.is_null() || !result.is_object() {
+        return .None
+    }
+    let contents = match result.get("contents") {
+        .Some(c) => c,
+        .None => return .None,
+    }
+    let out: str = ""
+    push_marked_string(mut out, contents, true)
+    let trimmed: str = std.text.trim(out)
+    if trimmed.len() == 0u64 {
+        return .None
+    }
+    .Some(trimmed.clone())
+}
+
+fn parse_range_location(node: std.json.DocNode, uri: str) -> Option<LspLocation> {
+    let range = match node.get("range") {
+        .Some(r) => r,
+        .None => return .None,
+    }
+    let start = match range.get("start") {
+        .Some(s) => s,
+        .None => return .None,
+    }
+    let end = match range.get("end") {
+        .Some(e) => e,
+        .None => return .None,
+    }
+    let (sl, sc) = push_position(start)
+    let (el, ec) = push_position(end)
+    .Some(LspLocation {
+        uri: uri.clone(),
+        line: sl,
+        col: sc,
+        end_line: el,
+        end_col: ec,
+    })
+}
+
+// Helper to parse a range node under an alternate key name on a LocationLink.
+fn parse_location_link_with_range(range_node: std.json.DocNode, uri: str) -> Option<LspLocation> {
+    let start = match range_node.get("start") {
+        .Some(s) => s,
+        .None => return .None,
+    }
+    let end = match range_node.get("end") {
+        .Some(e) => e,
+        .None => return .None,
+    }
+    let (sl, sc) = push_position(start)
+    let (el, ec) = push_position(end)
+    .Some(LspLocation {
+        uri: uri.clone(),
+        line: sl,
+        col: sc,
+        end_line: el,
+        end_col: ec,
+    })
+}
+
+fn parse_location_fixed(node: std.json.DocNode) -> Option<LspLocation> {
+    if !node.is_object() {
+        return .None
+    }
+    match node.get("targetUri") {
+        .Some(tu) => {
+            let uri: str = tu.as_str() ?? ""
+            if uri.len() == 0u64 {
+                return .None
+            }
+            match node.get("targetSelectionRange") {
+                .Some(sel) => {
+                    let loc: Option<LspLocation> = parse_location_link_with_range(sel, uri)
+                    if loc is .Some {
+                        return loc
+                    }
+                },
+                .None => (),
+            }
+            match node.get("targetRange") {
+                .Some(tr) => return parse_location_link_with_range(tr, uri),
+                .None => return .None,
+            }
+        },
+        .None => (),
+    }
+    let uri: str = match node.get("uri") {
+        .Some(u) => u.as_str() ?? "",
+        .None => "",
+    }
+    if uri.len() == 0u64 {
+        return .None
+    }
+    parse_range_location(node, uri)
+}
+
+const LSP_MAX_LOCATIONS: u64 = 2000u64
+
+/// Parses a `textDocument/definition` or `textDocument/references` result into locations.
+/// Handles single Location, Location[], and LocationLink[] responses.
+pub fn lsp_parse_locations(body: str) -> Vec<LspLocation> {
+    let out: Vec<LspLocation> = Vec.new()
+    let parsed: std.json.Doc = try {
+        std.json.Doc.parse(body)?
+    } catch {
+        std.json.Bad { .. } => return out,
+    }
+    let root: std.json.DocNode = parsed.root()
+    let result = match root.get("result") {
+        .Some(r) => r,
+        .None => return out,
+    }
+    if result.is_null() {
+        return out
+    }
+    if result.is_array() {
+        let it = result.elems()
+        while out.len() < LSP_MAX_LOCATIONS {
+            let next: Option<std.json.DocNode> = it.next(result)
+            let .Some(item) = next else {
+                break
+            }
+            match parse_location_fixed(item) {
+                .Some(loc) => out.push(loc),
+                .None => (),
+            }
+        }
+        return out
+    }
+    match parse_location_fixed(result) {
+        .Some(loc) => out.push(loc),
+        .None => (),
+    }
+    out
+}
+
+/// Converts simple VSCode-style snippet placeholders into plain insert text.
+fn snippet_to_plain(text: str) -> str {
+    let out = ""
+    let n: u64 = text.len()
+    let i: u64 = 0u64
+    while i < n {
+        let b: u8 = text.byte(i)
+        if b == '\\' && i + 1u64 < n {
+            let dec = std.text.decode_char_bounded(text, i + 1u64, n)
+            let len: u64 = if dec.len == 0u64 { 1u64 } else { dec.len }
+            out.push(text[i + 1u64..i + 1u64 + len].clone())
+            i += 1u64 + len
+        } else if b == '$' && i + 1u64 < n && text.byte(i + 1u64) >= '0' && text.byte(i + 1u64) <= '9' {
+            i += 2u64
+            while i < n && text.byte(i) >= '0' && text.byte(i) <= '9' {
+                i += 1u64
+            }
+        } else if b == '$' && i + 1u64 < n && text.byte(i + 1u64) == '{' {
+            let close: u64 = i + 2u64
+            while close < n && text.byte(close) != '}' {
+                close += 1u64
+            }
+            if close < n {
+                let body: str = text[i + 2u64..close]
+                let colon: Option<u64> = try_std_find(body, ":")
+                match colon {
+                    .Some(c) => {
+                        let rest: str = body[c + 1u64..body.len()]
+                        if rest.len() > 0u64 {
+                            out.push(rest)
+                        }
+                    },
+                    .None => {
+                        let all_digits: bool = if body.len() == 0u64 {
+                            false
+                        } else {
+                            for j in 0..body.len() {
+                                let ch: u8 = body.byte(j)
+                                if ch < '0' || ch > '9' {
+                                    break false
+                                }
+                            } else {
+                                true
+                            }
+                        }
+                        if !all_digits {
+                            out.push(body)
+                        }
+                    },
+                }
+                i = close + 1u64
+            } else {
+                out.push("$")
+                i += 1u64
+            }
+        } else {
+            let dec = std.text.decode_char_bounded(text, i, n)
+            let len: u64 = if dec.len == 0u64 { 1u64 } else { dec.len }
+            out.push(text[i..i + len].clone())
+            i += len
+        }
+    }
+    out
+}
+
+fn try_std_find(text: str, needle: str) -> Option<u64> {
+    let res: Option<u64> = try {
+        .Some(text.find(needle)?)
+    } catch {
+        NotFound {} => .None,
+    }
+    res
+}
+
+const LSP_MAX_COMPLETION_ITEMS: u64 = 512u64
+
+fn parse_completion_range(range_node: std.json.DocNode) -> Option<(u64, u64, u64, u64)> {
+    let start = match range_node.get("start") {
+        .Some(s) => s,
+        .None => return .None,
+    }
+    let end = match range_node.get("end") {
+        .Some(e) => e,
+        .None => return .None,
+    }
+    let (sl, sc) = push_position(start)
+    let (el, ec) = push_position(end)
+    .Some((sl, sc, el, ec))
+}
+
+fn parse_completion_item(node: std.json.DocNode) -> Option<LspCompletionItem> {
+    if !node.is_object() {
+        return .None
+    }
+    let label: str = match node.get("label") {
+        .Some(v) => v.as_str() ?? "",
+        .None => "",
+    }
+    if label.len() == 0u64 {
+        return .None
+    }
+    let insert_text: str = match node.get("insertText") {
+        .Some(v) => v.as_str() ?? "",
+        .None => "",
+    }
+    let filter_text: str = match node.get("filterText") {
+        .Some(v) => v.as_str() ?? "",
+        .None => "",
+    }
+    let detail: str = match node.get("detail") {
+        .Some(v) => v.as_str() ?? "",
+        .None => "",
+    }
+    let kind: u8 = match node.get("kind") {
+        .Some(v) => {
+            let k: u64 = v.as_u64() ?? 0u64
+            if k > 255u64 { 0u8 } else { k.to_u8() }
+        },
+        .None => 0u8,
+    }
+    let snippet: bool = false
+    match node.get("insertTextFormat") {
+        .Some(v) => snippet = (v.as_u64() ?? 1u64) == 2u64,
+        .None => (),
+    }
+    let has_edit: bool = false
+    let esl: u64 = 0u64
+    let esc: u64 = 0u64
+    let eel: u64 = 0u64
+    let eec: u64 = 0u64
+    let edit_new: str = ""
+    let has_new_text: bool = false
+    match node.get("textEdit") {
+        .Some(te) => {
+            match te.get("newText") {
+                .Some(nt) => {
+                    edit_new = nt.as_str() ?? ""
+                    insert_text = edit_new.clone()
+                    has_new_text = true
+                },
+                .None => (),
+            }
+            let range_opt: Option<std.json.DocNode> = match te.get("range") {
+                .Some(r) => .Some(r),
+                .None => match te.get("replace") {
+                    .Some(r) => .Some(r),
+                    .None => te.get("insert"),
+                },
+            }
+            match range_opt {
+                .Some(r) => match parse_completion_range(r) {
+                    .Some(pos) => {
+                        let (sl, sc, el, ec) = pos
+                        esl = sl
+                        esc = sc
+                        eel = el
+                        eec = ec
+                        if has_new_text {
+                            has_edit = true
+                        }
+                    },
+                    .None => (),
+                },
+                .None => (),
+            }
+        },
+        .None => (),
+    }
+    if insert_text.len() == 0u64 {
+        insert_text = label.clone()
+    }
+    if snippet {
+        insert_text = snippet_to_plain(insert_text)
+        edit_new = snippet_to_plain(edit_new)
+    }
+    let filter_out: str = if filter_text.len() > 0u64 {
+        filter_text
+    } else {
+        label.clone()
+    }
+    .Some(LspCompletionItem {
+        label: label,
+        insert_text: insert_text,
+        detail: detail,
+        kind: kind,
+        filter_text: filter_out,
+        has_edit: has_edit,
+        edit_start_line: esl,
+        edit_start_col: esc,
+        edit_end_line: eel,
+        edit_end_col: eec,
+        edit_new_text: edit_new,
+    })
+}
+
+pub fn lsp_parse_completion(body: str) -> Option<LspCompletionList> {
+    let parsed: std.json.Doc = try {
+        std.json.Doc.parse(body)?
+    } catch {
+        std.json.Bad { .. } => return .None,
+    }
+    let root: std.json.DocNode = parsed.root()
+    let result = match root.get("result") {
+        .Some(r) => r,
+        .None => return .Some(LspCompletionList { items: Vec.new(), is_incomplete: false }),
+    }
+    if result.is_null() {
+        return .Some(LspCompletionList { items: Vec.new(), is_incomplete: false })
+    }
+    let is_incomplete: bool = false
+    let items: Vec<LspCompletionItem> = Vec.new()
+    let list_node: Option<std.json.DocNode> = if result.is_array() {
+        .Some(result)
+    } else if result.is_object() {
+        match result.get("isIncomplete") {
+            .Some(v) => is_incomplete = v.as_bool() ?? false,
+            .None => (),
+        }
+        result.get("items")
+    } else {
+        .None
+    }
+    match list_node {
+        .Some(arr) => {
+            if arr.is_array() {
+                let it = arr.elems()
+                while items.len() < LSP_MAX_COMPLETION_ITEMS {
+                    let next: Option<std.json.DocNode> = it.next(arr)
+                    let .Some(item) = next else {
+                        break
+                    }
+                    match parse_completion_item(item) {
+                        .Some(ci) => items.push(ci),
+                        .None => (),
+                    }
+                }
+            }
+        },
+        .None => (),
+    }
+    .Some(LspCompletionList { items: items, is_incomplete: is_incomplete })
+}
+
+fn parse_text_edit(node: std.json.DocNode) -> Option<LspTextEdit> {
+    if !node.is_object() {
+        return .None
+    }
+    let range = match node.get("range") {
+        .Some(r) => r,
+        .None => return .None,
+    }
+    let (sl, sc, el, ec) = match parse_completion_range(range) {
+        .Some(p) => p,
+        .None => return .None,
+    }
+    let new_text: str = match node.get("newText") {
+        .Some(v) => v.as_str() ?? "",
+        .None => "",
+    }
+    .Some(LspTextEdit {
+        start_line: sl,
+        start_col: sc,
+        end_line: el,
+        end_col: ec,
+        new_text: new_text,
+    })
+}
+
+fn parse_edit_array(node: std.json.DocNode) -> Vec<LspTextEdit> {
+    let out: Vec<LspTextEdit> = Vec.new()
+    if !node.is_array() {
+        return out
+    }
+    let it = node.elems()
+    while true {
+        let next: Option<std.json.DocNode> = it.next(node)
+        let .Some(item) = next else {
+            break
+        }
+        match parse_text_edit(item) {
+            .Some(te) => out.push(te),
+            .None => (),
+        }
+    }
+    out
+}
+
+fn add_workspace_file(mut files: Vec<LspFileEdit>, uri: str, edits: Vec<LspTextEdit>) {
+    if edits.len() == 0u64 {
+        return
+    }
+    for i in 0..files.len() {
+        if files[i].uri == uri {
+            for j in 0..edits.len() {
+                files[i].edits.push(LspTextEdit {
+                    start_line: edits[j].start_line,
+                    start_col: edits[j].start_col,
+                    end_line: edits[j].end_line,
+                    end_col: edits[j].end_col,
+                    new_text: edits[j].new_text.clone(),
+                })
+            }
+            return
+        }
+    }
+    let copy: Vec<LspTextEdit> = Vec.with_capacity(edits.len())
+    for i in 0..edits.len() {
+        copy.push(LspTextEdit {
+            start_line: edits[i].start_line,
+            start_col: edits[i].start_col,
+            end_line: edits[i].end_line,
+            end_col: edits[i].end_col,
+            new_text: edits[i].new_text.clone(),
+        })
+    }
+    files.push(LspFileEdit { uri: uri.clone(), edits: copy })
+}
+
+/// Parses `WorkspaceEdit` from `changes` and `documentChanges` (TextDocumentEdit entries).
+pub fn lsp_parse_workspace_edit(body: str) -> Option<LspWorkspaceEdit> {
+    let parsed: std.json.Doc = try {
+        std.json.Doc.parse(body)?
+    } catch {
+        std.json.Bad { .. } => return .None,
+    }
+    let root: std.json.DocNode = parsed.root()
+    let result = match root.get("result") {
+        .Some(r) => r,
+        .None => return .Some(LspWorkspaceEdit { files: Vec.new() }),
+    }
+    if result.is_null() || !result.is_object() {
+        return .Some(LspWorkspaceEdit { files: Vec.new() })
+    }
+    let files: Vec<LspFileEdit> = Vec.new()
+    match result.get("changes") {
+        .Some(changes) => {
+            if changes.is_object() {
+                let fields = changes.fields()
+                while true {
+                    let next: Option<std.json.DocField> = fields.next(changes)
+                    let .Some(field) = next else {
+                        break
+                    }
+                    let uri: str = field.key_str()
+                    let edits: Vec<LspTextEdit> = parse_edit_array(field.value)
+                    add_workspace_file(mut files, uri, edits)
+                }
+            }
+        },
+        .None => (),
+    }
+    match result.get("documentChanges") {
+        .Some(list) => {
+            if list.is_array() {
+                let it = list.elems()
+                while true {
+                    let next: Option<std.json.DocNode> = it.next(list)
+                    let .Some(item) = next else {
+                        break
+                    }
+                    if !item.is_object() {
+                        continue
+                    }
+                    // Resource operations have `kind`; text edits have textDocument.uri.
+                    let td = match item.get("textDocument") {
+                        .Some(v) => v,
+                        .None => continue,
+                    }
+                    let uri: str = match td.get("uri") {
+                        .Some(u) => u.as_str() ?? "",
+                        .None => "",
+                    }
+                    if uri.len() == 0u64 {
+                        continue
+                    }
+                    let edits: Vec<LspTextEdit> = match item.get("edits") {
+                        .Some(e) => parse_edit_array(e),
+                        .None => Vec.new(),
+                    }
+                    add_workspace_file(mut files, uri, edits)
+                }
+            }
+        },
+        .None => (),
+    }
+    .Some(LspWorkspaceEdit { files: files })
+}
+
+/// Server-advertised completion trigger characters (`capabilities.completionProvider`).
+pub fn lsp_parse_completion_triggers(body: str) -> Vec<str> {
+    let out: Vec<str> = Vec.new()
+    let parsed: std.json.Doc = try {
+        std.json.Doc.parse(body)?
+    } catch {
+        std.json.Bad { .. } => return out,
+    }
+    let root: std.json.DocNode = parsed.root()
+    let result = match root.get("result") {
+        .Some(r) => r,
+        .None => return out,
+    }
+    let caps = match result.get("capabilities") {
+        .Some(c) => c,
+        .None => return out,
+    }
+    let provider = match caps.get("completionProvider") {
+        .Some(p) => p,
+        .None => return out,
+    }
+    match provider.get("triggerCharacters") {
+        .Some(arr) => {
+            if arr.is_array() {
+                let it = arr.elems()
+                while true {
+                    let next: Option<std.json.DocNode> = it.next(arr)
+                    let .Some(item) = next else {
+                        break
+                    }
+                    let s: str = item.as_str() ?? ""
+                    if s.len() > 0u64 {
+                        out.push(s)
+                    }
+                }
+            }
+        },
+        .None => (),
+    }
+    out
+}

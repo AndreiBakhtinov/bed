@@ -58,8 +58,46 @@ struct PaintRange {
     cur_b: u64
 }
 
+@derive(Copy)
+struct DiagMark {
+    start: u64
+    end: u64
+    severity: u8
+}
+
+fn diag_color(th: tui.Theme, severity: u8) -> ui.tokens.PackedColor {
+    if severity == 1u8 {
+        th.danger.foreground
+    } else if severity == 2u8 {
+        th.warn.foreground
+    } else if severity == 3u8 {
+        th.accent.foreground
+    } else {
+        th.quiet.foreground
+    }
+}
+
+fn mark_severity_at(marks: [DiagMark], at: u64) -> Option<u8> {
+    let best: Option<u8> = .None
+    for i in 0..marks.len() {
+        let m = marks[i]
+        if at >= m.start && at < m.end {
+            match best {
+                .Some(prev) => {
+                    if m.severity < prev {
+                        best = .Some(m.severity)
+                    }
+                },
+                .None => best = .Some(m.severity),
+            }
+        }
+    }
+    best
+}
+
 fn emit_code_span<Msg>(
-    mut v: tui.View<Msg>, line: str, a: u64, b: u64, fg: ui.tokens.PackedColor, attrs: u16, th: tui.Theme, pr: PaintRange,
+    mut v: tui.View<Msg>, line: str, a: u64, b: u64, fg: ui.tokens.PackedColor, attrs: u16, th: tui.Theme,
+    pr: PaintRange, marks: [DiagMark],
 ) {
     let p: u64 = a
     while p < b {
@@ -76,8 +114,26 @@ fn emit_code_span<Msg>(
         if pr.cur_active && pr.cur_b > p && pr.cur_b < nxt {
             nxt = pr.cur_b
         }
+        for i in 0..marks.len() {
+            let m = marks[i]
+            if m.start > p && m.start < nxt {
+                nxt = m.start
+            }
+            if m.end > p && m.end < nxt {
+                nxt = m.end
+            }
+        }
         let in_cur: bool = pr.cur_active && p >= pr.cur_a && p < pr.cur_b
         let in_sel: bool = pr.sel_active && p >= pr.sel_a && p < pr.sel_b
+        let diag_sev: Option<u8> = mark_severity_at(marks, p)
+        let out_fg: ui.tokens.PackedColor = match diag_sev {
+            .Some(sev) => diag_color(th, sev),
+            .None => fg,
+        }
+        let out_attrs: u16 = match diag_sev {
+            .Some(_) => attrs | ui.tokens.ATTR_UNDERLINE,
+            .None => attrs,
+        }
         let piece: str = line[p..nxt]
         if in_cur {
             v.span(piece, tui.Style {
@@ -86,9 +142,9 @@ fn emit_code_span<Msg>(
                 attributes: 0u16,
             })
         } else if in_sel {
-            v.span(piece, tui.Style { foreground: fg, background: th.selected, attributes: attrs })
+            v.span(piece, tui.Style { foreground: out_fg, background: th.selected, attributes: out_attrs })
         } else {
-            v.span(piece, tui.Style { foreground: fg, attributes: attrs })
+            v.span(piece, tui.Style { foreground: out_fg, attributes: out_attrs })
         }
         p = nxt
     }
@@ -160,7 +216,9 @@ pub fn editor_wrap_cols(cols: u16, total_lines: u64) -> u64 {
     if content > gutter { content - gutter } else { 1u64 }
 }
 
-fn draw_editor_row<Msg>(mut v: tui.View<Msg>, s: State, vr: ViewRow, num_w: u64, th: tui.Theme) {
+fn draw_editor_row<Msg>(
+    mut v: tui.View<Msg>, s: State, vr: ViewRow, num_w: u64, th: tui.Theme, diag_ix: Option<u64>,
+) {
     let row: u64 = vr.line
     let line: str = s.editor.buffer.lines[row]
     let current: bool = row == s.editor.buffer.cursor_row
@@ -191,18 +249,67 @@ fn draw_editor_row<Msg>(mut v: tui.View<Msg>, s: State, vr: ViewRow, num_w: u64,
     } else {
         DIFF_NONE
     }
-    let sign: str = match mark {
-        DIFF_ADD => "+",
-        DIFF_MOD => "~",
-        DIFF_DEL => "-",
-        _ => " ",
+    let diag_sev: Option<u8> = .None
+    let marks: Vec<DiagMark> = Vec.new()
+    match diag_ix {
+        .Some(di) => {
+            let doc: LspDiagDoc = s.lsp.docs[di]
+            diag_sev = lsp_row_severity(doc, row)
+            for i in 0..doc.items.len() {
+                let d: LspDiagnostic = doc.items[i]
+                if row < d.line || row > d.end_line {
+                    continue
+                }
+                let a: u64 = if row == d.line {
+                    lsp_byte_col(line, d.col)
+                } else {
+                    0u64
+                }
+                let b: u64 = if row == d.end_line {
+                    lsp_byte_col(line, d.end_col)
+                } else {
+                    line.len()
+                }
+                if row == d.line && row == d.end_line && b <= a {
+                    if a < line.len() {
+                        b = Buffer.next_boundary(line, a)
+                    } else {
+                        b = a
+                    }
+                }
+                if b > a {
+                    marks.push(DiagMark { start: a, end: b, severity: d.severity })
+                }
+            }
+        },
+        .None => (),
     }
-    let sign_color: ui.tokens.PackedColor = match mark {
-        DIFF_ADD => ui.tokens.PackedColor.hex(0x35bf86u32),
-        DIFF_MOD => ui.tokens.PackedColor.hex(0x6f44f0u32),
-        DIFF_DEL => ui.tokens.PackedColor.hex(0xf22c86u32),
-        _ => comet,
+    let sign: str = if mark != DIFF_NONE {
+        match mark {
+            DIFF_ADD => "+",
+            DIFF_MOD => "~",
+            DIFF_DEL => "-",
+            _ => " ",
+        }
+    } else if diag_sev is .Some {
+        "●"
+    } else {
+        " "
     }
+    let sign_color: ui.tokens.PackedColor = if mark != DIFF_NONE {
+        match mark {
+            DIFF_ADD => ui.tokens.PackedColor.hex(0x35bf86u32),
+            DIFF_MOD => ui.tokens.PackedColor.hex(0x6f44f0u32),
+            DIFF_DEL => ui.tokens.PackedColor.hex(0xf22c86u32),
+            _ => comet,
+        }
+    } else {
+        match diag_sev {
+            .Some(sev) => diag_color(th, sev),
+            .None => comet,
+        }
+    }
+    let sign_bold: bool = mark != DIFF_NONE || diag_sev is .Some
     let idx: u64 = row - s.editor.scroll_row
     let spans: [HiSpan] = if idx < s.editor.view_spans.len() {
         s.editor.view_spans[idx].view_of()
@@ -214,7 +321,7 @@ fn draw_editor_row<Msg>(mut v: tui.View<Msg>, s: State, vr: ViewRow, num_w: u64,
         if vr.first {
             v.span(sign, tui.Style {
                 foreground: sign_color,
-                attributes: if mark != DIFF_NONE { ui.tokens.ATTR_BOLD } else { 0u16 },
+                attributes: if sign_bold { ui.tokens.ATTR_BOLD } else { 0u16 },
             })
             v.span(num_text, tui.Style {
                 foreground: linenum_color,
@@ -226,14 +333,14 @@ fn draw_editor_row<Msg>(mut v: tui.View<Msg>, s: State, vr: ViewRow, num_w: u64,
         }
         if spans.len() == 0u64 && line.len() > 0u64 {
             if vr.start < vr.end {
-                emit_code_span(mut v, line, vr.start, vr.end, th.text.foreground, 0u16, th, paint)
+                emit_code_span(mut v, line, vr.start, vr.end, th.text.foreground, 0u16, th, paint, marks.view_of())
             }
         }
         for sp in spans {
             let a0: u64 = if sp.start > vr.start { sp.start } else { vr.start }
             let b0: u64 = if sp.end < vr.end { sp.end } else { vr.end }
             if a0 < b0 {
-                emit_code_span(mut v, line, a0, b0, sp.fg, sp.attrs, th, paint)
+                emit_code_span(mut v, line, a0, b0, sp.fg, sp.attrs, th, paint, marks.view_of())
             }
         }
         if cursor_in && !has_cur_char {
@@ -255,6 +362,11 @@ fn editor_title(s: State) -> str {
     out.push(name)
     if s.editor.buffer.modified {
         out.push(" [+]")
+    }
+    let (errors, warnings) = lsp_error_counts(s)
+    if errors > 0u64 || warnings > 0u64 {
+        let diag_txt: str = "  E${errors} W${warnings}"
+        out.push(diag_txt)
     }
     out
 }
@@ -293,9 +405,10 @@ pub fn draw_editor<Msg>(mut v: tui.View<Msg>, s: State, th: tui.Theme) {
         } else if s.editor.view_h > 0u64 {
             let total: u64 = s.editor.buffer.lines.len()
             let num_w: u64 = number_width(total)
+            let diag_ix: Option<u64> = lsp_doc_index_for_path(s.lsp, s.editor.buffer.path)
             for i in 0..s.editor.view_rows.len() {
                 let vr: ViewRow = s.editor.view_rows[i]
-                draw_editor_row(mut v, s, vr, num_w, th)
+                draw_editor_row(mut v, s, vr, num_w, th, diag_ix)
             }
         }
     }

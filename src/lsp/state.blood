@@ -1,0 +1,849 @@
+/// Pure LSP state model: server lifecycle, active document synchronization, diagnostics and
+/// outgoing protocol messages. The host owns processes and simply drains `outbox` / feeds replies.
+namespace bed
+
+pub const LSP_CHANGE_DEBOUNCE_NS: u64 = 120_000_000u64
+pub const LSP_SYNC_FULL: u8 = 1u8
+pub const LSP_SYNC_INCREMENTAL: u8 = 2u8
+
+@derive(Copy, Eq)
+pub enum LspPhase {
+    Initializing
+    Ready
+    Failed
+}
+
+pub struct LspSession {
+    pub key: str
+    pub language: str
+    pub root: str
+    pub command: str
+    pub args: Vec<str>
+    pub phase: LspPhase
+    pub init_id: u64
+    pub sync_kind: u8
+    pub save_include_text: bool
+    pub error: str
+    pub shutdown_sent: bool
+    pub completion_triggers: Vec<str>
+}
+
+pub struct LspOutMessage {
+    pub key: str
+    pub body: str
+}
+
+pub struct LspDiagDoc {
+    pub uri: str
+    pub path: str
+    pub items: Vec<LspDiagnostic>
+}
+
+pub struct LspSpawnSpec {
+    pub command: str
+    pub args: Vec<str>
+    pub root: str
+}
+
+@derive(Copy, Eq)
+pub enum LspPendingKind {
+    Hover
+    Definition
+    References
+    Rename
+    Completion
+}
+
+pub struct LspPendingRequest {
+    pub id: u64
+    pub kind: LspPendingKind
+    pub key: str
+    pub uri: str
+}
+
+pub struct LspState {
+    pub config: Vec<LspServerSpec>
+    pub config_error: str
+    pub config_path: str
+    pub sessions: Vec<LspSession>
+    pub outbox: Vec<LspOutMessage>
+    pub docs: Vec<LspDiagDoc>
+    pub next_id: u64
+    pub active_path: str
+    pub active_uri: str
+    pub active_language: str
+    pub active_key: str
+    pub active_version: u64
+    pub active_opened: bool
+    pub active_epoch: u64
+    pub active_synced_epoch: u64
+    pub active_last_text: str
+    pub active_save_epoch: u64
+    pub change_scheduled: bool
+    pub change_due_ns: u64
+    pub shutting_down: bool
+    pub status: str
+    pub last_error: str
+    pub pending_requests: Vec<LspPendingRequest>
+    pub hover_open: bool
+    pub hover_text: str
+    pub hover_scroll: u64
+    pub hover_viewport_h: u64
+    pub loc_open: bool
+    pub loc_title: str
+    pub loc_items: Vec<LspLocation>
+    pub loc_sel: u64
+    pub loc_scroll: u64
+    pub loc_viewport_h: u64
+    pub goto_location: Option<LspLocation>
+    pub workspace_edit: Option<LspWorkspaceEdit>
+    pub notice: str
+    pub comp_all_items: Vec<LspCompletionItem>
+    pub comp_items: Vec<LspCompletionItem>
+    pub comp_open: bool
+    pub comp_sel: u64
+    pub comp_scroll: u64
+    pub comp_viewport_h: u64
+    pub comp_request_id: u64
+    pub comp_anchor_row: u64
+    pub comp_anchor_col: u64
+    pub comp_pending_row: u64
+    pub comp_pending_col: u64
+    pub comp_query: str
+    pub comp_uri: str
+    pub comp_response_pending: bool
+}
+
+pub fn LspState.new() -> LspState {
+    LspState {
+        config: Vec.new(),
+        config_error: "",
+        config_path: "",
+        sessions: Vec.new(),
+        outbox: Vec.new(),
+        docs: Vec.new(),
+        next_id: 1u64,
+        active_path: "",
+        active_uri: "",
+        active_language: "",
+        active_key: "",
+        active_version: 0u64,
+        active_opened: false,
+        active_epoch: 0u64,
+        active_synced_epoch: 0u64,
+        active_last_text: "",
+        active_save_epoch: 0u64,
+        change_scheduled: false,
+        change_due_ns: 0u64,
+        shutting_down: false,
+        status: "",
+        last_error: "",
+        pending_requests: Vec.new(),
+        hover_open: false,
+        hover_text: "",
+        hover_scroll: 0u64,
+        hover_viewport_h: 0u64,
+        loc_open: false,
+        loc_title: "",
+        loc_items: Vec.new(),
+        loc_sel: 0u64,
+        loc_scroll: 0u64,
+        loc_viewport_h: 0u64,
+        goto_location: .None,
+        workspace_edit: .None,
+        notice: "",
+        comp_all_items: Vec.new(),
+        comp_items: Vec.new(),
+        comp_open: false,
+        comp_sel: 0u64,
+        comp_scroll: 0u64,
+        comp_viewport_h: 0u64,
+        comp_request_id: 0u64,
+        comp_anchor_row: 0u64,
+        comp_anchor_col: 0u64,
+        comp_pending_row: 0u64,
+        comp_pending_col: 0u64,
+        comp_query: "",
+        comp_uri: "",
+        comp_response_pending: false,
+    }
+}
+
+pub fn State.lsp_configure(mut s: State, servers: Vec<LspServerSpec>, error: str, path: str) {
+    s.lsp.config = servers.clone()
+    s.lsp.config_path = path.clone()
+    s.lsp.config_error = error.clone()
+    if error.len() > 0u64 {
+        s.lsp.status = "lsp: ${error}"
+        s.lsp.last_error = error.clone()
+    }
+}
+
+fn clone_server_spec(spec: LspServerSpec) -> LspServerSpec {
+    LspServerSpec {
+        language: spec.language.clone(),
+        command: spec.command.clone(),
+        args: spec.args.clone(),
+        extensions: spec.extensions.clone(),
+        root_markers: spec.root_markers.clone(),
+    }
+}
+
+fn basename_of(path: str) -> str {
+    let end: u64 = path.len()
+    while end > 0u64 && path.byte(end - 1u64) == '/' {
+        end -= 1u64
+    }
+    if end == 0u64 {
+        return ""
+    }
+    let i: u64 = end
+    while i > 0u64 && path.byte(i - 1u64) != '/' {
+        i -= 1u64
+    }
+    path[i..end].clone()
+}
+
+pub fn lsp_session_index(lsp: LspState, key: str) -> Option<u64> {
+    for i in 0..lsp.sessions.len() {
+        if lsp.sessions[i].key == key {
+            return .Some(i)
+        }
+    }
+    .None
+}
+
+pub fn lsp_session_spawn(s: State, key: str) -> Option<LspSpawnSpec> {
+    match lsp_session_index(s.lsp, key) {
+        .Some(ix) => {
+            let sess = s.lsp.sessions[ix]
+            .Some(LspSpawnSpec {
+                command: sess.command.clone(),
+                args: sess.args.clone(),
+                root: sess.root.clone(),
+            })
+        },
+        .None => .None,
+    }
+}
+
+fn session_key(language: str, root: str) -> str {
+    "${language}|${root}"
+}
+
+fn next_id(mut lsp: LspState) -> u64 {
+    let id: u64 = lsp.next_id
+    lsp.next_id += 1u64
+    id
+}
+
+fn push_out(mut lsp: LspState, key: str, body: str) {
+    lsp.outbox.push(LspOutMessage { key: key.clone(), body: body.clone() })
+}
+
+fn ensure_session(mut lsp: LspState, spec: LspServerSpec, root: str) -> (u64, bool) {
+    let key: str = session_key(spec.language, root)
+    match lsp_session_index(lsp, key) {
+        .Some(ix) => (ix, false),
+        .None => {
+            let id: u64 = next_id(mut lsp)
+            let sess: LspSession = LspSession {
+                key: key.clone(),
+                language: spec.language.clone(),
+                root: root.clone(),
+                command: spec.command.clone(),
+                args: spec.args.clone(),
+                phase: .Initializing,
+                init_id: id,
+                sync_kind: LSP_SYNC_FULL,
+                save_include_text: false,
+                error: "",
+                shutdown_sent: false,
+                completion_triggers: Vec.new(),
+            }
+            lsp.sessions.push(sess)
+            let root_uri: str = lsp_uri_for_path(root)
+            let root_name: str = basename_of(root)
+            let params: str = lsp_initialize_params(root_uri, root_name)
+            let body: str = lsp_request_body(id, "initialize", params)
+            push_out(mut lsp, key, body)
+            (lsp.sessions.len() - 1u64, true)
+        },
+    }
+}
+
+pub fn LspState.take_outbox(mut lsp: LspState) -> Vec<LspOutMessage> {
+    std.mem.take<Vec<LspOutMessage>>(mut lsp.outbox)
+}
+
+pub fn LspState.begin_shutdown(mut lsp: LspState) {
+    if lsp.shutting_down {
+        return
+    }
+    lsp.shutting_down = true
+    for i in 0..lsp.sessions.len() {
+        if !(lsp.sessions[i].phase is .Ready) || lsp.sessions[i].shutdown_sent {
+            continue
+        }
+        lsp.sessions[i].shutdown_sent = true
+        let key: str = lsp.sessions[i].key.clone()
+        let id: u64 = next_id(mut lsp)
+        push_out(mut lsp, key, lsp_request_body(id, "shutdown", ""))
+        push_out(mut lsp, key, lsp_notification_body("exit", ""))
+    }
+}
+
+pub fn State.lsp_session_failed(mut s: State, key: str, message: str) -> bool {
+    let ix_opt: Option<u64> = lsp_session_index(s.lsp, key)
+    let .Some(ix) = ix_opt else {
+        return false
+    }
+    if s.lsp.sessions[ix].phase is .Failed {
+        return false
+    }
+    s.lsp.sessions[ix].phase = .Failed
+    s.lsp.sessions[ix].error = message.clone()
+    if s.lsp.active_key == key {
+        s.lsp.active_opened = false
+        s.lsp.change_scheduled = false
+    }
+    let status: str = "lsp: ${message}"
+    if s.lsp.status != status {
+        s.lsp.status = status
+        s.lsp.last_error = message.clone()
+        return true
+    }
+    false
+}
+
+fn remove_diag_doc(mut lsp: LspState, uri: str) {
+    let i: u64 = 0u64
+    while i < lsp.docs.len() {
+        if lsp.docs[i].uri == uri {
+            let _removed = lsp.docs.try_remove(i)
+            return
+        }
+        i += 1u64
+    }
+}
+
+fn emit_close_active(mut lsp: LspState) {
+    if lsp.active_opened && lsp.active_key.len() > 0u64 && lsp.active_uri.len() > 0u64 {
+        if lsp_session_index(lsp, lsp.active_key) is .Some {
+            let params: str = lsp_did_close_params(lsp.active_uri)
+            let body: str = lsp_notification_body("textDocument/didClose", params)
+            push_out(mut lsp, lsp.active_key, body)
+        }
+        remove_diag_doc(mut lsp, lsp.active_uri)
+    }
+    lsp.active_opened = false
+    lsp.active_version = 0u64
+    lsp.active_last_text = ""
+    lsp.active_synced_epoch = 0u64
+    lsp.change_scheduled = false
+    lsp.change_due_ns = 0u64
+    lsp.active_save_epoch = 0u64
+    lsp.pending_requests.clear()
+    lsp.hover_open = false
+    lsp.hover_text = ""
+    lsp.hover_scroll = 0u64
+    lsp.loc_open = false
+    lsp.loc_items.clear()
+    lsp.goto_location = .None
+    lsp.workspace_edit = .None
+    lsp.comp_open = false
+    lsp.comp_all_items.clear()
+    lsp.comp_items.clear()
+    lsp.comp_query = ""
+    lsp.comp_response_pending = false
+}
+
+fn emit_open_active(mut lsp: LspState, text: str, edit_epoch: u64, save_epoch: u64) {
+    if lsp.active_opened || lsp.active_key.len() == 0u64 {
+        return
+    }
+    let ix_opt: Option<u64> = lsp_session_index(lsp, lsp.active_key)
+    let .Some(ix) = ix_opt else {
+        return
+    }
+    if !(lsp.sessions[ix].phase is .Ready) {
+        return
+    }
+    lsp.active_version = 1u64
+    let params: str = lsp_did_open_params(
+        lsp.active_uri, lsp.active_language, lsp.active_version, text,
+    )
+    let body: str = lsp_notification_body("textDocument/didOpen", params)
+    let key: str = lsp.active_key.clone()
+    push_out(mut lsp, key, body)
+    lsp.active_last_text = text.clone()
+    lsp.active_opened = true
+    lsp.active_epoch = edit_epoch
+    lsp.active_synced_epoch = edit_epoch
+    lsp.active_save_epoch = save_epoch
+    lsp.change_scheduled = false
+    lsp.change_due_ns = 0u64
+}
+
+pub fn State.lsp_tick(mut s: State, now_ns: u64) -> bool needs { std.sys.Fs } {
+    if s.lsp.shutting_down {
+        return false
+    }
+    let eff_changed: bool = process_lsp_effects(mut s)
+    let loaded: bool = s.editor.loaded && s.editor.buffer.path.len() > 0u64
+    if !loaded {
+        if s.lsp.active_path.len() > 0u64 || s.lsp.active_key.len() > 0u64 {
+            emit_close_active(mut s.lsp)
+            s.lsp.active_path = ""
+            s.lsp.active_uri = ""
+            s.lsp.active_language = ""
+            s.lsp.active_key = ""
+            return true
+        }
+        return eff_changed
+    }
+    let path: str = s.editor.buffer.path.clone()
+    if path != s.lsp.active_path {
+        emit_close_active(mut s.lsp)
+        s.lsp.active_path = path.clone()
+        s.lsp.active_uri = ""
+        s.lsp.active_language = ""
+        s.lsp.active_key = ""
+        let changed: bool = true
+        match lsp_spec_index(s.lsp.config, path) {
+            .Some(si) => {
+                let spec: LspServerSpec = clone_server_spec(s.lsp.config[si])
+                let root: str = lsp_find_root(path, spec.root_markers, s.root)
+                let key: str = session_key(spec.language, root)
+                let (ix, _created) = ensure_session(mut s.lsp, spec, root)
+                let phase: LspPhase = s.lsp.sessions[ix].phase
+                s.lsp.active_key = key
+                s.lsp.active_language = s.lsp.sessions[ix].language.clone()
+                s.lsp.active_uri = lsp_uri_for_path(path)
+                if phase is .Ready {
+                    let text: str = Buffer.render_text(s.editor.buffer)
+                    let epoch: u64 = s.editor.buffer.edit_epoch
+                    let save_epoch: u64 = s.editor.buffer.save_epoch
+                    emit_open_active(mut s.lsp, text, epoch, save_epoch)
+                }
+            },
+            .None => (),
+        }
+        return changed
+    }
+    if s.lsp.active_key.len() == 0u64 {
+        return eff_changed
+    }
+    let ix_opt: Option<u64> = lsp_session_index(s.lsp, s.lsp.active_key)
+    let .Some(ix) = ix_opt else {
+        return eff_changed
+    }
+    if !(s.lsp.sessions[ix].phase is .Ready) {
+        return eff_changed
+    }
+    let changed: bool = eff_changed
+    if !s.lsp.active_opened {
+        let text: str = Buffer.render_text(s.editor.buffer)
+        let epoch: u64 = s.editor.buffer.edit_epoch
+        let save_epoch: u64 = s.editor.buffer.save_epoch
+        emit_open_active(mut s.lsp, text, epoch, save_epoch)
+        return true
+    }
+    let save_now: u64 = s.editor.buffer.save_epoch
+    let save_pending: bool = save_now != s.lsp.active_save_epoch
+    let epoch_now: u64 = s.editor.buffer.edit_epoch
+    if epoch_now != s.lsp.active_synced_epoch {
+        let due: bool = if save_pending {
+            true
+        } else if !s.lsp.change_scheduled {
+            s.lsp.change_scheduled = true
+            s.lsp.change_due_ns = now_ns + LSP_CHANGE_DEBOUNCE_NS
+            false
+        } else {
+            now_ns >= s.lsp.change_due_ns
+        }
+        if due {
+            let text: str = Buffer.render_text(s.editor.buffer)
+            let prev: str = s.lsp.active_last_text.clone()
+            let sync_kind: u8 = s.lsp.sessions[ix].sync_kind
+            if text == prev {
+                s.lsp.active_synced_epoch = epoch_now
+                s.lsp.active_epoch = epoch_now
+                s.lsp.change_scheduled = false
+                s.lsp.change_due_ns = 0u64
+            } else {
+                s.lsp.active_version += 1u64
+                let version: u64 = s.lsp.active_version
+                let body: str = if sync_kind == LSP_SYNC_INCREMENTAL {
+                    let delta: LspTextChange = lsp_diff_change(prev, text)
+                    let params: str = lsp_did_change_range_params(
+                        s.lsp.active_uri, version,
+                        delta.start_line, delta.start_col, delta.end_line, delta.end_col, delta.text,
+                    )
+                    lsp_notification_body("textDocument/didChange", params)
+                } else {
+                    let params: str = lsp_did_change_full_params(s.lsp.active_uri, version, text)
+                    lsp_notification_body("textDocument/didChange", params)
+                }
+                let key: str = s.lsp.active_key.clone()
+                push_out(mut s.lsp, key, body)
+                s.lsp.active_last_text = text
+                s.lsp.active_epoch = epoch_now
+                s.lsp.active_synced_epoch = epoch_now
+                s.lsp.change_scheduled = false
+                s.lsp.change_due_ns = 0u64
+                changed = true
+            }
+        }
+    }
+    if save_pending {
+        let text: str = Buffer.render_text(s.editor.buffer)
+        let include: bool = s.lsp.sessions[ix].save_include_text
+        let params: str = lsp_did_save_params(s.lsp.active_uri, include, text)
+        let body: str = lsp_notification_body("textDocument/didSave", params)
+        let key: str = s.lsp.active_key.clone()
+        push_out(mut s.lsp, key, body)
+        s.lsp.active_save_epoch = save_now
+        changed = true
+    }
+    changed
+}
+
+/// Earliest timestamp at which a debounced didChange must be flushed.
+pub fn LspState.change_deadline(lsp: LspState) -> Option<u64> {
+    if lsp.change_scheduled {
+        return .Some(lsp.change_due_ns)
+    }
+    .None
+}
+
+pub fn LspState.has_pending_outbox(lsp: LspState) -> bool {
+    lsp.outbox.len() > 0u64
+}
+
+fn set_diagnostics(mut lsp: LspState, move pub_diag: LspPublishDiagnostics) {
+    if lsp.active_uri.len() == 0u64 || pub_diag.uri != lsp.active_uri {
+        return
+    }
+    if lsp.active_opened && lsp.active_version > 0u64 {
+        match pub_diag.version {
+            .Some(v) => {
+                if v != lsp.active_version {
+                    return
+                }
+            },
+            .None => (),
+        }
+    }
+    if pub_diag.items.len() == 0u64 {
+        remove_diag_doc(mut lsp, pub_diag.uri)
+        return
+    }
+    let uri: str = pub_diag.uri.clone()
+    let decoded_path: str = lsp_path_from_uri(pub_diag.uri)
+    let path: str = if decoded_path == lsp.active_path {
+        lsp.active_path.clone()
+    } else {
+        decoded_path
+    }
+    let existing: Option<u64> = .None
+    for i in 0..lsp.docs.len() {
+        if lsp.docs[i].uri == uri {
+            existing = .Some(i)
+            break
+        }
+    }
+    match existing {
+        .Some(ix) => {
+            lsp.docs[ix].path = path
+            lsp.docs[ix].items = pub_diag.items
+        },
+        .None => {
+            lsp.docs.push(LspDiagDoc { uri: uri, path: path, items: pub_diag.items })
+        },
+    }
+}
+
+/// Applies one server JSON-RPC message. Returns `true` when UI state or outbox changed.
+pub fn LspState.handle_message(mut lsp: LspState, key: str, body: str) -> bool {
+    let info: LspMessageInfo = lsp_inspect_message(body)
+    match info.kind {
+        .Invalid => false,
+        .Notification => {
+            if info.method == "textDocument/publishDiagnostics" {
+                match lsp_parse_publish_diagnostics(body) {
+                    .Some(diag) => {
+                        let had: bool = lsp.docs.len() > 0u64
+                        set_diagnostics(mut lsp, move diag)
+                        let now_has: bool = lsp.docs.len() > 0u64
+                        return had || now_has
+                    },
+                    .None => false,
+                }
+            } else {
+                false
+            }
+        },
+        .Request => {
+            let reply: str = if info.method == "workspace/configuration" {
+                let n: u64 = lsp_configuration_count(body)
+                lsp_result_body(info.id_json, lsp_null_array(n))
+            } else if info.method == "workspace/workspaceFolders" {
+                let folders: str = match lsp_session_index(lsp, key) {
+                    .Some(ix) => {
+                        let root: str = lsp.sessions[ix].root.clone()
+                        let name: str = basename_of(root)
+                        lsp_workspace_folders_json(root, name)
+                    },
+                    .None => "null",
+                }
+                lsp_result_body(info.id_json, folders)
+            } else if info.method == "client/registerCapability"
+                || info.method == "window/workDoneProgress/create"
+                || info.method == "window/showMessageRequest"
+            {
+                lsp_result_body(info.id_json, "null")
+            } else {
+                lsp_error_body(info.id_json, -32601i64, "method not found")
+            }
+            push_out(mut lsp, key, reply)
+            true
+        },
+        .Response => {
+            if info.id_num is .Some(idn) {
+                match lsp_take_pending(mut lsp, idn) {
+                    .Some(req) => return lsp_handle_pending_response(mut lsp, move req, body),
+                    .None => (),
+                }
+            }
+            let ix_opt: Option<u64> = lsp_session_index(lsp, key)
+            let .Some(ix) = ix_opt else {
+                return false
+            }
+            if !(lsp.sessions[ix].phase is .Initializing) {
+                return false
+            }
+            if info.id_num is .None || info.id_num != .Some(lsp.sessions[ix].init_id) {
+                return false
+            }
+            let outcome: LspInitializeOutcome = lsp_parse_initialize_outcome(body)
+            if !outcome.ok {
+                lsp.sessions[ix].phase = .Failed
+                lsp.sessions[ix].error = outcome.error.clone()
+                if lsp.active_key == key {
+                    lsp.active_opened = false
+                    lsp.change_scheduled = false
+                }
+                lsp.status = "lsp: ${outcome.error}"
+                lsp.last_error = outcome.error
+                return true
+            }
+            lsp.sessions[ix].phase = .Ready
+            lsp.sessions[ix].sync_kind = outcome.caps.change_kind
+            lsp.sessions[ix].save_include_text = outcome.caps.save_include_text
+            lsp.sessions[ix].completion_triggers = lsp_parse_completion_triggers(body)
+            if lsp.status == "" || std.text.starts_with(lsp.status, "lsp:") {
+                lsp.status = ""
+            }
+            lsp.last_error = ""
+            let initialized: str = lsp_notification_body("initialized", "{}")
+            push_out(mut lsp, key, initialized)
+            true
+        },
+    }
+}
+
+pub fn lsp_active_doc_index(s: State) -> Option<u64> {
+    if s.lsp.active_uri.len() == 0u64 {
+        return .None
+    }
+    for i in 0..s.lsp.docs.len() {
+        if s.lsp.docs[i].uri == s.lsp.active_uri {
+            return .Some(i)
+        }
+    }
+    .None
+}
+
+pub fn lsp_doc_index_for_path(lsp: LspState, path: str) -> Option<u64> {
+    for i in 0..lsp.docs.len() {
+        if lsp.docs[i].path == path {
+            return .Some(i)
+        }
+    }
+    .None
+}
+
+/// Lowest LSP severity (1 = error ... 4 = hint) among diagnostics starting on `row`.
+pub fn lsp_row_severity(doc: LspDiagDoc, row: u64) -> Option<u8> {
+    let best: Option<u8> = .None
+    for i in 0..doc.items.len() {
+        let d = doc.items[i]
+        if d.line != row {
+            continue
+        }
+        match best {
+            .Some(prev) => {
+                if d.severity < prev {
+                    best = .Some(d.severity)
+                }
+            },
+            .None => best = .Some(d.severity),
+        }
+    }
+    best
+}
+
+pub fn lsp_total_diagnostics(s: State) -> u64 {
+    let total: u64 = 0u64
+    for i in 0..s.lsp.docs.len() {
+        total += s.lsp.docs[i].items.len()
+    }
+    total
+}
+
+pub fn lsp_error_counts(s: State) -> (u64, u64) {
+    let errors: u64 = 0u64
+    let warnings: u64 = 0u64
+    let ix_opt: Option<u64> = lsp_active_doc_index(s)
+    let .Some(ix) = ix_opt else {
+        return (0u64, 0u64)
+    }
+    let items = s.lsp.docs[ix].items
+    for i in 0..items.len() {
+        if items[i].severity == 1u8 {
+            errors += 1u64
+        } else if items[i].severity == 2u8 {
+            warnings += 1u64
+        }
+    }
+    (errors, warnings)
+}
+
+fn diag_target_pos(d: LspDiagnostic, lines: [str]) -> (u64, u64) {
+    if lines.len() == 0u64 {
+        return (0u64, 0u64)
+    }
+    let last: u64 = lines.len() - 1u64
+    let row: u64 = if d.line > last { last } else { d.line }
+    let line: str = lines[row]
+    (row, lsp_byte_col(line, d.col))
+}
+
+/// Moves the editor cursor to the next (`forward`) or previous diagnostic in the active file.
+pub fn State.lsp_jump_diagnostic(mut s: State, forward: bool) -> bool {
+    let ix_opt: Option<u64> = lsp_active_doc_index(s)
+    let .Some(ix) = ix_opt else {
+        return false
+    }
+    let count: u64 = s.lsp.docs[ix].items.len()
+    if count == 0u64 {
+        return false
+    }
+    let cur_row: u64 = s.editor.buffer.cursor_row
+    let cur_col: u64 = s.editor.buffer.cursor_col
+    let cur_line: str = if cur_row < s.editor.buffer.lines.len() {
+        s.editor.buffer.lines[cur_row]
+    } else {
+        ""
+    }
+    let cur_u16: u64 = lsp_utf16_col(cur_line, cur_col)
+    let target: Option<u64> = .None
+    if forward {
+        for i in 0..count {
+            let d = s.lsp.docs[ix].items[i]
+            if d.line > cur_row || (d.line == cur_row && d.col > cur_u16) {
+                target = .Some(i)
+                break
+            }
+        }
+        if target is .None {
+            target = .Some(0u64)
+        }
+    } else {
+        let i: u64 = count
+        while i > 0u64 {
+            i -= 1u64
+            let d = s.lsp.docs[ix].items[i]
+            if d.line < cur_row || (d.line == cur_row && d.col < cur_u16) {
+                target = .Some(i)
+                break
+            }
+        }
+        if target is .None {
+            target = .Some(count - 1u64)
+        }
+    }
+    let .Some(ti) = target else {
+        return false
+    }
+    let d: LspDiagnostic = s.lsp.docs[ix].items[ti]
+    let (row, col) = diag_target_pos(d, s.editor.buffer.lines)
+    Buffer.set_cursor(mut s.editor.buffer, row, col)
+    Buffer.clamp_normal(mut s.editor.buffer)
+    true
+}
+
+/// Opens the diagnostics overlay list.
+pub fn State.open_diag_list(mut s: State) {
+    s.diag_open = true
+    s.diag_sel = 0u64
+    s.diag_scroll = 0u64
+}
+
+pub fn State.close_diag_list(mut s: State) {
+    s.diag_open = false
+    s.diag_sel = 0u64
+    s.diag_scroll = 0u64
+}
+
+fn active_diag_count(s: State) -> u64 {
+    match lsp_active_doc_index(s) {
+        .Some(ix) => s.lsp.docs[ix].items.len(),
+        .None => 0u64,
+    }
+}
+
+pub fn State.diag_list_move(mut s: State, down: bool) {
+    if !s.diag_open {
+        return
+    }
+    let n: u64 = active_diag_count(s)
+    if n == 0u64 {
+        s.diag_sel = 0u64
+        return
+    }
+    if down {
+        if s.diag_sel + 1u64 < n {
+            s.diag_sel += 1u64
+        }
+    } else if s.diag_sel > 0u64 {
+        s.diag_sel -= 1u64
+    }
+}
+
+/// Jumps from the diagnostics list to the selected entry and closes the overlay.
+pub fn State.diag_list_accept(mut s: State) -> bool {
+    if !s.diag_open {
+        return false
+    }
+    let ix_opt: Option<u64> = lsp_active_doc_index(s)
+    let .Some(ix) = ix_opt else {
+        s.close_diag_list()
+        return false
+    }
+    let n: u64 = s.lsp.docs[ix].items.len()
+    if n == 0u64 {
+        s.close_diag_list()
+        return false
+    }
+    let sel: u64 = if s.diag_sel >= n { n - 1u64 } else { s.diag_sel }
+    let d: LspDiagnostic = s.lsp.docs[ix].items[sel]
+    let (row, col) = diag_target_pos(d, s.editor.buffer.lines)
+    Buffer.set_cursor(mut s.editor.buffer, row, col)
+    Buffer.clamp_normal(mut s.editor.buffer)
+    s.close_diag_list()
+    s.focus = .Editor
+    s.mode = .Panel
+    true
+}

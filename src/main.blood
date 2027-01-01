@@ -1,7 +1,7 @@
 /// Composition root: argument handling, terminal host wiring, and the TUI event loop.
 namespace bed
 
-fn run() -> u8 needs { std.sys.Fs, std.sys.Env, std.os.Libc, std.os.ExitCleanup, terminal.HostSys, terminal.TermWakeCtlSys, pty.PtySys, std.sys.Dns, std.sys.Threads } {
+fn run() -> u8 needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.os.Libc, std.os.ExitCleanup, terminal.HostSys, terminal.TermWakeCtlSys, pty.PtySys, std.sys.Dns, std.sys.Threads } {
     let args: Vec<str> = std.os.args()
     let root_arg: str = if args.len() > 0u64 { args[0].clone() } else { "." }
     let state: State = State.open(root_arg)
@@ -30,6 +30,7 @@ pub fn main() -> u8 {
     provide {
         std.sys.SystemFs,
         std.sys.SystemEnv,
+        std.sys.SystemProcess,
         std.os.Libc,
         std.os.ExitCleanup,
         terminal.HostSys,

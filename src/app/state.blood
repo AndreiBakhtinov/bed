@@ -94,6 +94,11 @@ pub struct State {
     pub finder_requested: bool = false
     pub finder_searching: bool = false
     pub finder_defer_search: bool = false
+    pub diag_open: bool = false
+    pub diag_sel: u64 = 0u64
+    pub diag_scroll: u64 = 0u64
+    pub diag_viewport_h: u64 = 0u64
+    pub lsp: LspState = LspState.new()
     pub editor: EditorState
     pub terminal: TerminalPane
 }

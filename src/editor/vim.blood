@@ -350,6 +350,36 @@ fn execute_command(mut s: State) -> tui.Action needs { std.sys.Fs } {
     if cmd == "qa!" || cmd == "qall!" {
         return .Quit
     }
+    if cmd == "diagnostics" || cmd == "diag" {
+        s.open_diag_list()
+        return .Redraw
+    }
+    if cmd == "hover" {
+        let _ = s.lsp_request_hover()
+        return .Redraw
+    }
+    if cmd == "definition" || cmd == "def" {
+        let _ = s.lsp_request_definition()
+        return .Redraw
+    }
+    if cmd == "references" || cmd == "refs" {
+        let _ = s.lsp_request_references()
+        return .Redraw
+    }
+    if cmd == "rename" {
+        s.editor.vim_mode = .Command
+        s.editor.cmd = "rename "
+        return .Redraw
+    }
+    if std.text.starts_with(cmd, "rename ") {
+        let name: str = std.text.trim(cmd[7u64..cmd.len()])
+        if name.len() == 0u64 {
+            s.editor.message = "missing new name"
+        } else {
+            let _ = s.lsp_request_rename(name)
+        }
+        return .Redraw
+    }
     if cmd.len() > 0u64 {
         let digits: bool = for i in 0..cmd.len() {
             let b: u8 = cmd.byte(i)
@@ -409,7 +439,69 @@ fn is_text_code(code: u32) -> bool {
         && !(code >= 0xE000u32 && code <= 0xF8FFu32)
 }
 
-fn insert_key(mut s: State, code: u32) -> tui.Action {
+fn completion_continue_text(text: str) -> bool {
+    if text.len() == 0u64 {
+        return false
+    }
+    let b: u8 = text.byte(0u64)
+    (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z') || (b >= '0' && b <= '9')
+        || b == '_' || b >= 128u8
+}
+
+fn insert_key(mut s: State, code: u32, mods: u8) -> tui.Action {
+    let ctrl: bool = (mods & terminal.MOD_CTRL) != 0u8
+    let shift: bool = (mods & terminal.MOD_SHIFT) != 0u8
+    if s.lsp.comp_open {
+        if code == terminal.KEY_ESCAPE {
+            s.lsp_completion_close()
+            return .Redraw
+        }
+        if code == terminal.KEY_ENTER || code == '\n' {
+            if s.lsp_completion_accept() {
+                return .Redraw
+            }
+            s.lsp_completion_close()
+        } else if code == terminal.KEY_DOWN || code == terminal.KEY_TAB
+            || (ctrl && (code == 'n' || code == 'N'))
+        {
+            s.lsp_completion_move(true)
+            return .Redraw
+        } else if code == terminal.KEY_UP
+            || (code == terminal.KEY_TAB && shift)
+            || (ctrl && (code == 'p' || code == 'P'))
+        {
+            s.lsp_completion_move(false)
+            return .Redraw
+        } else if code == terminal.KEY_BACKSPACE || code == 127u32 {
+            if s.editor.buffer.cursor_row == s.lsp.comp_anchor_row
+                && s.editor.buffer.cursor_col > s.lsp.comp_anchor_col
+            {
+                Buffer.backspace(mut s.editor.buffer)
+                let _ = s.lsp_completion_sync_query()
+                return .Redraw
+            }
+            s.lsp_completion_close()
+        } else if is_text_code(code)
+            && (mods & (terminal.MOD_ALT | terminal.MOD_SUPER)) == 0u8
+        {
+            let ch_str: str = std.text.from_scalar(code)
+            if completion_continue_text(ch_str) {
+                Buffer.insert_str(mut s.editor.buffer, ch_str)
+                let _ = s.lsp_completion_sync_query()
+                return .Redraw
+            }
+            s.lsp_completion_close()
+        } else if !(code == terminal.KEY_ESCAPE) {
+            s.lsp_completion_close()
+        }
+    }
+    if ctrl && !(code == ' ' || code == 0u32 || code == '@') {
+        return .None
+    }
+    if ctrl && (code == ' ' || code == 0u32 || code == '@') {
+        let _ = s.lsp_request_completion("")
+        return .Redraw
+    }
     if code == terminal.KEY_ESCAPE {
         let row: u64 = s.editor.buffer.cursor_row
         let col: u64 = s.editor.buffer.cursor_col
@@ -460,7 +552,9 @@ fn insert_key(mut s: State, code: u32) -> tui.Action {
         return .Redraw
     }
     if is_text_code(code) {
-        Buffer.insert_str(mut s.editor.buffer, std.text.from_scalar(code))
+        let ch_str: str = std.text.from_scalar(code)
+        Buffer.insert_str(mut s.editor.buffer, ch_str)
+        let _ = s.lsp_maybe_trigger_completion(ch_str)
         return .Redraw
     }
     .None
@@ -606,11 +700,15 @@ fn handle_editor_key(mut s: State, code: u32, mods: u8) -> tui.Action needs { st
     if s.editor.message.len() > 0u64 {
         s.editor.message = ""
     }
-    if ctrl && !((s.editor.vim_mode is .Normal) && (code == 'r' || code == 'R')) {
+    let ctrl_redo: bool = (s.editor.vim_mode is .Normal) && (code == 'r' || code == 'R')
+    let ctrl_insert: bool = (s.editor.vim_mode is .Insert)
+        && (code == ' ' || code == 0u32 || code == '@'
+            || code == 'n' || code == 'N' || code == 'p' || code == 'P')
+    if ctrl && !(ctrl_redo || ctrl_insert) {
         return .None
     }
     match s.editor.vim_mode {
-        .Insert => return insert_key(mut s, code),
+        .Insert => return insert_key(mut s, code, mods),
         .Command => return command_key(mut s, code),
         .Visual | .VisualLine => return visual_key(mut s, code),
         .Normal => (),
@@ -618,7 +716,7 @@ fn handle_editor_key(mut s: State, code: u32, mods: u8) -> tui.Action needs { st
     // Normal mode.
     if code == terminal.KEY_ESCAPE {
         if s.editor.count > 0u64 || !(s.editor.op is .Idle) || s.editor.awaiting_g
-            || s.editor.awaiting_bracket != 0u8
+            || s.editor.awaiting_bracket != 0u8 || s.editor.awaiting_space
         {
             s.editor.reset_pending()
         } else {
@@ -631,11 +729,30 @@ fn handle_editor_key(mut s: State, code: u32, mods: u8) -> tui.Action needs { st
         Buffer.clamp_normal(mut s.editor.buffer)
         return .Redraw
     }
+    if s.editor.awaiting_space {
+        s.editor.awaiting_space = false
+        if code == 'r' || code == 'R' {
+            s.editor.vim_mode = .Command
+            s.editor.cmd = "rename "
+            s.editor.reset_pending()
+            return .Redraw
+        }
+        s.editor.reset_pending()
+        return .Redraw
+    }
+    if code == ' ' && s.editor.op is .Idle {
+        s.editor.awaiting_space = true
+        return .None
+    }
     if s.editor.awaiting_bracket != 0u8 {
         let next: bool = s.editor.awaiting_bracket == 1u8
         s.editor.awaiting_bracket = 0u8
         if code == 'c' {
             jump_hunk(mut s.editor, next)
+        } else if code == 'd' {
+            if !s.lsp_jump_diagnostic(next) {
+                s.editor.message = "no diagnostics"
+            }
         }
         s.editor.reset_pending()
         return .Redraw
@@ -669,9 +786,17 @@ fn handle_editor_key(mut s: State, code: u32, mods: u8) -> tui.Action needs { st
                 }
                 apply_operator(mut s, op, 0u32, motion, orig)
             }
-        } else {
-            s.editor.reset_pending()
+        } else if code == 'd' && op is .Idle {
+            let _ = s.lsp_request_definition()
+        } else if code == 'r' && op is .Idle {
+            let _ = s.lsp_request_references()
         }
+        s.editor.reset_pending()
+        return .Redraw
+    }
+    if code == 'K' {
+        let _ = s.lsp_request_hover()
+        s.editor.reset_pending()
         return .Redraw
     }
     if code == 'g' {

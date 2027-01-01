@@ -46,6 +46,7 @@ pub struct EditorState {
     pub diff_deleted: u64,
     pub diff_epoch: u64,
     pub awaiting_bracket: u8,
+    pub awaiting_space: bool,
 }
 
 pub fn EditorState.new() -> EditorState {
@@ -77,6 +78,7 @@ pub fn EditorState.new() -> EditorState {
         diff_deleted: 0u64,
         diff_epoch: 0u64,
         awaiting_bracket: 0u8,
+        awaiting_space: false,
     }
 }
 
@@ -85,6 +87,7 @@ pub fn EditorState.reset_pending(mut e: EditorState) {
     e.op = .Idle
     e.awaiting_g = false
     e.awaiting_bracket = 0u8
+    e.awaiting_space = false
 }
 
 fn opened_buffer(path: str) -> Option<Buffer> needs { std.sys.Fs } {
@@ -121,6 +124,7 @@ fn apply_buffer(mut e: EditorState, move b: Buffer, path: str, preview: bool) {
     e.diff_deleted = 0u64
     e.diff_epoch = 0u64
     e.awaiting_bracket = 0u8
+    e.awaiting_space = false
 }
 
 /// Saves a modified buffer before replacing it; returns an error message on failure.
@@ -207,6 +211,7 @@ pub fn EditorState.close(mut e: EditorState) {
     e.diff_deleted = 0u64
     e.diff_epoch = 0u64
     e.awaiting_bracket = 0u8
+    e.awaiting_space = false
 }
 
 /// Recomputes the visible visual rows for the current cursor and wrap width.

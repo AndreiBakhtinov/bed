@@ -24,6 +24,7 @@ pub struct Buffer {
     pub cursor_row: u64
     pub cursor_col: u64
     pub edit_epoch: u64
+    pub save_epoch: u64
     pub dirty_from: u64
     pub undo: Vec<UndoStep>
     pub redo: Vec<UndoStep>
@@ -49,6 +50,7 @@ pub fn Buffer.empty() -> Buffer {
         cursor_row: 0u64,
         cursor_col: 0u64,
         edit_epoch: 0u64,
+        save_epoch: 0u64,
         dirty_from: 0u64,
         undo: Vec.new(),
         redo: Vec.new(),
@@ -134,6 +136,7 @@ pub fn Buffer.save(mut b: Buffer) -> Option<str> needs { std.sys.Fs } {
         return .Some("write failed")
     }
     b.modified = false
+    b.save_epoch += 1u64
     .None
 }
 
@@ -503,6 +506,60 @@ pub fn Buffer.insert_str(mut b: Buffer, text: str) {
     let new_row: u64 = row + parts.len() - 1u64
     let new_col: u64 = parts[parts.len() - 1u64].len()
     replace_lines(mut b, row, 1u64, new_lines, new_row, new_col)
+}
+
+fn clamp_boundary_col(line: str, col: u64) -> u64 {
+    let c: u64 = if col > line.len() { line.len() } else { col }
+    if c < line.len() && !std.text.is_char_boundary(line, c) {
+        return std.text.floor_char_boundary(line, c)
+    }
+    c
+}
+
+/// Replaces the byte range [start_row:start_col, end_row:end_col) with `text` as one undo step.
+pub fn Buffer.replace_range(
+    mut b: Buffer, start_row: u64, start_col: u64, end_row: u64, end_col: u64, text: str,
+) {
+    if b.lines.len() == 0u64 {
+        b.lines.push("")
+    }
+    let last: u64 = b.lines.len() - 1u64
+    let sr: u64 = if start_row > last { last } else { start_row }
+    let er: u64 = if end_row > last { last } else { end_row }
+    if sr > er {
+        return
+    }
+    let sc: u64 = clamp_boundary_col(b.lines[sr], start_col)
+    let ec: u64 = clamp_boundary_col(b.lines[er], end_col)
+    if sr == er && sc > ec {
+        return
+    }
+    let prefix: str = b.lines[sr][0u64..sc].clone()
+    let suffix: str = b.lines[er][ec..b.lines[er].len()].clone()
+    let parts: Vec<str> = std.text.split(text, "\n")
+    let new_lines: Vec<str> = Vec.with_capacity(parts.len())
+    if parts.len() == 1u64 {
+        let cur_col: u64 = prefix.len() + parts[0].len()
+        let only = prefix
+        only.push(parts[0])
+        only.push(suffix)
+        new_lines.push(only)
+        replace_lines(mut b, sr, er - sr + 1u64, new_lines, sr, cur_col)
+        return
+    }
+    let first = prefix
+    first.push(parts[0])
+    new_lines.push(first)
+    for i in 1u64..(parts.len() - 1u64) {
+        new_lines.push(parts[i].clone())
+    }
+    let last_line = parts[parts.len() - 1u64].clone()
+    let tail_col: u64 = last_line.len()
+    last_line.push(suffix)
+    new_lines.push(last_line)
+    replace_lines(
+        mut b, sr, er - sr + 1u64, new_lines, sr + parts.len() - 1u64, tail_col,
+    )
 }
 
 pub fn Buffer.insert_char(mut b: Buffer, ch: std.text.Char) {

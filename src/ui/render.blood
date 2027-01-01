@@ -421,6 +421,10 @@ fn draw_status<Msg>(mut v: tui.View<Msg>, s: State, th: tui.Theme) {
         }
         v.spacer(.Fill, .fixed(1))
         v.rich { mut v =>
+            if s.lsp.status.len() > 0u64 {
+                v.span(s.lsp.status, tui.Style { foreground: th.warn.foreground, attributes: th.warn.attributes })
+                v.span("  ")
+            }
             if s.git.available {
                 v.span(s.git.branch, tui.Style { foreground: th.accent.foreground, attributes: th.accent.attributes })
                 v.span("  ")
@@ -455,6 +459,21 @@ fn draw_hints<Msg>(mut v: tui.View<Msg>, s: State, th: tui.Theme) {
                     },
                 )
             }
+        } else if s.diag_open {
+            draw_hint(mut v, "Esc", "close", th)
+            draw_hint(mut v, "Enter", "jump", th)
+            draw_hint(mut v, "j/k", "move", th)
+        } else if s.lsp.hover_open {
+            draw_hint(mut v, "j/k", "scroll", th)
+            draw_hint(mut v, "Esc", "close", th)
+        } else if s.lsp.loc_open {
+            draw_hint(mut v, "Esc", "close", th)
+            draw_hint(mut v, "Enter", "jump", th)
+            draw_hint(mut v, "j/k", "move", th)
+        } else if s.lsp.comp_open {
+            draw_hint(mut v, "↑/↓", "select", th)
+            draw_hint(mut v, "Enter", "accept", th)
+            draw_hint(mut v, "Esc", "close", th)
         } else if in_editor && s.editor.vim_mode is .Command {
             let cmdline: str = ":${s.editor.cmd}"
             v.text(cmdline, foreground: th.text.foreground, attributes: th.text.attributes)
@@ -540,7 +559,7 @@ fn draw_help<Msg>(mut v: tui.View<Msg>) {
         "help",
         tui.Overlay {
             anchor: .Center,
-            width: .fixed(56u16),
+            width: .fixed(62u16),
             height: .Hug,
             border: .Rounded,
             border_color: fg,
@@ -565,8 +584,11 @@ fn draw_help<Msg>(mut v: tui.View<Msg>) {
         v.text("d c y + motion, dd/cc/yy, x X D C, p P", foreground: fg)
         v.text("u undo   Ctrl-r redo   v / V visual", foreground: fg)
         v.text("] c / [ c next / prev git diff hunk", foreground: fg)
+        v.text("] d / [ d next / prev diagnostic   :diagnostics list", foreground: fg)
+        v.text("K hover  g d definition  g r references  Space r rename", foreground: fg)
+        v.text("Insert: Ctrl-Space completion (auto after trigger chars)", foreground: fg)
         v.text(":w save   :q close   :wq save+close   :e file", foreground: fg)
-        v.text(":12 go to line 12", foreground: fg)
+        v.text(":12 go to line 12   :rename name   :diag", foreground: fg)
     }
 }
 
@@ -611,6 +633,18 @@ pub fn draw(mut s: State, mut v: tui.View<Msg>) {
     }
     if s.finder_open {
         draw_finder_overlay(mut v, mut s, th)
+    }
+    if s.diag_open {
+        draw_diag_overlay(mut v, mut s, th)
+    }
+    if s.lsp.hover_open {
+        draw_hover_overlay(mut v, mut s, th)
+    }
+    if s.lsp.loc_open {
+        draw_loc_overlay(mut v, mut s, th)
+    }
+    if s.lsp.comp_open {
+        draw_completion_popup(mut v, mut s, th)
     }
     if s.show_help {
         draw_help(mut v)

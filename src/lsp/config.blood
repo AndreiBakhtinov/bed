@@ -1,0 +1,385 @@
+/// LSP server configuration: built-in autodiscovery defaults plus optional user overrides from
+/// `~/.config/bed/lsp.json`.
+namespace bed
+
+pub struct LspServerSpec {
+    pub language: str
+    pub command: str
+    pub args: Vec<str>
+    pub extensions: Vec<str>
+    pub root_markers: Vec<str>
+}
+
+pub struct LspConfigLoad {
+    pub servers: Vec<LspServerSpec>
+    pub error: str
+    pub path: str
+}
+
+pub struct LspConfigParse {
+    pub servers: Vec<LspServerSpec>
+    pub error: str
+}
+
+pub fn lsp_config_path() -> str needs { std.sys.Env } {
+    let base: str = match std.sys.config_dir() {
+        .Some(dir) => dir,
+        .None => return "",
+    }
+    if base.len() == 0u64 {
+        return ""
+    }
+    std.path.join(base, "bed/lsp.json")
+}
+
+fn str_vec_from_node(node: std.json.DocNode) -> Vec<str> {
+    let out: Vec<str> = Vec.new()
+    if !node.is_array() {
+        return out
+    }
+    let it = node.elems()
+    while true {
+        let next: Option<std.json.DocNode> = it.next(node)
+        let .Some(item) = next else {
+            break
+        }
+        let text: str = item.as_str() ?? ""
+        if text.len() > 0u64 {
+            out.push(text)
+        }
+    }
+    out
+}
+
+fn normalize_ext(ext: str) -> str {
+    let low: str = std.text.ascii_lower_str(std.text.trim(ext))
+    if low.len() > 0u64 && low.byte(0u64) == '.' {
+        return low[1u64..low.len()].clone()
+    }
+    low
+}
+
+fn spec_from_node(language: str, node: std.json.DocNode) -> Option<LspServerSpec> {
+    if !node.is_object() {
+        return .None
+    }
+    let command: str = match node.get("command") {
+        .Some(c) => c.as_str() ?? "",
+        .None => "",
+    }
+    if command.len() == 0u64 {
+        return .None
+    }
+    let args: Vec<str> = match node.get("args") {
+        .Some(a) => str_vec_from_node(a),
+        .None => Vec.new(),
+    }
+    let extensions: Vec<str> = match node.get("extensions") {
+        .Some(e) => {
+            let raw: Vec<str> = str_vec_from_node(e)
+            let out: Vec<str> = Vec.with_capacity(raw.len())
+            for i in 0..raw.len() {
+                let norm: str = normalize_ext(raw[i])
+                if norm.len() > 0u64 {
+                    out.push(norm)
+                }
+            }
+            out
+        },
+        .None => Vec.new(),
+    }
+    let root_markers: Vec<str> = match node.get("root_markers") {
+        .Some(m) => str_vec_from_node(m),
+        .None => Vec.new(),
+    }
+    .Some(LspServerSpec {
+        language: language.clone(),
+        command: command.clone(),
+        args: args,
+        extensions: extensions,
+        root_markers: root_markers,
+    })
+}
+
+fn find_language_index(specs: [LspServerSpec], language: str) -> Option<u64> {
+    for i in 0..specs.len() {
+        if specs[i].language == language {
+            return .Some(i)
+        }
+    }
+    .None
+}
+
+/// Applies a user `lsp.json` document on top of `base`. Invalid entries are skipped; a malformed
+/// document leaves the base intact and reports an error string.
+pub fn apply_lsp_config_text(base: Vec<LspServerSpec>, text: str) -> LspConfigParse {
+    let parsed: std.json.Doc = try {
+        std.json.Doc.parse(text)?
+    } catch {
+        std.json.Bad { .. } => {
+            return LspConfigParse { servers: base.clone(), error: "invalid lsp.json" }
+        },
+    }
+    let root: std.json.DocNode = parsed.root()
+    if !root.is_object() {
+        return LspConfigParse { servers: base.clone(), error: "invalid lsp.json: expected an object" }
+    }
+    let servers_node = match root.get("servers") {
+        .Some(s) => s,
+        .None => return LspConfigParse { servers: base.clone(), error: "invalid lsp.json: missing servers" },
+    }
+    if !servers_node.is_object() {
+        return LspConfigParse { servers: base.clone(), error: "invalid lsp.json: servers must be an object" }
+    }
+    let out: Vec<LspServerSpec> = Vec.with_capacity(base.len() + 4u64)
+    for i in 0..base.len() {
+        let b = base[i]
+        out.push(LspServerSpec {
+            language: b.language.clone(),
+            command: b.command.clone(),
+            args: b.args.clone(),
+            extensions: b.extensions.clone(),
+            root_markers: b.root_markers.clone(),
+        })
+    }
+    let fields = servers_node.fields()
+    while true {
+        let next: Option<std.json.DocField> = fields.next(servers_node)
+        let .Some(field) = next else {
+            break
+        }
+        let language: str = field.key_str()
+        let value: std.json.DocNode = field.value
+        if !value.is_object() {
+            continue
+        }
+        let disabled: bool = false
+        match value.get("disabled") {
+            .Some(d) => disabled = d.as_bool() ?? false,
+            .None => (),
+        }
+        if disabled {
+            match find_language_index(out.view_of(), language) {
+                .Some(ix) => {
+                    let _removed = out.try_remove(ix)
+                },
+                .None => (),
+            }
+            continue
+        }
+        let existing: Option<u64> = find_language_index(out.view_of(), language)
+        let spec: Option<LspServerSpec> = spec_from_node(language, value)
+        let .Some(fresh) = spec else {
+            continue
+        }
+        match existing {
+            .Some(ix) => {
+                if fresh.extensions.len() == 0u64 {
+                    fresh.extensions = out[ix].extensions.clone()
+                    if fresh.extensions.len() == 0u64 {
+                        fresh.extensions.push(normalize_ext(language))
+                    }
+                }
+                if fresh.root_markers.len() == 0u64 {
+                    fresh.root_markers = out[ix].root_markers.clone()
+                }
+                out[ix] = fresh
+            },
+            .None => {
+                if fresh.extensions.len() == 0u64 {
+                    fresh.extensions.push(normalize_ext(language))
+                }
+                out.push(fresh)
+            },
+        }
+    }
+    LspConfigParse { servers: out, error: "" }
+}
+
+fn default_spec(
+    language: str, command: str, args: [str], extensions: [str], markers: [str],
+) -> LspServerSpec {
+    let args_out: Vec<str> = Vec.new()
+    for i in 0..args.len() {
+        args_out.push(args[i].clone())
+    }
+    let ext_out: Vec<str> = Vec.new()
+    for i in 0..extensions.len() {
+        ext_out.push(normalize_ext(extensions[i]))
+    }
+    let marker_out: Vec<str> = Vec.new()
+    for i in 0..markers.len() {
+        marker_out.push(markers[i].clone())
+    }
+    LspServerSpec {
+        language: language.clone(),
+        command: command.clone(),
+        args: args_out,
+        extensions: ext_out,
+        root_markers: marker_out,
+    }
+}
+
+/// Built-in language servers discovered from `PATH`.
+pub fn default_lsp_servers() -> Vec<LspServerSpec> needs { std.sys.Env, std.sys.Fs } {
+    let out: Vec<LspServerSpec> = Vec.new()
+    if std.sys.which("rust-analyzer", std.sys.WhichMode.BinaryOnly) is .Some {
+        out.push(default_spec(
+            "rust",
+            "rust-analyzer",
+            [],
+            ["rs"],
+            ["Cargo.toml"],
+        ))
+    }
+    if std.sys.which("pyright-langserver", std.sys.WhichMode.AllowScripts) is .Some {
+        out.push(default_spec(
+            "python",
+            "pyright-langserver",
+            ["--stdio"],
+            ["py", "pyi"],
+            ["pyproject.toml", "setup.py", "requirements.txt"],
+        ))
+    }
+    if std.sys.which("gopls", std.sys.WhichMode.BinaryOnly) is .Some {
+        out.push(default_spec(
+            "go",
+            "gopls",
+            [],
+            ["go"],
+            ["go.mod"],
+        ))
+    }
+    if std.sys.which("clangd", std.sys.WhichMode.BinaryOnly) is .Some {
+        out.push(default_spec(
+            "c",
+            "clangd",
+            [],
+            ["c", "cc", "cpp", "cxx", "h", "hh", "hpp"],
+            ["compile_commands.json", "CMakeLists.txt"],
+        ))
+    }
+    out
+}
+
+pub fn load_lsp_config_file(path: str) -> LspConfigLoad needs { std.sys.Fs, std.sys.Env } {
+    let base: Vec<LspServerSpec> = default_lsp_servers()
+    if path.len() == 0u64 {
+        return LspConfigLoad { servers: base, error: "", path: path.clone() }
+    }
+    let exists: bool = try {
+        std.sys.Fs.exists(path)?
+    } catch {
+        std.sys.IoError { .. } => false,
+    }
+    if !exists {
+        return LspConfigLoad { servers: base, error: "", path: path.clone() }
+    }
+    let text: str = try {
+        std.sys.Fs.read_text(path)?
+    } catch {
+        std.sys.IoError { .. } | std.Malformed { .. } => {
+            return LspConfigLoad { servers: base, error: "cannot read lsp.json", path: path.clone() }
+        },
+    }
+    let applied: LspConfigParse = apply_lsp_config_text(base, text)
+    LspConfigLoad { servers: applied.servers, error: applied.error, path: path.clone() }
+}
+
+/// Loads built-in defaults merged with the user's `bed/lsp.json` if present.
+pub fn load_lsp_config() -> LspConfigLoad needs { std.sys.Fs, std.sys.Env } {
+    let path: str = lsp_config_path()
+    load_lsp_config_file(path)
+}
+
+/// Lowercase extension without the leading dot; empty when the path has no extension.
+pub fn lsp_extension(path: str) -> str {
+    let dot: u64 = 0u64
+    let has_dot: bool = false
+    let start: u64 = 0u64
+    for i in 0..path.len() {
+        let b: u8 = path.byte(i)
+        if b == '/' || b == '\\' {
+            start = i + 1u64
+            has_dot = false
+        } else if b == '.' && i >= start {
+            dot = i
+            has_dot = true
+        }
+    }
+    if has_dot && dot + 1u64 < path.len() {
+        let tail: str = path[dot + 1u64..path.len()].clone()
+        let low: str = std.text.ascii_lower_str(tail)
+        return low
+    }
+    ""
+}
+
+pub fn lsp_spec_index(servers: [LspServerSpec], path: str) -> Option<u64> {
+    let ext: str = lsp_extension(path)
+    if ext.len() == 0u64 {
+        return .None
+    }
+    for i in 0..servers.len() {
+        let spec = servers[i]
+        for j in 0..spec.extensions.len() {
+            if spec.extensions[j] == ext {
+                return .Some(i)
+            }
+        }
+    }
+    .None
+}
+
+fn fs_exists_quiet(path: str) -> bool needs { std.sys.Fs } {
+    let ok: bool = try {
+        std.sys.Fs.exists(path)?
+    } catch {
+        std.sys.IoError { .. } => false,
+    }
+    ok
+}
+
+/// Finds the nearest ancestor of `file_path` containing one of `markers`, falling back to
+/// `fallback_root` when no marker is found.
+pub fn lsp_find_root(file_path: str, markers: [str], fallback_root: str) -> str needs { std.sys.Fs } {
+    if markers.len() == 0u64 {
+        return fallback_root.clone()
+    }
+    let dir: str = try {
+        std.path.parent(file_path)?
+    } catch {
+        NotFound {} => return fallback_root.clone(),
+    }
+    if dir.len() == 0u64 {
+        return fallback_root.clone()
+    }
+    let hops: u64 = 0u64
+    while hops < 256u64 && dir.len() > 0u64 {
+        for i in 0..markers.len() {
+            let candidate: str = std.path.join(dir, markers[i])
+            if fs_exists_quiet(candidate) {
+                return dir.clone()
+            }
+        }
+        if dir == "/" || dir == "." {
+            break
+        }
+        let up: Option<str> = try {
+            .Some(std.path.parent(dir)?)
+        } catch {
+            NotFound {} => .None,
+        }
+        match up {
+            .Some(p) => {
+                if p.len() == 0u64 || p == dir {
+                    break
+                }
+                dir = p
+            },
+            .None => break,
+        }
+        hops += 1u64
+    }
+    fallback_root.clone()
+}

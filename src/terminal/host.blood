@@ -589,7 +589,8 @@ pub fn selection_mouse_action(
     let r: u64 = row.to_u64()
     if kind == terminal.MOUSE_PRESS && button == 0u8 {
         let overlay_open: bool = state.terminal.open || state.commit_open
-            || state.finder_open || state.show_help
+            || state.finder_open || state.diag_open || state.show_help
+            || state.lsp.hover_open || state.lsp.loc_open || state.lsp.comp_open
         if overlay_open {
             if state.selection_active || state.selection_dragging {
                 state.selection_clear()
@@ -680,12 +681,14 @@ fn run_loop_with_pty(
     mut state: State,
     mut probe: ProbeWorker,
     mut finder: FinderWorker,
+    mut lsp: LspHost,
     mut hub: SessionHub,
     mut rt: tui.Runtime<Msg>,
     mut h: terminal.Host,
     wake: terminal.WakeChannel,
 ) -> i32 needs {
     std.sys.Fs,
+    std.sys.Process,
     std.os.Libc,
     std.os.ExitCleanup,
     terminal.HostSys,
@@ -801,6 +804,9 @@ fn run_loop_with_pty(
                 rt.mark_dirty()
             }
         }
+        if lsp_manage(mut lsp, mut state, now_render) {
+            rt.mark_dirty()
+        }
         if rt.is_dirty() {
             let selpaint: SelectionPaint = selection_paint_of(state)
             let _ = rt.render_with_canvas(now_render, { mut v => draw(mut state, mut v) }, |_, _, mut g| {
@@ -821,6 +827,14 @@ fn run_loop_with_pty(
         if toast_until > 0u64 && toast_until < wait_until {
             wait_until = toast_until
         }
+        match state.lsp.change_deadline() {
+            .Some(due) => {
+                if due < wait_until {
+                    wait_until = due
+                }
+            },
+            .None => (),
+        }
         if dl != 0u64 && dl < wait_until {
             wait_until = dl
         }
@@ -836,7 +850,12 @@ fn run_loop_with_pty(
             } else {
                 finder_capped
             }
-            bg_capped.to_i64()
+            let lsp_capped: u64 = if lsp.any_alive() && bg_capped > LSP_POLL_NS {
+                LSP_POLL_NS
+            } else {
+                bg_capped
+            }
+            lsp_capped.to_i64()
         }
         let active_fd: i32 = if state.terminal.running { hub.fd(active_item) } else { -1i32 }
         let ready: i32 = terminal.WakeChannel.wait_host(wake, mut h, active_fd, wait_ns)
@@ -1069,6 +1088,7 @@ pub fn run_app(
 ) -> i32 needs {
     std.sys.Fs,
     std.sys.Env,
+    std.sys.Process,
     std.os.Libc,
     std.os.ExitCleanup,
     terminal.HostSys,
@@ -1097,6 +1117,10 @@ pub fn run_app(
     if state.terminal.profiles_error.len() > 0u64 {
         state.terminal.status = state.terminal.profiles_error.clone()
     }
+    let lsp_cfg: LspConfigLoad = load_lsp_config()
+    let lsp_error: str = lsp_cfg.error.clone()
+    let lsp_path: str = lsp_cfg.path.clone()
+    state.lsp_configure(lsp_cfg.servers, lsp_error, lsp_path)
 
     let hub: SessionHub = SessionHub.new()
     let started: bool = spawn_into_hub(mut hub, state, 0u64)
@@ -1110,7 +1134,9 @@ pub fn run_app(
     state.finder_defer_search = true
     let probe: ProbeWorker = ProbeWorker.new()
     let finder: FinderWorker = FinderWorker.new()
-    let status: i32 = run_loop_with_pty(mut state, mut probe, mut finder, mut hub, mut rt, mut h, wake)
+    let lsp: LspHost = LspHost.new()
+    let status: i32 = run_loop_with_pty(mut state, mut probe, mut finder, mut lsp, mut hub, mut rt, mut h, wake)
+    lsp.close(mut state)
     finder.close()
     probe.close()
     hub.close()

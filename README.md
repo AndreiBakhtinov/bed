@@ -8,6 +8,8 @@ Git status panel on the right (`r` refreshes it).
 
 - Blood 0.0.30+ (`.blood/bin` toolchain)
 - Clang 16+ (Blood native backend)
+- Optional language servers on `PATH` for LSP diagnostics: `rust-analyzer`, `pyright-langserver`,
+  `gopls`, `clangd` (configured manually in `bed/lsp.json` as well)
 
 ## Run
 
@@ -119,6 +121,63 @@ Selecting a changed file in the Git panel previews it in the Editor with these m
 pins it and focuses the editor. This is the same mental model as Helix: diff information lives
 in the editor gutter rather than a separate modal diff window.
 
+### LSP and diagnostics
+
+Language servers run as asynchronous stdio child processes and are auto-discovered from `PATH`
+(`rust-analyzer`, `pyright-langserver --stdio`, `gopls`, `clangd`). Add or override servers in
+`$XDG_CONFIG_HOME/bed/lsp.json` (or `~/.config/bed/lsp.json`):
+
+```json
+{
+  "servers": {
+    "rust": {
+      "command": "rust-analyzer",
+      "args": [],
+      "extensions": ["rs"],
+      "root_markers": ["Cargo.toml"]
+    },
+    "python": {
+      "command": "pyright-langserver",
+      "args": ["--stdio"],
+      "extensions": ["py", "pyi"],
+      "root_markers": ["pyproject.toml", "setup.py"]
+    },
+    "go": { "disabled": true }
+  }
+}
+```
+
+Each entry overrides the built-in spec with the same language key; `extensions` are matched
+case-insensitively without a leading dot, `root_markers` locate the project root for the server
+(falling back to the opened project root), and `disabled: true` removes a built-in server. An
+invalid `lsp.json` keeps the built-in defaults and shows the error in the status line.
+
+The client implements JSON-RPC 2.0 over stdio with `Content-Length` framing: `initialize` /
+`initialized` capability negotiation, `textDocument/didOpen`, debounced `didChange` (120 ms;
+incremental UTF-16 ranged changes when the server advertises `change: 2`, full text otherwise),
+`didSave` (including text when requested) and `didClose`. Server requests such as
+`workspace/configuration` and `client/registerCapability` get proper JSON-RPC replies; stderr is
+discarded to prevent pipe backpressure. The TUI event loop multiplexes non-blocking server
+stdout with terminal input (20 ms poll only while a server is alive), so indexing and diagnostics
+never block typing or rendering.
+
+LSP diagnostics are shown live in the editor: a colored `●` marker in the gutter (error/warning/
+info/hint), underlined diagnostic ranges with severity color, an `E/W` count in the editor title,
+and server status/errors in the status line. Use `]d` / `[d` in Normal mode to jump to the next /
+previous diagnostic, or `:diagnostics` (`:diag`) to open the diagnostics overlay list (`j`/`k` move,
+`Enter` jumps, `Esc` closes). Diagnostics refresh for Explorer previews as well.
+
+LSP navigation and editing features work in Normal mode: `K` requests hover documentation in a
+scrollable popup, `g d` jumps to the definition (a single location opens immediately; multiple
+locations open a selectable list), `g r` lists references in the location overlay (`Enter` jumps,
+`j`/`k` move), and `Space r` pre-fills the command line with `:rename ` to rename the symbol under
+the cursor; `:rename name`, `:hover`, `:definition`/`:def` and `:references`/`:refs` are also
+available as commands. Rename applies the server `WorkspaceEdit` (`changes` and
+`documentChanges`) to the active buffer and other files on disk. In Insert mode `Ctrl-Space`
+requests completions and the server-provided trigger characters (for example `.`) trigger them
+automatically; the completion popup filters by the typed prefix and accepts with `Enter`
+(`↑`/`↓`, `Tab`/`Shift-Tab` or `Ctrl-N`/`Ctrl-P` navigate, `Esc` closes).
+
 ### Terminal overlay
 
 Press `~` (or backtick) in any panel or editor Normal/Visual mode to open a centered terminal
@@ -219,6 +278,10 @@ to PANES.
 | Keys | Action |
 |---|---|
 | `i a I A o O` | Enter Insert mode (before/after/line start/end/new line) |
+| `K` | LSP hover popup (`j`/`k` scroll, `Esc` closes) |
+| `g d`, `g r` | LSP go to definition / list references |
+| `Space r` | Start `:rename ` prompt for the symbol under the cursor |
+| `Ctrl-Space` (Insert) | Request LSP completion (also auto-triggered by server trigger chars) |
 | `Esc` | Insert/Visual/Command → Normal; Normal → PANES |
 | `h j k l`, `w b e`, `0 ^ $`, `g g` / `G` | Motions; counts work (`3j`, `2w`, …) |
 | `d c y` + motion | Delete / change / yank (`d w`, `c $`, `y j`, …) |
@@ -228,7 +291,8 @@ to PANES.
 | `v` / `V` | Visual / Visual-line selection (`d`, `c`, `y`, `o`) |
 | `u`, `Ctrl-r` | Undo / redo |
 | `] c`, `[ c` | Jump to next / previous Git diff hunk |
-| `:` | Command line: `:12` (go to line), `:w`, `:q`, `:q!`, `:wq`, `:x`, `:qa[!]`, `:e path` |
+| `] d`, `[ d` | Jump to next / previous LSP diagnostic |
+| `:` | Command line: `:12` (go to line), `:diagnostics` / `:diag`, `:rename name`, `:hover`, `:definition` / `:def`, `:references` / `:refs`, `:w`, `:q`, `:q!`, `:wq`, `:x`, `:qa[!]`, `:e path` |
 | `?` | Toggle key help overlay |
 
 Syntax highlighting uses `pkg/syntax` with per-line incremental lexer-state caching and Helix
@@ -285,6 +349,14 @@ bed/
     │   ├── commit_content.blood # on-demand changed files + unified diff for commit view
     │   ├── history_tests.blood
     │   └── watch.blood         # cheap HEAD/ref/index fingerprint for event-loop polling
+    ├── lsp/
+    │   ├── config.blood        # auto-discovery defaults + ~/.config/bed/lsp.json overrides
+    │   ├── protocol.blood      # Content-Length framing, JSON-RPC bodies, UTF-16 ranges, parsers
+    │   ├── state.blood         # pure LSP lifecycle/document sync/diagnostics model
+    │   ├── features.blood      # hover/definition/references/rename/completion state + edits
+    │   ├── host.blood          # process spawn + non-blocking stdio multiplexing
+    │   ├── lsp_tests.blood     # protocol/config/state/feature tests
+    │   └── host_tests.blood    # mock language-server integration tests
     ├── terminal/
     │   ├── pane.blood          # TerminalPane: vt emulator, key/paste encoding, outbound buffer
     │   ├── pane_tests.blood
@@ -296,6 +368,8 @@ bed/
         ├── theme_tests.blood
         ├── render.blood        # panes, statusline, hints, overlay (pkg/tui)
         ├── commit_view.blood   # centered commit-details overlay with scrolling
+        ├── diag_view.blood     # LSP diagnostics overlay list
+        ├── lsp_view.blood      # hover, locations and completion overlays
         ├── render_tests.blood
         ├── editor_view.blood   # line numbers, cursorline, cursor, selection, code spans
         └── editor_view_tests.blood
@@ -312,7 +386,8 @@ bed/
   surfaces, lilac/lavender text, delta focus borders, Helix selection and help colors,
   mint/lightning/apricot semantic accents; syntax tones follow Helix's default mapping. RGB values
   are quantized by `pkg/terminal` for 256/16-color terminals.
-- **Capabilities:** manifest requests only `.Env` and `.Fs`; tests use the same `test_caps`.
+- **Capabilities:** manifest requests `.Env`, `.Fs`, `.Net`, `.Scheduler` and `.Process` (LSP
+  child processes); tests use the same `test_caps`.
 - **Naming:** `blood-lint.json` enables the `lexicon` lint rules.
 
 ## Stage 1 guarantees

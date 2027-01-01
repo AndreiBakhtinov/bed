@@ -139,3 +139,90 @@ test "editor wraps long lines at word boundaries by default" {
     assert app.contains("1 │")
     assert !app.contains("2 │")
 }
+
+test "editor renders lsp diagnostics gutter inline underline and overlay" {
+    let state: State = editor_view_state("let x = 1;\n", "/project/a.rs")
+    let diag: LspDiagnostic = LspDiagnostic {
+        line: 0u64,
+        col: 4u64,
+        end_line: 0u64,
+        end_col: 5u64,
+        severity: 1u8,
+        message: "bad x",
+        source: "rustc",
+        code: "",
+    }
+    state.lsp.active_uri = "file:///project/a.rs"
+    state.lsp.docs = [LspDiagDoc {
+        uri: "file:///project/a.rs",
+        path: "/project/a.rs",
+        items: [diag],
+    }]
+    let app = editor_headless(100u16, 24u16)
+    app.draw { mut v => draw(mut state, mut v) }
+    assert app.contains("Editor · a.rs  E1 W0")
+    assert app.contains("●  1 │")
+    let ansi: str = app.ansi_str()
+    // Helix danger #f47868 (244;120;104) for error underline/marker.
+    assert std.text.contains(ansi, "244;120;104")
+
+    state.diag_open = true
+    let app2 = editor_headless(100u16, 24u16)
+    app2.draw { mut v => draw(mut state, mut v) }
+    assert app2.contains("Diagnostics · 1 · a.rs")
+    assert app2.contains("1:5")
+    assert app2.contains("bad x")
+    assert app2.contains("rustc")
+    assert app2.contains("Esc close")
+}
+
+test "lsp hover locations and completion overlays render" {
+    let state: State = editor_view_state("foo\n", "/project/a.rs")
+    state.lsp.hover_open = true
+    state.lsp.hover_text = "# Heading\nhover body"
+    let app = editor_headless(100u16, 24u16)
+    app.draw { mut v => draw(mut state, mut v) }
+    assert app.contains("Hover")
+    assert app.contains("# Heading")
+    assert app.contains("hover body")
+
+    state.lsp.hover_open = false
+    state.lsp.loc_open = true
+    state.lsp.loc_title = "References"
+    let locs: Vec<LspLocation> = [LspLocation {
+        uri: "file:///project/a.rs",
+        line: 0u64,
+        col: 0u64,
+        end_line: 0u64,
+        end_col: 3u64,
+    }]
+    state.lsp.loc_items = locs
+    let app2 = editor_headless(100u16, 24u16)
+    app2.draw { mut v => draw(mut state, mut v) }
+    assert app2.contains("References · 1")
+    assert app2.contains("a.rs:1:1")
+    assert app2.contains("Esc close")
+
+    state.lsp.loc_open = false
+    state.lsp.comp_open = true
+    let items: Vec<LspCompletionItem> = [LspCompletionItem {
+        label: "print",
+        insert_text: "print",
+        detail: "builtin",
+        kind: 3u8,
+        filter_text: "print",
+        has_edit: false,
+        edit_start_line: 0u64,
+        edit_start_col: 0u64,
+        edit_end_line: 0u64,
+        edit_end_col: 0u64,
+        edit_new_text: "",
+    }]
+    state.lsp.comp_items = items
+    let app3 = editor_headless(100u16, 24u16)
+    app3.draw { mut v => draw(mut state, mut v) }
+    assert app3.contains("Completions · 1/1")
+    assert app3.contains("print")
+    assert app3.contains("builtin")
+    assert app3.contains("Enter accept")
+}

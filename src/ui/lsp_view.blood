@@ -1,0 +1,292 @@
+/// Overlay renderers for LSP results: hover popup, references/definitions list, completion menu.
+namespace bed
+
+fn lsp_small_overlay_size(cols: u16, rows: u16) -> (u16, u16) {
+    let c: u64 = cols.to_u64()
+    let r: u64 = rows.to_u64()
+    let max_w: u64 = if c > 2u64 { c - 2u64 } else { c }
+    let max_h: u64 = if r > 2u64 { r - 2u64 } else { r }
+    let want_w: u64 = (c * 4u64) / 5u64
+    let want_h: u64 = (r * 4u64) / 5u64
+    let w0: u64 = if want_w > max_w {
+        max_w
+    } else if want_w < 40u64 && max_w >= 40u64 {
+        40u64
+    } else {
+        want_w
+    }
+    let h0: u64 = if want_h > max_h {
+        max_h
+    } else if want_h < 6u64 && max_h >= 6u64 {
+        6u64
+    } else {
+        want_h
+    }
+    let w: u16 = if w0 < 1u64 { 1u16 } else if w0 > 65535u64 { 65535u16 } else { w0.to_u16() }
+    let h: u16 = if h0 < 1u64 { 1u16 } else if h0 > 65535u64 { 65535u16 } else { h0.to_u16() }
+    (w, h)
+}
+
+fn lsp_location_overlay_size(cols: u16, rows: u16) -> (u16, u16) {
+    let c: u64 = cols.to_u64()
+    let r: u64 = rows.to_u64()
+    let max_w: u64 = if c > 2u64 { c - 2u64 } else { c }
+    let max_h: u64 = if r > 2u64 { r - 2u64 } else { r }
+    let want_w: u64 = (c * 4u64) / 5u64
+    let want_h: u64 = (r * 3u64) / 5u64
+    let w0: u64 = if want_w > max_w {
+        max_w
+    } else if want_w < 48u64 && max_w >= 48u64 {
+        48u64
+    } else {
+        want_w
+    }
+    let h0: u64 = if want_h > max_h {
+        max_h
+    } else if want_h < 8u64 && max_h >= 8u64 {
+        8u64
+    } else {
+        want_h
+    }
+    let w: u16 = if w0 < 1u64 { 1u16 } else if w0 > 65535u64 { 65535u16 } else { w0.to_u16() }
+    let h: u16 = if h0 < 1u64 { 1u16 } else if h0 > 65535u64 { 65535u16 } else { h0.to_u16() }
+    (w, h)
+}
+
+pub fn draw_hover_overlay<Msg>(mut v: tui.View<Msg>, mut s: State, th: tui.Theme) {
+    if !s.lsp.hover_open {
+        return
+    }
+    let (ow, oh) = lsp_small_overlay_size(v.width(), v.height())
+    let inner_h: u64 = if oh.to_u64() > 4u64 { oh.to_u64() - 4u64 } else { 0u64 }
+    let body_h: u64 = if inner_h > 1u64 { inner_h - 1u64 } else { 0u64 }
+    s.lsp.hover_viewport_h = body_h
+    let lines: Vec<str> = std.text.lines(s.lsp.hover_text)
+    let total: u64 = lines.len()
+    let max_top: u64 = if total > body_h { total - body_h } else { 0u64 }
+    if s.lsp.hover_scroll > max_top {
+        s.lsp.hover_scroll = max_top
+    }
+    let scroll: u64 = s.lsp.hover_scroll
+    v.overlay(
+        "lsp-hover",
+        tui.Overlay {
+            anchor: .Center,
+            width: .fixed(ow),
+            height: .fixed(oh),
+            border: .Rounded,
+            border_color: th.border_focus,
+            background: th.sunken,
+            padding: .all(1),
+            trap_focus: false,
+        },
+    ) { mut v =>
+        if inner_h > 0u64 {
+            v.row_keyed("hover-head", width: .Fill, height: .fixed(1), padding: .x(1), background: th.raised) { mut v =>
+                v.text("Hover", foreground: th.title.foreground, attributes: th.title.attributes, bold: true)
+                v.spacer(.Fill, .fixed(1))
+                v.text(
+                    "j/k scroll · Esc close",
+                    foreground: th.quiet.foreground,
+                    attributes: th.quiet.attributes,
+                )
+            }
+        }
+        if body_h == 0u64 {
+            return
+        }
+        let end: u64 = if scroll + body_h < total { scroll + body_h } else { total }
+        for idx in scroll..end {
+            v.text(
+                lines[idx],
+                foreground: th.text.foreground,
+                attributes: th.text.attributes,
+            )
+        }
+    }
+}
+
+pub fn draw_loc_overlay<Msg>(mut v: tui.View<Msg>, mut s: State, th: tui.Theme) {
+    if !s.lsp.loc_open {
+        return
+    }
+    let (ow, oh) = lsp_location_overlay_size(v.width(), v.height())
+    let inner_h: u64 = if oh.to_u64() > 4u64 { oh.to_u64() - 4u64 } else { 0u64 }
+    let body_h: u64 = if inner_h > 2u64 { inner_h - 2u64 } else { 0u64 }
+    s.lsp.loc_viewport_h = body_h
+    let count: u64 = s.lsp.loc_items.len()
+    if s.lsp.loc_sel >= count && count > 0u64 {
+        s.lsp.loc_sel = count - 1u64
+    }
+    if count == 0u64 {
+        s.lsp.loc_sel = 0u64
+        s.lsp.loc_scroll = 0u64
+    } else if body_h > 0u64 {
+        s.lsp.loc_scroll = fit_scroll(s.lsp.loc_sel, s.lsp.loc_scroll, count, body_h)
+    }
+    let title: str = "${s.lsp.loc_title} · ${count}"
+    v.overlay(
+        "lsp-locations",
+        tui.Overlay {
+            anchor: .Center,
+            width: .fixed(ow),
+            height: .fixed(oh),
+            border: .Rounded,
+            border_color: th.border_focus,
+            background: th.sunken,
+            padding: .all(1),
+            trap_focus: false,
+        },
+    ) { mut v =>
+        if inner_h > 0u64 {
+            v.row_keyed("loc-head", width: .Fill, height: .fixed(1), padding: .x(1), background: th.raised) { mut v =>
+                v.text(title, foreground: th.title.foreground, attributes: th.title.attributes, bold: true)
+                v.spacer(.Fill, .fixed(1))
+                v.text(
+                    "Esc close · Enter jump · ↑/↓ move",
+                    foreground: th.quiet.foreground,
+                    attributes: th.quiet.attributes,
+                )
+            }
+        }
+        if inner_h > 1u64 {
+            v.row_keyed("loc-sub", width: .Fill, height: .fixed(1), padding: .x(1), background: th.sunken) { mut v =>
+                if count > 0u64 {
+                    v.text(
+                        "${s.lsp.loc_sel + 1u64}/${count}",
+                        foreground: th.quiet.foreground,
+                        attributes: th.quiet.attributes,
+                    )
+                } else {
+                    v.text("no locations", foreground: th.faint.foreground, attributes: th.faint.attributes)
+                }
+            }
+        }
+        if body_h == 0u64 {
+            return
+        }
+        if count == 0u64 {
+            v.row(width: .Fill, height: .fixed(1), align: .Center, justify: .Center) { mut v =>
+                v.text("no locations", foreground: th.faint.foreground, attributes: th.faint.attributes)
+            }
+            return
+        }
+        let end: u64 = if s.lsp.loc_scroll + body_h < count {
+            s.lsp.loc_scroll + body_h
+        } else {
+            count
+        }
+        for idx in s.lsp.loc_scroll..end {
+            let loc: LspLocation = s.lsp.loc_items[idx]
+            let selected: bool = idx == s.lsp.loc_sel
+            let bg: ui.tokens.PackedColor = if selected { th.selected } else { th.sunken }
+            let path: str = lsp_path_from_uri(loc.uri)
+            let disp: str = display_path(s.root, path)
+            let loc_txt: str = "${disp}:${loc.line + 1u64}:${loc.col + 1u64}"
+            let fg: ui.tokens.PackedColor = if selected { th.title.foreground } else { th.text.foreground }
+            v.rich(width: .Fill, height: .fixed(1), background: bg) { mut v =>
+                v.span(" ", tui.Style { foreground: th.text.foreground, attributes: 0u16 })
+                v.span(loc_txt, tui.Style { foreground: fg, attributes: 0u16 })
+            }
+        }
+    }
+}
+
+pub fn draw_completion_popup<Msg>(mut v: tui.View<Msg>, mut s: State, th: tui.Theme) {
+    if !s.lsp.comp_open {
+        return
+    }
+    let c: u64 = v.width().to_u64()
+    let r: u64 = v.height().to_u64()
+    let max_w: u64 = if c > 2u64 { c - 2u64 } else { c }
+    let max_h: u64 = if r > 2u64 { r - 2u64 } else { r }
+    let max_len: u64 = 0u64
+    for i in 0..s.lsp.comp_items.len() {
+        let it = s.lsp.comp_items[i]
+        let mut_len: u64 = it.label.len()
+        if it.detail.len() > 0u64 {
+            mut_len += it.detail.len() + 2u64
+        }
+        if mut_len > max_len {
+            max_len = mut_len
+        }
+    }
+    let want_w: u64 = max_len + 6u64
+    let w0: u64 = if want_w > max_w {
+        max_w
+    } else if want_w < 28u64 && max_w >= 28u64 {
+        28u64
+    } else {
+        want_w
+    }
+    let n: u64 = s.lsp.comp_items.len()
+    let want_rows: u64 = if n == 0u64 { 1u64 } else if n > 10u64 { 10u64 } else { n }
+    let want_h: u64 = want_rows + 5u64
+    let h0: u64 = if want_h > max_h { max_h } else { want_h }
+    let w: u16 = if w0 < 1u64 { 1u16 } else if w0 > 65535u64 { 65535u16 } else { w0.to_u16() }
+    let h: u16 = if h0 < 1u64 { 1u16 } else if h0 > 65535u64 { 65535u16 } else { h0.to_u16() }
+    let inner_h: u64 = if h.to_u64() > 4u64 { h.to_u64() - 4u64 } else { 0u64 }
+    let body_h: u64 = if inner_h > 1u64 { inner_h - 1u64 } else { 0u64 }
+    s.lsp.comp_viewport_h = body_h
+    if body_h > 0u64 && n > 0u64 {
+        s.lsp.comp_scroll = fit_scroll(s.lsp.comp_sel, s.lsp.comp_scroll, n, body_h)
+    }
+    let head_count: str = if n > 0u64 {
+        "${s.lsp.comp_sel + 1u64}/${n}"
+    } else {
+        "0"
+    }
+    v.overlay(
+        "lsp-completion",
+        tui.Overlay {
+            anchor: .Center,
+            width: .fixed(w),
+            height: .fixed(h),
+            border: .Rounded,
+            border_color: th.border_focus,
+            background: th.sunken,
+            padding: .all(1),
+            trap_focus: false,
+        },
+    ) { mut v =>
+        if inner_h > 0u64 {
+            v.row_keyed("comp-head", width: .Fill, height: .fixed(1), padding: .x(1), background: th.raised) { mut v =>
+                let title: str = "Completions · ${head_count}"
+                v.text(title, foreground: th.title.foreground, attributes: th.title.attributes, bold: true)
+            }
+        }
+        if body_h == 0u64 {
+            return
+        }
+        if n == 0u64 {
+            v.row(width: .Fill, height: .fixed(1), align: .Center, justify: .Center) { mut v =>
+                v.text("no matches", foreground: th.faint.foreground, attributes: th.faint.attributes)
+            }
+            return
+        }
+        let end: u64 = if s.lsp.comp_scroll + body_h < n { s.lsp.comp_scroll + body_h } else { n }
+        for idx in s.lsp.comp_scroll..end {
+            let item: LspCompletionItem = s.lsp.comp_items[idx]
+            let selected: bool = idx == s.lsp.comp_sel
+            let bg: ui.tokens.PackedColor = if selected { th.selected } else { th.sunken }
+            let label_fg: ui.tokens.PackedColor = if selected {
+                th.title.foreground
+            } else {
+                th.accent.foreground
+            }
+            let detail_fg: ui.tokens.PackedColor = if selected {
+                th.text.foreground
+            } else {
+                th.quiet.foreground
+            }
+            v.rich(width: .Fill, height: .fixed(1), background: bg) { mut v =>
+                v.span(" ", tui.Style { foreground: th.text.foreground, attributes: 0u16 })
+                v.span(item.label, tui.Style { foreground: label_fg, attributes: ui.tokens.ATTR_BOLD })
+                if item.detail.len() > 0u64 {
+                    let detail_txt: str = "  ${item.detail}"
+                    v.span(detail_txt, tui.Style { foreground: detail_fg, attributes: 0u16 })
+                }
+            }
+        }
+    }
+}

@@ -1,0 +1,629 @@
+/// Pure LSP protocol, configuration and document-state tests.
+namespace bed
+
+fn lsp_test_state(text: str, path: str) -> State {
+    let ed: EditorState = EditorState.new()
+    ed.buffer = Buffer.from_text(path, text)
+    ed.loaded = true
+    ed.hl = HighlightState.new(path)
+    State {
+        root: "/project",
+        nodes: Vec.new(),
+        truncated: false,
+        collapsed: std.Set.new(),
+        visible: Vec.new(),
+        tree_sel: 0u64,
+        tree_scroll: 0u64,
+        git: unavailable(),
+        git_sel: 0u64,
+        git_scroll: 0u64,
+        git_history_sel: 0u64,
+        git_history_scroll: 0u64,
+        git_section: .Changes,
+        focus: .Editor,
+        mode: .Panel,
+        show_help: false,
+        pending_g: false,
+        list_h: 10u64,
+        editor: ed,
+        terminal: TerminalPane.new(),
+    }
+}
+
+fn rust_spec() -> LspServerSpec {
+    LspServerSpec {
+        language: "rust",
+        command: "rust-analyzer",
+        args: Vec.new(),
+        extensions: ["rs"],
+        root_markers: Vec.new(),
+    }
+}
+
+fn lsp_key_event(code: u32) -> terminal.Event {
+    terminal.Event.Key { code: code, mods: 0u8, kind: terminal.KEY_PRESS }
+}
+
+fn lsp_type_keys(mut s: State, codes: [u32]) needs { std.sys.Fs } {
+    for c in codes {
+        let _ = on_event(mut s, lsp_key_event(c))
+    }
+}
+
+test "lsp frame round-trips partial and multiple messages" {
+    let one: str = lsp_frame("{\"jsonrpc\":\"2.0\",\"id\":1}")
+    let two: str = lsp_frame("{\"method\":\"exit\"}")
+    let buf: std.bytes.Bytes = std.bytes.Bytes.with_capacity(64u64)
+    buf.push_str(one)
+    let first = lsp_take_frame(mut buf)
+    assert first is .Some
+    let .Some(body1) = first else {
+        assert false
+        return ()
+    }
+    assert body1 == "{\"jsonrpc\":\"2.0\",\"id\":1}"
+    assert lsp_take_frame(mut buf) is .None
+
+    buf.push_str(two)
+    let second = lsp_take_frame(mut buf)
+    let .Some(body2) = second else {
+        assert false
+        return ()
+    }
+    assert body2 == "{\"method\":\"exit\"}"
+    assert buf.len() == 0u64
+
+    // Partial body stays buffered until complete.
+    let uni: str = lsp_frame("{\"t\":\"привет\"}")
+    let half: u64 = uni.len() / 2u64
+    let cut: u64 = half
+    buf.push_str(uni[0u64..cut])
+    assert lsp_take_frame(mut buf) is .None
+    buf.push_str(uni[cut..uni.len()])
+    let got = lsp_take_frame(mut buf)
+    let .Some(body3) = got else {
+        assert false
+        return ()
+    }
+    assert body3 == "{\"t\":\"привет\"}"
+}
+
+test "lsp message inspection distinguishes request response notification" {
+    let req: LspMessageInfo = lsp_inspect_message("{\"jsonrpc\":\"2.0\",\"id\":7,\"method\":\"workspace/configuration\",\"params\":{}}")
+    assert req.kind is .Request
+    assert req.id_num == .Some(7u64)
+    assert req.id_json == "7"
+    assert req.method == "workspace/configuration"
+
+    let note: LspMessageInfo = lsp_inspect_message("{\"jsonrpc\":\"2.0\",\"method\":\"textDocument/publishDiagnostics\",\"params\":{}}")
+    assert note.kind is .Notification
+    assert note.id_num is .None
+    assert note.method == "textDocument/publishDiagnostics"
+
+    let resp: LspMessageInfo = lsp_inspect_message("{\"jsonrpc\":\"2.0\",\"id\":1,\"result\":{}}")
+    assert resp.kind is .Response
+    assert resp.id_num == .Some(1u64)
+    assert resp.method == ""
+
+    let str_id: LspMessageInfo = lsp_inspect_message("{\"jsonrpc\":\"2.0\",\"id\":\"abc\",\"method\":\"x\"}")
+    assert str_id.kind is .Request
+    assert str_id.id_json == "\"abc\""
+    assert str_id.id_num is .None
+    assert lsp_inspect_message("not json").kind is .Invalid
+}
+
+test "lsp initialize capabilities parse incremental sync and save text" {
+    let inc: LspInitializeOutcome = lsp_parse_initialize_outcome(
+        "{\"jsonrpc\":\"2.0\",\"id\":1,\"result\":{\"capabilities\":{\"textDocumentSync\":{\"openClose\":true,\"change\":2,\"save\":{\"includeText\":true}}}}}",
+    )
+    assert inc.ok
+    assert inc.caps.change_kind == LSP_SYNC_INCREMENTAL
+    assert inc.caps.save_include_text
+
+    let full: LspInitializeOutcome = lsp_parse_initialize_outcome(
+        "{\"jsonrpc\":\"2.0\",\"id\":1,\"result\":{\"capabilities\":{\"textDocumentSync\":1}}}",
+    )
+    assert full.ok
+    assert full.caps.change_kind == LSP_SYNC_FULL
+    assert !full.caps.save_include_text
+
+    let bad: LspInitializeOutcome = lsp_parse_initialize_outcome(
+        "{\"jsonrpc\":\"2.0\",\"id\":1,\"error\":{\"code\":-32603,\"message\":\"boom\"}}",
+    )
+    assert !bad.ok
+    assert bad.error == "boom"
+}
+
+test "lsp publish diagnostics parse severity source code and sort" {
+    let body: str = "{\"jsonrpc\":\"2.0\",\"method\":\"textDocument/publishDiagnostics\",\"params\":{\"uri\":\"file:///project/src/a.rs\",\"diagnostics\":[{\"range\":{\"start\":{\"line\":3,\"character\":4},\"end\":{\"line\":3,\"character\":9}},\"severity\":2,\"message\":\"later\",\"source\":\"rustc\",\"code\":\"E001\"},{\"range\":{\"start\":{\"line\":1,\"character\":0},\"end\":{\"line\":1,\"character\":2}},\"message\":\"first\"}]}}"
+    let parsed = lsp_parse_publish_diagnostics(body)
+    let .Some(pubd) = parsed else {
+        assert false
+        return ()
+    }
+    assert pubd.uri == "file:///project/src/a.rs"
+    assert pubd.items.len() == 2u64
+    assert pubd.items[0].line == 1u64
+    assert pubd.items[0].severity == 1u8
+    assert pubd.items[1].line == 3u64
+    assert pubd.items[1].col == 4u64
+    assert pubd.items[1].end_col == 9u64
+    assert pubd.items[1].severity == 2u8
+    assert pubd.items[1].source == "rustc"
+    assert pubd.items[1].code == "E001"
+    assert lsp_parse_publish_diagnostics("{}") is .None
+}
+
+test "lsp config overrides defaults enables disables and reports bad json" {
+    let base: Vec<LspServerSpec> = [rust_spec()]
+    let text: str = "{\"servers\":{\"rust\":{\"command\":\"my-ra\",\"args\":[\"--stdio\"],\"extensions\":[\".RS\"],\"root_markers\":[\"Cargo.toml\"]},\"python\":{\"command\":\"pyright-langserver\",\"extensions\":[\"py\"]},\"go\":{\"disabled\":true}}}"
+    let out: LspConfigParse = apply_lsp_config_text(base, text)
+    assert out.error == ""
+    assert out.servers.len() == 2u64
+    assert out.servers[0].language == "rust"
+    assert out.servers[0].command == "my-ra"
+    assert out.servers[0].args[0] == "--stdio"
+    assert out.servers[0].extensions[0] == "rs"
+    assert out.servers[1].language == "python"
+    assert lsp_spec_index(out.servers.view_of(), "/x/src/main.RS") == .Some(0u64)
+    assert lsp_spec_index(out.servers.view_of(), "/x/a.py") == .Some(1u64)
+    assert lsp_spec_index(out.servers.view_of(), "/x/a.txt") is .None
+
+    let bad: LspConfigParse = apply_lsp_config_text(base, "{oops")
+    assert bad.error.len() > 0u64
+    assert bad.servers.len() == 1u64
+
+    let disable: LspConfigParse = apply_lsp_config_text([rust_spec()].to_vec(), "{\"servers\":{\"rust\":{\"disabled\":true}}}")
+    assert disable.error == ""
+    assert disable.servers.len() == 0u64
+}
+
+test "lsp uri encoding utf16 conversion and incremental diff" {
+    let uri: str = lsp_uri_for_path("/tmp/a b#c.rs")
+    assert uri == "file:///tmp/a%20b%23c.rs"
+    assert lsp_path_from_uri(uri) == "/tmp/a b#c.rs"
+    assert lsp_path_from_uri("untitled:1") == "untitled:1"
+
+    assert lsp_utf16_col("a😀b", "a😀".len()) == 3u64
+    assert lsp_byte_col("a😀b", 3u64) == "a😀".len()
+    assert lsp_byte_col("a😀b", 1u64) == 1u64
+    let (line, col) = lsp_position_at("one\ntwo😀\n", "one\ntwo".len())
+    assert line == 1u64
+    assert col == 3u64
+
+    let d: LspTextChange = lsp_diff_change("hello world", "hello brave world")
+    assert !d.empty
+    assert d.start_line == 0u64
+    assert d.start_col == 6u64
+    assert d.end_col == 6u64
+    assert d.text == "brave "
+    let back: LspTextChange = lsp_diff_change("hello brave world", "hello world")
+    assert back.start_col == 6u64
+    assert back.end_col == 12u64
+    assert back.text == ""
+    let same: LspTextChange = lsp_diff_change("same", "same")
+    assert same.empty
+    let multi: LspTextChange = lsp_diff_change("a\nb\nc", "a\nB\nc")
+    assert multi.start_line == 1u64
+    assert multi.start_col == 0u64
+    assert multi.end_line == 1u64
+    assert multi.end_col == 1u64
+    assert multi.text == "B"
+}
+
+test "lsp state lifecycle opens syncs saves and applies diagnostics" {
+    provide { std.sys.SystemFs } {
+        let s: State = lsp_test_state("fn main() {}\n", "/project/src/main.rs")
+        s.lsp_configure([rust_spec()].to_vec(), "", "")
+        assert s.lsp_tick(0u64)
+        assert s.lsp.outbox.len() == 1u64
+        assert std.text.contains(s.lsp.outbox[0].body, "\"method\":\"initialize\"")
+        let key: str = "rust|/project"
+        assert s.lsp.outbox[0].key == key
+        assert s.lsp.sessions.len() == 1u64
+        let init_id: u64 = s.lsp.sessions[0].init_id
+        let sent_init: Vec<LspOutMessage> = s.lsp.take_outbox()
+        assert sent_init.len() == 1u64
+
+        let resp: str = "{\"jsonrpc\":\"2.0\",\"id\":${init_id},\"result\":{\"capabilities\":{\"textDocumentSync\":{\"change\":2,\"save\":{\"includeText\":false}}}}}"
+        assert s.lsp.handle_message(key, resp)
+        assert s.lsp.sessions[0].phase is .Ready
+        assert s.lsp.sessions[0].sync_kind == LSP_SYNC_INCREMENTAL
+        assert s.lsp_tick(0u64)
+        assert s.lsp.active_opened
+        assert s.lsp.outbox.len() >= 2u64
+        assert std.text.contains(s.lsp.outbox[0].body, "initialized")
+        let opened: bool = std.text.contains(s.lsp.outbox[1].body, "textDocument/didOpen")
+        assert opened
+        // Drain outbox as the host would.
+        let drained: Vec<LspOutMessage> = s.lsp.take_outbox()
+        assert drained.len() >= 2u64
+
+        let diag: str = "{\"jsonrpc\":\"2.0\",\"method\":\"textDocument/publishDiagnostics\",\"params\":{\"uri\":\"file:///project/src/main.rs\",\"diagnostics\":[{\"range\":{\"start\":{\"line\":0,\"character\":3},\"end\":{\"line\":0,\"character\":7}},\"severity\":1,\"message\":\"bad main\",\"source\":\"rustc\"}]}}"
+        assert s.lsp.handle_message(key, diag)
+        assert s.lsp.docs.len() == 1u64
+        let (errs, warns) = lsp_error_counts(s)
+        assert errs == 1u64 && warns == 0u64
+        assert lsp_row_severity(s.lsp.docs[0], 0u64) == .Some(1u8)
+        s.editor.buffer.cursor_row = 0u64
+        s.editor.buffer.cursor_col = 0u64
+        assert s.lsp_jump_diagnostic(true)
+        assert s.editor.buffer.cursor_col == 3u64
+
+        // Edit schedules debounced incremental didChange.
+        Buffer.insert_str(mut s.editor.buffer, "//x\n")
+        assert !s.lsp_tick(1_000_000u64)
+        assert s.lsp.change_scheduled
+        assert s.lsp_tick(1_000_000u64 + LSP_CHANGE_DEBOUNCE_NS + 1u64)
+        assert !s.lsp.change_scheduled
+        let out: Vec<LspOutMessage> = s.lsp.take_outbox()
+        assert out.len() == 1u64
+        assert std.text.contains(out[0].body, "textDocument/didChange")
+        assert std.text.contains(out[0].body, "\"version\":2")
+        assert std.text.contains(out[0].body, "\"range\"")
+
+        // Save emits didSave after the pending edit is synced.
+        s.editor.buffer.modified = true
+        s.editor.buffer.save_epoch += 1u64
+        let _ = s.lsp_tick(2_000_000_000u64)
+        let saved: Vec<LspOutMessage> = s.lsp.take_outbox()
+        let saw_save: bool = false
+        for i in 0..saved.len() {
+            if std.text.contains(saved[i].body, "textDocument/didSave") {
+                saw_save = true
+            }
+        }
+        assert saw_save
+
+        // Saving an edited buffer flushes didChange before didSave.
+        Buffer.insert_str(mut s.editor.buffer, "z")
+        s.editor.buffer.save_epoch += 1u64
+        let _ = s.lsp_tick(2_000_000_001u64)
+        let ordered: Vec<LspOutMessage> = s.lsp.take_outbox()
+        assert ordered.len() == 2u64
+        assert std.text.contains(ordered[0].body, "textDocument/didChange")
+        assert std.text.contains(ordered[1].body, "textDocument/didSave")
+
+        // Empty publishDiagnostics clears the document list.
+        assert s.lsp.handle_message(key, "{\"jsonrpc\":\"2.0\",\"method\":\"textDocument/publishDiagnostics\",\"params\":{\"uri\":\"file:///project/src/main.rs\",\"diagnostics\":[]}}")
+        assert s.lsp.docs.len() == 0u64
+
+        // Server request gets a well-formed response.
+        assert s.lsp.handle_message(key, "{\"jsonrpc\":\"2.0\",\"id\":55,\"method\":\"workspace/configuration\",\"params\":{\"items\":[{},{}]}}")
+        let replies: Vec<LspOutMessage> = s.lsp.take_outbox()
+        assert replies.len() == 1u64
+        assert replies[0].body == "{\"jsonrpc\":\"2.0\",\"id\":55,\"result\":[null,null]}"
+    }
+}
+
+test "lsp config file loads overrides and reports invalid documents" {
+    provide { std.sys.SystemEnv, std.sys.SystemFs } {
+        let td: std.r#test.TempDir = std.r#test.TempDir.with_prefix("bed-lsp-cfg")?
+        defer std.r#test.TempDir.close_quiet(move td)
+        let root: str = std.r#test.TempDir.path(td)
+        let bad_path: str = std.path.join(root, "bad.json")
+        std.sys.write_text(bad_path.clone(), "{oops")?
+        let bad: LspConfigLoad = load_lsp_config_file(bad_path)
+        assert bad.error.len() > 0u64
+        assert bad.servers.len() >= 0u64
+
+        let good_path: str = std.path.join(root, "lsp.json")
+        std.sys.write_text(
+            good_path.clone(),
+            "{\"servers\":{\"rust\":{\"command\":\"custom-ra\",\"args\":[\"--stdio\"],\"extensions\":[\"rs\"],\"root_markers\":[\"Cargo.toml\"]}}}",
+        )?
+        let good: LspConfigLoad = load_lsp_config_file(good_path)
+        assert good.error == ""
+        let found: bool = false
+        for i in 0..good.servers.len() {
+            if good.servers[i].language == "rust" {
+                found = true
+                assert good.servers[i].command == "custom-ra"
+                assert good.servers[i].args[0] == "--stdio"
+            }
+        }
+        assert found
+    }
+}
+
+test "lsp diagnostics overlay accepts jump and edit commands" {
+    provide { std.sys.SystemFs } {
+        let s: State = lsp_test_state("abc\ndef\n", "/project/a.rs")
+        s.lsp_configure([rust_spec()].to_vec(), "", "")
+        let _ = s.lsp_tick(0u64)
+        let key: str = "rust|/project"
+        let init_id: u64 = s.lsp.sessions[0].init_id
+        let resp: str = "{\"jsonrpc\":\"2.0\",\"id\":${init_id},\"result\":{\"capabilities\":{\"textDocumentSync\":1}}}"
+        let _ = s.lsp.handle_message(key, resp)
+        let _ = s.lsp_tick(0u64)
+        let _ = s.lsp.take_outbox()
+        let diag: str = "{\"jsonrpc\":\"2.0\",\"method\":\"textDocument/publishDiagnostics\",\"params\":{\"uri\":\"file:///project/a.rs\",\"diagnostics\":[{\"range\":{\"start\":{\"line\":1,\"character\":1},\"end\":{\"line\":1,\"character\":2}},\"severity\":2,\"message\":\"warn here\"}]}}"
+        let _ = s.lsp.handle_message(key, diag)
+
+        // :diagnostics opens the list overlay.
+        lsp_type_keys(mut s, [':', 'd', 'i', 'a', 'g', terminal.KEY_ENTER])
+        assert s.diag_open
+        let _ = on_event(mut s, lsp_key_event('j'))
+        assert s.diag_sel == 0u64
+        let _ = on_event(mut s, lsp_key_event(terminal.KEY_ENTER))
+        assert !s.diag_open
+        assert s.editor.buffer.cursor_row == 1u64
+        assert s.editor.buffer.cursor_col == 1u64
+
+        // ]d / [d jump between diagnostics.
+        s.editor.buffer.cursor_row = 0u64
+        s.editor.buffer.cursor_col = 0u64
+        lsp_type_keys(mut s, [']', 'd'])
+        assert s.editor.buffer.cursor_row == 1u64
+        assert s.editor.buffer.cursor_col == 1u64
+    }
+}
+
+test "lsp parse hover locations completion workspace edit and triggers" {
+    let hover = lsp_parse_hover(
+        "{\"jsonrpc\":\"2.0\",\"id\":1,\"result\":{\"contents\":{\"kind\":\"markdown\",\"value\":\"**hi**\"}}}",
+    )
+    let .Some(hover_text) = hover else {
+        assert false
+        return ()
+    }
+    assert hover_text == "**hi**"
+    let hover_arr = lsp_parse_hover(
+        "{\"result\":{\"contents\":[\"first\",{\"language\":\"rust\",\"value\":\"fn f()\"}]}}",
+    )
+    let .Some(hover_arr_text) = hover_arr else {
+        assert false
+        return ()
+    }
+    assert hover_arr_text == "first\n\nfn f()"
+    assert lsp_parse_hover("{\"result\":null}") is .None
+
+    let one: Vec<LspLocation> = lsp_parse_locations(
+        "{\"result\":{\"uri\":\"file:///a.rs\",\"range\":{\"start\":{\"line\":2,\"character\":3},\"end\":{\"line\":2,\"character\":6}}}}",
+    )
+    assert one.len() == 1u64
+    assert one[0].uri == "file:///a.rs"
+    assert one[0].line == 2u64 && one[0].col == 3u64 && one[0].end_col == 6u64
+    let links: Vec<LspLocation> = lsp_parse_locations(
+        "{\"result\":[{\"targetUri\":\"file:///b.rs\",\"targetRange\":{\"start\":{\"line\":0,\"character\":0},\"end\":{\"line\":0,\"character\":4}},\"targetSelectionRange\":{\"start\":{\"line\":1,\"character\":2},\"end\":{\"line\":1,\"character\":5}}}]}",
+    )
+    assert links.len() == 1u64
+    assert links[0].uri == "file:///b.rs"
+    assert links[0].line == 1u64 && links[0].col == 2u64
+
+    let comp_opt = lsp_parse_completion(
+        r#"{"result":{"isIncomplete":true,"items":[{"label":"fn","insertText":"fn $1(${2:arg})","insertTextFormat":2,"detail":"snippet","kind":3},{"label":"print","textEdit":{"newText":"print","range":{"start":{"line":0,"character":0},"end":{"line":0,"character":3}}}}]}}"#,
+    )
+    let .Some(comp) = comp_opt else {
+        assert false
+        return ()
+    }
+    assert comp.is_incomplete
+    assert comp.items.len() == 2u64
+    assert comp.items[0].insert_text == "fn (arg)"
+    assert comp.items[0].detail == "snippet"
+    assert comp.items[0].kind == 3u8
+    assert comp.items[1].has_edit
+    assert comp.items[1].edit_start_col == 0u64
+    assert comp.items[1].edit_end_col == 3u64
+    assert !comp.items[1].insert_text.is_empty()
+
+    let edit_opt = lsp_parse_workspace_edit(
+        "{\"result\":{\"changes\":{\"file:///a.rs\":[{\"range\":{\"start\":{\"line\":0,\"character\":0},\"end\":{\"line\":0,\"character\":3}},\"newText\":\"foo\"}]},\"documentChanges\":[{\"textDocument\":{\"uri\":\"file:///a.rs\",\"version\":1},\"edits\":[{\"range\":{\"start\":{\"line\":1,\"character\":0},\"end\":{\"line\":1,\"character\":2}},\"newText\":\"bar\"}]},{\"kind\":\"rename\",\"oldUri\":\"file:///a.rs\",\"newUri\":\"file:///b.rs\"}]}}",
+    )
+    let .Some(edit) = edit_opt else {
+        assert false
+        return ()
+    }
+    assert edit.files.len() == 1u64
+    assert edit.files[0].edits.len() == 2u64
+
+    let err = lsp_parse_error_message("{\"error\":{\"code\":-32601,\"message\":\"nope\"}}")
+    let .Some(err_text) = err else {
+        assert false
+        return ()
+    }
+    assert err_text == "nope"
+    let triggers: Vec<str> = lsp_parse_completion_triggers(
+        "{\"result\":{\"capabilities\":{\"completionProvider\":{\"triggerCharacters\":[\".\",\":\"]}}}}",
+    )
+    assert triggers.len() == 2u64
+    assert triggers[0] == "."
+    assert triggers[1] == ":"
+}
+
+test "lsp state hover definition references rename and completion" {
+    provide { std.sys.SystemEnv, std.sys.SystemFs } {
+        let td: std.r#test.TempDir = std.r#test.TempDir.with_prefix("bed-lsp-feat")?
+        defer std.r#test.TempDir.close_quiet(move td)
+        let root: str = std.r#test.TempDir.path(td)
+        let path: str = std.path.join(root, "a.rs")
+        std.sys.write_text(path.clone(), "foo bar\nsecond\n")?
+        let s: State = lsp_test_state("foo bar\nsecond\n", path)
+        s.root = root.clone()
+        s.lsp_configure([rust_spec()].to_vec(), "", "")
+        let _ = s.lsp_tick(0u64)
+        let key: str = "rust|${root}"
+        let uri: str = lsp_uri_for_path(path)
+        let init_id: u64 = s.lsp.sessions[0].init_id
+        let _ = s.lsp.take_outbox()
+        let init_resp: str = "{\"jsonrpc\":\"2.0\",\"id\":${init_id},\"result\":{\"capabilities\":{\"textDocumentSync\":{\"change\":2},\"completionProvider\":{\"triggerCharacters\":[\".\"]}}}}"
+        let _ = s.lsp.handle_message(key, init_resp)
+        let _ = s.lsp_tick(0u64)
+        let _ = s.lsp.take_outbox()
+        assert s.lsp.active_opened
+
+        // Hover.
+        s.editor.buffer.cursor_row = 0u64
+        s.editor.buffer.cursor_col = 0u64
+        assert s.lsp_request_hover()
+        let hid: u64 = s.lsp.pending_requests[0].id
+        let hover_req: Vec<LspOutMessage> = s.lsp.take_outbox()
+        assert hover_req.len() == 1u64
+        assert std.text.contains(hover_req[0].body, "textDocument/hover")
+        let hover_resp: str = "{\"jsonrpc\":\"2.0\",\"id\":${hid},\"result\":{\"contents\":{\"kind\":\"markdown\",\"value\":\"**hovered**\"}}}"
+        assert s.lsp.handle_message(key, hover_resp)
+        assert s.lsp.hover_open
+        assert s.lsp.hover_text == "**hovered**"
+        s.lsp_hover_close()
+        assert !s.lsp.hover_open
+
+        // Definition jumps to the returned location.
+        assert s.lsp_request_definition()
+        let did: u64 = s.lsp.pending_requests[0].id
+        let _ = s.lsp.take_outbox()
+        let def_resp: str = "{\"jsonrpc\":\"2.0\",\"id\":${did},\"result\":{\"uri\":\"${uri}\",\"range\":{\"start\":{\"line\":1,\"character\":2},\"end\":{\"line\":1,\"character\":4}}}}"
+        assert s.lsp.handle_message(key, def_resp)
+        assert s.lsp_tick(0u64)
+        assert s.editor.buffer.cursor_row == 1u64
+        assert s.editor.buffer.cursor_col == 2u64
+        let _ = s.lsp.take_outbox()
+
+        // References list moves and jumps.
+        s.editor.buffer.cursor_row = 0u64
+        s.editor.buffer.cursor_col = 0u64
+        assert s.lsp_request_references()
+        let rid: u64 = s.lsp.pending_requests[0].id
+        let _ = s.lsp.take_outbox()
+        let ref_resp: str = "{\"jsonrpc\":\"2.0\",\"id\":${rid},\"result\":[{\"uri\":\"${uri}\",\"range\":{\"start\":{\"line\":0,\"character\":0},\"end\":{\"line\":0,\"character\":3}}},{\"uri\":\"${uri}\",\"range\":{\"start\":{\"line\":1,\"character\":0},\"end\":{\"line\":1,\"character\":6}}}]}"
+        assert s.lsp.handle_message(key, ref_resp)
+        assert s.lsp.loc_open
+        assert s.lsp.loc_items.len() == 2u64
+        assert s.lsp.loc_title == "References"
+        s.lsp_loc_move(true)
+        assert s.lsp.loc_sel == 1u64
+        assert s.lsp_loc_accept()
+        assert !s.lsp.loc_open
+        assert s.editor.buffer.cursor_row == 1u64
+        assert s.editor.buffer.cursor_col == 0u64
+
+        // Rename applies WorkspaceEdit to the buffer and file.
+        s.editor.buffer.cursor_row = 0u64
+        s.editor.buffer.cursor_col = 0u64
+        assert s.lsp_request_rename("baz")
+        let nid: u64 = s.lsp.pending_requests[0].id
+        let rename_req: Vec<LspOutMessage> = s.lsp.take_outbox()
+        assert std.text.contains(rename_req[0].body, "\"newName\":\"baz\"")
+        let rename_resp: str = "{\"jsonrpc\":\"2.0\",\"id\":${nid},\"result\":{\"changes\":{\"${uri}\":[{\"range\":{\"start\":{\"line\":0,\"character\":0},\"end\":{\"line\":0,\"character\":3}},\"newText\":\"baz\"}]}}}"
+        assert s.lsp.handle_message(key, rename_resp)
+        let _ = s.lsp_tick(0u64)
+        assert s.editor.buffer.lines[0] == "baz bar"
+        assert s.editor.buffer.lines[1] == "second"
+        assert s.editor.message == "renamed"
+        let on_disk: str = std.sys.Fs.read_text(path.clone()) ?? ""
+        assert on_disk == "baz bar\nsecond\n"
+        let after_rename: Vec<LspOutMessage> = s.lsp.take_outbox()
+        assert after_rename.len() == 2u64
+        assert std.text.contains(after_rename[0].body, "textDocument/didChange")
+        assert std.text.contains(after_rename[1].body, "textDocument/didSave")
+
+        // Completion filters by typed prefix and accepts an item.
+        s.editor.buffer = Buffer.from_text(path.clone(), "pri\n")
+        s.editor.buffer.cursor_row = 0u64
+        s.editor.buffer.cursor_col = 3u64
+        s.editor.vim_mode = .Insert
+        // Re-open document state after replacing the buffer.
+        s.lsp.active_path = ""
+        let _ = s.lsp_tick(0u64)
+        let _ = s.lsp_tick(0u64)
+        let _ = s.lsp.take_outbox()
+        assert s.lsp.active_opened
+        assert s.lsp_request_completion("")
+        let cid: u64 = s.lsp.pending_requests[0].id
+        let comp_req: Vec<LspOutMessage> = s.lsp.take_outbox()
+        assert std.text.contains(comp_req[0].body, "textDocument/completion")
+        let comp_resp: str = "{\"jsonrpc\":\"2.0\",\"id\":${cid},\"result\":{\"isIncomplete\":false,\"items\":[{\"label\":\"print\",\"insertText\":\"print\",\"detail\":\"builtin\"},{\"label\":\"printf\",\"insertText\":\"printf\"}]}}"
+        assert s.lsp.handle_message(key, comp_resp)
+        let _ = s.lsp_tick(0u64)
+        assert s.lsp.comp_open
+        assert s.lsp.comp_query == "pri"
+        assert s.lsp.comp_items.len() == 2u64
+        s.lsp_completion_move(true)
+        assert s.lsp.comp_sel == 1u64
+        s.lsp_completion_move(false)
+        assert s.lsp.comp_sel == 0u64
+        assert s.lsp_completion_accept()
+        assert !s.lsp.comp_open
+        assert s.editor.buffer.lines[0] == "print"
+    }
+}
+
+fn lsp_key_mods(code: u32, mods: u8) -> terminal.Event {
+    terminal.Event.Key { code: code, mods: mods, kind: terminal.KEY_PRESS }
+}
+
+test "lsp normal and insert keybindings issue requests" {
+    provide { std.sys.SystemFs } {
+        let s: State = lsp_test_state("foo.\n", "/project/a.rs")
+        s.root = "/project"
+        s.lsp_configure([rust_spec()].to_vec(), "", "")
+        let _ = s.lsp_tick(0u64)
+        let key: str = "rust|/project"
+        let init_id: u64 = s.lsp.sessions[0].init_id
+        let _ = s.lsp.take_outbox()
+        let init_resp: str = "{\"jsonrpc\":\"2.0\",\"id\":${init_id},\"result\":{\"capabilities\":{\"textDocumentSync\":1,\"completionProvider\":{\"triggerCharacters\":[\".\"]}}}}"
+        let _ = s.lsp.handle_message(key, init_resp)
+        let _ = s.lsp_tick(0u64)
+        let _ = s.lsp.take_outbox()
+        assert s.lsp.active_opened
+
+        s.focus = .Editor
+        s.mode = .Panel
+        s.editor.vim_mode = .Normal
+        s.editor.buffer.cursor_row = 0u64
+        s.editor.buffer.cursor_col = 0u64
+        let _ = on_event(mut s, lsp_key_mods('K', 0u8))
+        let hover_out: Vec<LspOutMessage> = s.lsp.take_outbox()
+        assert hover_out.len() == 1u64
+        assert std.text.contains(hover_out[0].body, "textDocument/hover")
+
+        let _ = on_event(mut s, lsp_key_mods('g', 0u8))
+        let _ = on_event(mut s, lsp_key_mods('d', 0u8))
+        let def_out: Vec<LspOutMessage> = s.lsp.take_outbox()
+        assert def_out.len() == 1u64
+        assert std.text.contains(def_out[0].body, "textDocument/definition")
+
+        let _ = on_event(mut s, lsp_key_mods('g', 0u8))
+        let _ = on_event(mut s, lsp_key_mods('r', 0u8))
+        let ref_out: Vec<LspOutMessage> = s.lsp.take_outbox()
+        assert ref_out.len() == 1u64
+        assert std.text.contains(ref_out[0].body, "textDocument/references")
+
+        let _ = on_event(mut s, lsp_key_mods(' ', 0u8))
+        let _ = on_event(mut s, lsp_key_mods('r', 0u8))
+        assert s.editor.vim_mode is .Command
+        assert s.editor.cmd == "rename "
+        s.editor.cmd = "rename baz"
+        let _ = on_event(mut s, lsp_key_mods(terminal.KEY_ENTER, 0u8))
+        let rename_out: Vec<LspOutMessage> = s.lsp.take_outbox()
+        assert rename_out.len() == 1u64
+        assert std.text.contains(rename_out[0].body, "\"newName\":\"baz\"")
+
+        s.editor.vim_mode = .Insert
+        s.editor.buffer.cursor_row = 0u64
+        s.editor.buffer.cursor_col = 4u64
+        let _ = on_event(mut s, lsp_key_mods(' ', terminal.MOD_CTRL))
+        let comp_out: Vec<LspOutMessage> = s.lsp.take_outbox()
+        assert comp_out.len() == 1u64
+        assert std.text.contains(comp_out[0].body, "textDocument/completion")
+
+        // Typing a trigger character after the dot starts completion automatically.
+        s.editor.buffer.cursor_row = 0u64
+        s.editor.buffer.cursor_col = 3u64
+        let _ = on_event(mut s, lsp_key_mods('.', 0u8))
+        let auto_out: Vec<LspOutMessage> = s.lsp.take_outbox()
+        assert auto_out.len() == 1u64
+        assert std.text.contains(auto_out[0].body, "textDocument/completion")
+        assert std.text.contains(auto_out[0].body, "\"triggerCharacter\":\".\"")
+    }
+}
+
+test "buffer replace range applies single and multiline edits" {
+    let b: Buffer = Buffer.from_text("/project/a.rs", "abc\ndef\nghi\n")
+    Buffer.replace_range(mut b, 0u64, 1u64, 2u64, 1u64, "X\nY")
+    assert b.lines.len() == 2u64
+    assert b.lines[0] == "aX"
+    assert b.lines[1] == "Yhi"
+    assert Buffer.render_text(b) == "aX\nYhi\n"
+    assert b.save_epoch == 0u64
+}

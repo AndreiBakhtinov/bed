@@ -267,6 +267,95 @@ pub fn on_event(mut s: State, ev: terminal.Event) -> tui.Action needs { std.sys.
         }
         return .Redraw
     }
+    if s.lsp.hover_open {
+        let ctrl: bool = (mods & terminal.MOD_CTRL) != 0u8
+        if code == terminal.KEY_ESCAPE || code == terminal.KEY_ENTER || code == '\n' || code == 'q' {
+            s.lsp_hover_close()
+            return .Redraw
+        }
+        if code == terminal.KEY_DOWN || code == 'j' {
+            s.lsp_hover_scroll(true, 1u64)
+            return .Redraw
+        }
+        if code == terminal.KEY_UP || code == 'k' {
+            s.lsp_hover_scroll(false, 1u64)
+            return .Redraw
+        }
+        if code == terminal.KEY_PAGE_DOWN || code == ' '
+            || (ctrl && (code == 'd' || code == 'D'))
+        {
+            s.lsp_hover_page(true)
+            return .Redraw
+        }
+        if code == terminal.KEY_PAGE_UP || code == 'b'
+            || (ctrl && (code == 'u' || code == 'U'))
+        {
+            s.lsp_hover_page(false)
+            return .Redraw
+        }
+        s.lsp_hover_close()
+        return .Redraw
+    }
+    if s.lsp.loc_open {
+        let ctrl: bool = (mods & terminal.MOD_CTRL) != 0u8
+        if code == terminal.KEY_ESCAPE || code == 'q' {
+            s.lsp_loc_close()
+            return .Redraw
+        }
+        if code == terminal.KEY_ENTER || code == '\n' {
+            let _ = s.lsp_loc_accept()
+            return .Redraw
+        }
+        if code == terminal.KEY_DOWN || code == 'j' {
+            s.lsp_loc_move(true)
+            return .Redraw
+        }
+        if code == terminal.KEY_UP || code == 'k' {
+            s.lsp_loc_move(false)
+            return .Redraw
+        }
+        if code == terminal.KEY_PAGE_DOWN || (ctrl && (code == 'd' || code == 'D')) {
+            s.lsp_loc_page(true)
+            return .Redraw
+        }
+        if code == terminal.KEY_PAGE_UP || (ctrl && (code == 'u' || code == 'U')) {
+            s.lsp_loc_page(false)
+            return .Redraw
+        }
+        return .None
+    }
+    if s.diag_open {
+        let ctrl: bool = (mods & terminal.MOD_CTRL) != 0u8
+        if code == terminal.KEY_ESCAPE || code == 'q' {
+            s.close_diag_list()
+            return .Redraw
+        }
+        if code == terminal.KEY_ENTER || code == '\n' {
+            let _ = s.diag_list_accept()
+            return .Redraw
+        }
+        if code == terminal.KEY_DOWN || code == 'j' {
+            s.diag_list_move(true)
+            return .Redraw
+        }
+        if code == terminal.KEY_UP || code == 'k' {
+            s.diag_list_move(false)
+            return .Redraw
+        }
+        if code == terminal.KEY_PAGE_DOWN || (ctrl && (code == 'd' || code == 'D')) {
+            for _ in 0..8u64 {
+                s.diag_list_move(true)
+            }
+            return .Redraw
+        }
+        if code == terminal.KEY_PAGE_UP || (ctrl && (code == 'u' || code == 'U')) {
+            for _ in 0..8u64 {
+                s.diag_list_move(false)
+            }
+            return .Redraw
+        }
+        return .None
+    }
     if s.git_search_open {
         let ctrl: bool = (mods & terminal.MOD_CTRL) != 0u8
         if code == terminal.KEY_ESCAPE {
@@ -522,6 +611,7 @@ pub fn on_paste(mut s: State, bytes: [u8]) -> tui.Action {
         return .Redraw
     }
     if s.mode is .Panel && s.focus is .Editor && s.editor.loaded && s.editor.vim_mode is .Insert {
+        s.lsp_completion_close()
         let text: str = std.text.from_utf8_lossy(bytes)
         Buffer.insert_str(mut s.editor.buffer, text)
         sync_diff(mut s.editor)

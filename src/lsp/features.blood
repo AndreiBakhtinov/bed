@@ -1,0 +1,723 @@
+/// LSP feature layer: hover, go-to-definition, references, rename and completion requests,
+/// response handling, workspace-edit application and overlay navigation state.
+namespace bed
+
+fn clone_location(loc: LspLocation) -> LspLocation {
+    LspLocation {
+        uri: loc.uri.clone(),
+        line: loc.line,
+        col: loc.col,
+        end_line: loc.end_line,
+        end_col: loc.end_col,
+    }
+}
+
+fn clone_completion_item(item: LspCompletionItem) -> LspCompletionItem {
+    LspCompletionItem {
+        label: item.label.clone(),
+        insert_text: item.insert_text.clone(),
+        detail: item.detail.clone(),
+        kind: item.kind,
+        filter_text: item.filter_text.clone(),
+        has_edit: item.has_edit,
+        edit_start_line: item.edit_start_line,
+        edit_start_col: item.edit_start_col,
+        edit_end_line: item.edit_end_line,
+        edit_end_col: item.edit_end_col,
+        edit_new_text: item.edit_new_text.clone(),
+    }
+}
+
+fn clone_text_edit(edit: LspTextEdit) -> LspTextEdit {
+    LspTextEdit {
+        start_line: edit.start_line,
+        start_col: edit.start_col,
+        end_line: edit.end_line,
+        end_col: edit.end_col,
+        new_text: edit.new_text.clone(),
+    }
+}
+
+fn drop_pending_kind(mut lsp: LspState, kind: LspPendingKind) {
+    let i: u64 = 0u64
+    while i < lsp.pending_requests.len() {
+        if lsp.pending_requests[i].kind == kind {
+            let _removed = lsp.pending_requests.try_remove(i)
+        } else {
+            i += 1u64
+        }
+    }
+}
+
+pub fn lsp_take_pending(mut lsp: LspState, id: u64) -> Option<LspPendingRequest> {
+    for i in 0..lsp.pending_requests.len() {
+        if lsp.pending_requests[i].id == id {
+            let p = lsp.pending_requests[i]
+            let req: LspPendingRequest = LspPendingRequest {
+                id: p.id,
+                kind: p.kind,
+                key: p.key.clone(),
+                uri: p.uri.clone(),
+            }
+            let _removed = lsp.pending_requests.try_remove(i)
+            return .Some(req)
+        }
+    }
+    .None
+}
+
+fn active_ready_session(s: State) -> Option<u64> {
+    if !s.lsp.active_opened || s.lsp.active_key.len() == 0u64 {
+        return .None
+    }
+    let ix_opt: Option<u64> = lsp_session_index(s.lsp, s.lsp.active_key)
+    let .Some(ix) = ix_opt else {
+        return .None
+    }
+    if !(s.lsp.sessions[ix].phase is .Ready) {
+        return .None
+    }
+    .Some(ix)
+}
+
+fn cursor_utf16_position(b: Buffer) -> (u64, u64) {
+    let row: u64 = if b.cursor_row < b.lines.len() { b.cursor_row } else { 0u64 }
+    let line: str = b.lines[row]
+    (row, lsp_utf16_col(line, b.cursor_col))
+}
+
+fn emit_feature_request(
+    mut s: State, kind: LspPendingKind, method: str, params: str,
+) -> bool {
+    if active_ready_session(s) is .None {
+        s.lsp.notice = "LSP unavailable"
+        return false
+    }
+    drop_pending_kind(mut s.lsp, kind)
+    let id: u64 = s.lsp.next_id
+    s.lsp.next_id += 1u64
+    let key: str = s.lsp.active_key.clone()
+    let uri: str = s.lsp.active_uri.clone()
+    s.lsp.pending_requests.push(LspPendingRequest {
+        id: id,
+        kind: kind,
+        key: key.clone(),
+        uri: uri,
+    })
+    let body: str = lsp_request_body(id, method, params)
+    s.lsp.outbox.push(LspOutMessage { key: key, body: body })
+    true
+}
+
+pub fn State.lsp_request_hover(mut s: State) -> bool {
+    if active_ready_session(s) is .None {
+        s.lsp.notice = "LSP unavailable"
+        return false
+    }
+    let (line, col) = cursor_utf16_position(s.editor.buffer)
+    let params: str = lsp_text_document_position_params(s.lsp.active_uri, line, col)
+    emit_feature_request(mut s, .Hover, "textDocument/hover", params)
+}
+
+pub fn State.lsp_request_definition(mut s: State) -> bool {
+    if active_ready_session(s) is .None {
+        s.lsp.notice = "LSP unavailable"
+        return false
+    }
+    let (line, col) = cursor_utf16_position(s.editor.buffer)
+    let params: str = lsp_text_document_position_params(s.lsp.active_uri, line, col)
+    emit_feature_request(mut s, .Definition, "textDocument/definition", params)
+}
+
+pub fn State.lsp_request_references(mut s: State) -> bool {
+    if active_ready_session(s) is .None {
+        s.lsp.notice = "LSP unavailable"
+        return false
+    }
+    let (line, col) = cursor_utf16_position(s.editor.buffer)
+    let params: str = lsp_references_params(s.lsp.active_uri, line, col)
+    emit_feature_request(mut s, .References, "textDocument/references", params)
+}
+
+pub fn State.lsp_request_rename(mut s: State, new_name: str) -> bool {
+    if active_ready_session(s) is .None {
+        s.lsp.notice = "LSP unavailable"
+        return false
+    }
+    if new_name.len() == 0u64 {
+        s.lsp.notice = "missing new name"
+        return false
+    }
+    let (line, col) = cursor_utf16_position(s.editor.buffer)
+    let params: str = lsp_rename_params(s.lsp.active_uri, line, col, new_name)
+    emit_feature_request(mut s, .Rename, "textDocument/rename", params)
+}
+
+fn completion_word_start(line: str, col: u64) -> u64 {
+    let start: u64 = if col > line.len() { line.len() } else { col }
+    while start > 0u64 {
+        let prev: u64 = Buffer.prev_boundary(line, start)
+        if Buffer.char_class_at(line, prev) != 1u8 {
+            break
+        }
+        start = prev
+    }
+    start
+}
+
+fn trigger_kind(trigger_character: str) -> u64 {
+    if trigger_character.len() > 0u64 { 2u64 } else { 1u64 }
+}
+
+pub fn State.lsp_request_completion(mut s: State, trigger_character: str) -> bool {
+    if active_ready_session(s) is .None {
+        s.lsp.notice = "LSP unavailable"
+        return false
+    }
+    let (line, col) = cursor_utf16_position(s.editor.buffer)
+    let row: u64 = s.editor.buffer.cursor_row
+    let cur_line: str = s.editor.buffer.lines[row]
+    let word_start: u64 = completion_word_start(cur_line, s.editor.buffer.cursor_col)
+    let params: str = lsp_completion_params(
+        s.lsp.active_uri, line, col, trigger_character, trigger_kind(trigger_character),
+    )
+    if !emit_feature_request(mut s, .Completion, "textDocument/completion", params) {
+        return false
+    }
+    let id: u64 = s.lsp.pending_requests[s.lsp.pending_requests.len() - 1u64].id
+    s.lsp.comp_request_id = id
+    s.lsp.comp_anchor_row = row
+    s.lsp.comp_anchor_col = word_start
+    s.lsp.comp_pending_row = row
+    s.lsp.comp_pending_col = s.editor.buffer.cursor_col
+    s.lsp.comp_uri = s.lsp.active_uri.clone()
+    s.lsp.comp_query = cur_line[word_start..s.editor.buffer.cursor_col].clone()
+    s.lsp.comp_all_items.clear()
+    s.lsp.comp_items.clear()
+    s.lsp.comp_sel = 0u64
+    s.lsp.comp_scroll = 0u64
+    s.lsp.comp_open = false
+    s.lsp.comp_response_pending = false
+    true
+}
+
+pub fn State.lsp_maybe_trigger_completion(mut s: State, ch: str) -> bool {
+    let ix_opt: Option<u64> = active_ready_session(s)
+    let .Some(ix) = ix_opt else {
+        return false
+    }
+    let triggers: [str] = s.lsp.sessions[ix].completion_triggers.view_of()
+    for i in 0..triggers.len() {
+        if triggers[i] == ch {
+            return s.lsp_request_completion(ch)
+        }
+    }
+    false
+}
+
+fn completion_filter_lower(lsp: LspState) -> str {
+    std.text.ascii_lower_str(lsp.comp_query)
+}
+
+fn rebuild_completion_filter(mut lsp: LspState) {
+    let q: str = completion_filter_lower(lsp)
+    let out: Vec<LspCompletionItem> = Vec.with_capacity(lsp.comp_all_items.len())
+    for i in 0..lsp.comp_all_items.len() {
+        let item = lsp.comp_all_items[i]
+        if q.len() == 0u64 {
+            out.push(clone_completion_item(item))
+            continue
+        }
+        let hay: str = std.text.ascii_lower_str(item.filter_text)
+        if std.text.starts_with(hay, q) {
+            out.push(clone_completion_item(item))
+        }
+    }
+    lsp.comp_items = out
+    let n: u64 = lsp.comp_items.len()
+    if n == 0u64 {
+        lsp.comp_sel = 0u64
+        lsp.comp_scroll = 0u64
+    } else if lsp.comp_sel >= n {
+        lsp.comp_sel = n - 1u64
+    }
+}
+
+pub fn State.lsp_completion_sync_query(mut s: State) -> bool {
+    if !s.lsp.comp_open {
+        return false
+    }
+    let row: u64 = s.editor.buffer.cursor_row
+    let col: u64 = s.editor.buffer.cursor_col
+    if row != s.lsp.comp_anchor_row || col < s.lsp.comp_anchor_col || row >= s.editor.buffer.lines.len() {
+        s.lsp_completion_close()
+        return false
+    }
+    let line: str = s.editor.buffer.lines[row]
+    let end: u64 = if col > line.len() { line.len() } else { col }
+    let start: u64 = if s.lsp.comp_anchor_col > end { end } else { s.lsp.comp_anchor_col }
+    s.lsp.comp_query = line[start..end].clone()
+    rebuild_completion_filter(mut s.lsp)
+    true
+}
+
+pub fn State.lsp_completion_move(mut s: State, down: bool) {
+    if !s.lsp.comp_open || s.lsp.comp_items.len() == 0u64 {
+        return
+    }
+    let n: u64 = s.lsp.comp_items.len()
+    if down {
+        if s.lsp.comp_sel + 1u64 < n {
+            s.lsp.comp_sel += 1u64
+        } else {
+            s.lsp.comp_sel = 0u64
+        }
+    } else if s.lsp.comp_sel > 0u64 {
+        s.lsp.comp_sel -= 1u64
+    } else {
+        s.lsp.comp_sel = n - 1u64
+    }
+    let h: u64 = if s.lsp.comp_viewport_h > 0u64 { s.lsp.comp_viewport_h } else { 10u64 }
+    s.lsp.comp_scroll = fit_scroll(s.lsp.comp_sel, s.lsp.comp_scroll, n, h)
+}
+
+pub fn State.lsp_completion_close(mut s: State) {
+    s.lsp.comp_open = false
+    s.lsp.comp_all_items.clear()
+    s.lsp.comp_items.clear()
+    s.lsp.comp_query = ""
+    s.lsp.comp_sel = 0u64
+    s.lsp.comp_scroll = 0u64
+    s.lsp.comp_response_pending = false
+    s.lsp.comp_request_id = 0u64
+}
+
+pub fn State.lsp_completion_accept(mut s: State) -> bool {
+    if !s.lsp.comp_open || s.lsp.comp_items.len() == 0u64 {
+        return false
+    }
+    let sel: u64 = if s.lsp.comp_sel >= s.lsp.comp_items.len() {
+        s.lsp.comp_items.len() - 1u64
+    } else {
+        s.lsp.comp_sel
+    }
+    let item: LspCompletionItem = clone_completion_item(s.lsp.comp_items[sel])
+    let cur_row: u64 = s.editor.buffer.cursor_row
+    let cur_col: u64 = s.editor.buffer.cursor_col
+    let at_anchor: bool = cur_row == s.lsp.comp_anchor_row && cur_col == s.lsp.comp_anchor_col
+    let unchanged_since_request: bool = cur_row == s.lsp.comp_pending_row
+        && cur_col == s.lsp.comp_pending_col
+    let text: str = if item.has_edit {
+        item.edit_new_text.clone()
+    } else {
+        item.insert_text.clone()
+    }
+    if item.has_edit && unchanged_since_request {
+        let last: u64 = s.editor.buffer.lines.len() - 1u64
+        let sr: u64 = if item.edit_start_line > last { last } else { item.edit_start_line }
+        let er: u64 = if item.edit_end_line > last { last } else { item.edit_end_line }
+        let start_line: str = s.editor.buffer.lines[sr]
+        let end_line: str = s.editor.buffer.lines[er]
+        let sc: u64 = lsp_byte_col(start_line, item.edit_start_col)
+        let ec: u64 = lsp_byte_col(end_line, item.edit_end_col)
+        Buffer.replace_range(mut s.editor.buffer, sr, sc, er, ec, text)
+    } else if cur_row == s.lsp.comp_anchor_row {
+        Buffer.replace_range(
+            mut s.editor.buffer, s.lsp.comp_anchor_row, s.lsp.comp_anchor_col,
+            cur_row, cur_col, text,
+        )
+    } else if at_anchor {
+        Buffer.insert_str(mut s.editor.buffer, text)
+    } else {
+        return false
+    }
+    s.lsp_completion_close()
+    true
+}
+
+pub fn State.lsp_hover_close(mut s: State) {
+    s.lsp.hover_open = false
+    s.lsp.hover_text = ""
+    s.lsp.hover_scroll = 0u64
+}
+
+fn hover_line_count(lsp: LspState) -> u64 {
+    std.text.lines(lsp.hover_text).len()
+}
+
+pub fn State.lsp_hover_scroll(mut s: State, down: bool, step: u64) {
+    if !s.lsp.hover_open {
+        return
+    }
+    let total: u64 = hover_line_count(s.lsp)
+    let view: u64 = if s.lsp.hover_viewport_h > 0u64 { s.lsp.hover_viewport_h } else { 1u64 }
+    let max_top: u64 = if total > view { total - view } else { 0u64 }
+    if down {
+        if s.lsp.hover_scroll + step <= max_top {
+            s.lsp.hover_scroll += step
+        } else {
+            s.lsp.hover_scroll = max_top
+        }
+    } else if step >= s.lsp.hover_scroll {
+        s.lsp.hover_scroll = 0u64
+    } else {
+        s.lsp.hover_scroll -= step
+    }
+}
+
+pub fn State.lsp_hover_page(mut s: State, down: bool) {
+    let view: u64 = if s.lsp.hover_viewport_h > 1u64 { s.lsp.hover_viewport_h - 1u64 } else { 1u64 }
+    s.lsp_hover_scroll(down, view)
+}
+
+pub fn State.lsp_loc_close(mut s: State) {
+    s.lsp.loc_open = false
+    s.lsp.loc_items.clear()
+    s.lsp.loc_sel = 0u64
+    s.lsp.loc_scroll = 0u64
+}
+
+pub fn State.lsp_loc_move(mut s: State, down: bool) {
+    if !s.lsp.loc_open || s.lsp.loc_items.len() == 0u64 {
+        return
+    }
+    let n: u64 = s.lsp.loc_items.len()
+    if down {
+        if s.lsp.loc_sel + 1u64 < n {
+            s.lsp.loc_sel += 1u64
+        }
+    } else if s.lsp.loc_sel > 0u64 {
+        s.lsp.loc_sel -= 1u64
+    }
+    let h: u64 = if s.lsp.loc_viewport_h > 0u64 { s.lsp.loc_viewport_h } else { 10u64 }
+    s.lsp.loc_scroll = fit_scroll(s.lsp.loc_sel, s.lsp.loc_scroll, n, h)
+}
+
+pub fn State.lsp_loc_page(mut s: State, down: bool) {
+    if !s.lsp.loc_open || s.lsp.loc_items.len() == 0u64 {
+        return
+    }
+    let page: u64 = if s.lsp.loc_viewport_h > 1u64 { s.lsp.loc_viewport_h - 1u64 } else { 8u64 }
+    let n: u64 = s.lsp.loc_items.len()
+    if down {
+        let next: u64 = s.lsp.loc_sel + page
+        s.lsp.loc_sel = if next >= n { n - 1u64 } else { next }
+    } else {
+        s.lsp.loc_sel = if page >= s.lsp.loc_sel { 0u64 } else { s.lsp.loc_sel - page }
+    }
+    let h: u64 = if s.lsp.loc_viewport_h > 0u64 { s.lsp.loc_viewport_h } else { 10u64 }
+    s.lsp.loc_scroll = fit_scroll(s.lsp.loc_sel, s.lsp.loc_scroll, n, h)
+}
+
+/// Opens a location and moves the editor cursor to its start position.
+pub fn State.lsp_jump_location(mut s: State, loc: LspLocation) -> bool needs { std.sys.Fs } {
+    let path: str = lsp_path_from_uri(loc.uri)
+    if path.len() == 0u64 {
+        s.lsp.notice = "cannot open location"
+        return false
+    }
+    let same: bool = s.editor.loaded && s.editor.buffer.path == path
+    if !same {
+        match s.editor.open_path(path) {
+            .Some(msg) => {
+                s.lsp.notice = msg
+                return false
+            },
+            .None => {
+                load_git_base(mut s.editor, s.root)
+                sync_diff(mut s.editor)
+            },
+        }
+    }
+    if s.editor.buffer.lines.len() == 0u64 {
+        return false
+    }
+    let last: u64 = s.editor.buffer.lines.len() - 1u64
+    let row: u64 = if loc.line > last { last } else { loc.line }
+    let line: str = s.editor.buffer.lines[row]
+    let col: u64 = lsp_byte_col(line, loc.col)
+    Buffer.set_cursor(mut s.editor.buffer, row, col)
+    Buffer.clamp_normal(mut s.editor.buffer)
+    s.editor.vim_mode = .Normal
+    s.editor.reset_pending()
+    s.focus = .Editor
+    s.mode = .Panel
+    s.pending_g = false
+    true
+}
+
+pub fn State.lsp_loc_accept(mut s: State) -> bool needs { std.sys.Fs } {
+    if !s.lsp.loc_open {
+        return false
+    }
+    if s.lsp.loc_items.len() == 0u64 || s.lsp.loc_sel >= s.lsp.loc_items.len() {
+        s.lsp_loc_close()
+        return false
+    }
+    let loc: LspLocation = clone_location(s.lsp.loc_items[s.lsp.loc_sel])
+    s.lsp_loc_close()
+    s.lsp_jump_location(loc)
+}
+
+fn apply_edits_to_buffer(mut b: Buffer, edits: [LspTextEdit]) -> bool {
+    let n: u64 = edits.len()
+    if n == 0u64 {
+        return false
+    }
+    let order: Vec<u64> = Vec.with_capacity(n)
+    for i in 0..n {
+        order.push(i)
+    }
+    order.sort_by(|ia: u64, ib: u64| -> std.Ordering {
+        let a = edits[ia]
+        let c = edits[ib]
+        if a.start_line != c.start_line {
+            return if a.start_line > c.start_line { .Less } else { .Greater }
+        }
+        if a.start_col != c.start_col {
+            return if a.start_col > c.start_col { .Less } else { .Greater }
+        }
+        if a.end_line != c.end_line {
+            return if a.end_line > c.end_line { .Less } else { .Greater }
+        }
+        if a.end_col != c.end_col {
+            return if a.end_col > c.end_col { .Less } else { .Greater }
+        }
+        .Equal
+    })
+    let applied: bool = false
+    for oi in 0..n {
+        if b.lines.len() == 0u64 {
+            break
+        }
+        let e: LspTextEdit = edits[order[oi]]
+        let last: u64 = b.lines.len() - 1u64
+        let sr: u64 = if e.start_line > last { last } else { e.start_line }
+        let er: u64 = if e.end_line > last { last } else { e.end_line }
+        let sl: str = b.lines[sr]
+        let el: str = b.lines[er]
+        let sc: u64 = lsp_byte_col(sl, e.start_col)
+        let ec: u64 = lsp_byte_col(el, e.end_col)
+        if sr > er || (sr == er && sc > ec) {
+            continue
+        }
+        Buffer.replace_range(mut b, sr, sc, er, ec, e.new_text)
+        applied = true
+    }
+    applied
+}
+
+/// Applies a `WorkspaceEdit` to the active buffer and/or files on disk.
+pub fn State.lsp_apply_workspace_edit(
+    mut s: State, move edit: LspWorkspaceEdit,
+) -> bool needs { std.sys.Fs } {
+    let applied: u64 = 0u64
+    let failed: u64 = 0u64
+    let active_changed: bool = false
+    for fi in 0..edit.files.len() {
+        let fe = edit.files[fi]
+        let path: str = lsp_path_from_uri(fe.uri)
+        if path.len() == 0u64 {
+            continue
+        }
+        if s.editor.loaded && path == s.editor.buffer.path {
+            if apply_edits_to_buffer(mut s.editor.buffer, fe.edits.view_of()) {
+                applied += 1u64
+                active_changed = true
+            }
+            continue
+        }
+        let text: str = try {
+            std.sys.Fs.read_text(path)?
+        } catch {
+            std.sys.IoError { .. } | std.Malformed { .. } => {
+                failed += 1u64
+                continue
+            },
+        }
+        let tmp: Buffer = Buffer.from_text(path.clone(), text)
+        if !apply_edits_to_buffer(mut tmp, fe.edits.view_of()) {
+            continue
+        }
+        let out: str = Buffer.render_text(tmp)
+        let written: bool = try {
+            std.sys.write_text(path, out)?
+            true
+        } catch {
+            std.sys.IoError { .. } => false,
+        }
+        if written {
+            applied += 1u64
+        } else {
+            failed += 1u64
+        }
+    }
+    if active_changed {
+        match Buffer.save(mut s.editor.buffer) {
+            .Some(msg) => {
+                s.lsp.notice = "rename: ${msg}"
+                failed += 1u64
+            },
+            .None => (),
+        }
+        sync_diff(mut s.editor)
+    }
+    if failed > 0u64 {
+        s.lsp.notice = "rename: ${failed} file(s) failed"
+    } else if applied > 0u64 {
+        s.lsp.notice = "renamed"
+    } else {
+        s.lsp.notice = "nothing to rename"
+    }
+    applied > 0u64 || failed > 0u64
+}
+
+/// Applies completed navigation/rename/completion effects that require editor/FS access.
+pub fn process_lsp_effects(mut s: State) -> bool needs { std.sys.Fs } {
+    let changed: bool = false
+    let goto_opt: Option<LspLocation> = std.mem.replace<Option<LspLocation>>(
+        mut s.lsp.goto_location, .None,
+    )
+    match goto_opt {
+        .Some(loc) => {
+            if s.lsp_jump_location(loc) {
+                changed = true
+            }
+        },
+        .None => (),
+    }
+    let edit_opt: Option<LspWorkspaceEdit> = std.mem.replace<Option<LspWorkspaceEdit>>(
+        mut s.lsp.workspace_edit, .None,
+    )
+    match edit_opt {
+        .Some(edit) => {
+            if s.lsp_apply_workspace_edit(move edit) {
+                changed = true
+            }
+        },
+        .None => (),
+    }
+    if s.lsp.comp_response_pending {
+        s.lsp.comp_response_pending = false
+        let row: u64 = s.editor.buffer.cursor_row
+        let col: u64 = s.editor.buffer.cursor_col
+        if s.lsp.active_uri == s.lsp.comp_uri
+            && row == s.lsp.comp_pending_row
+            && col >= s.lsp.comp_anchor_col
+            && row < s.editor.buffer.lines.len()
+        {
+            let line: str = s.editor.buffer.lines[row]
+            let end: u64 = if col > line.len() { line.len() } else { col }
+            let start: u64 = if s.lsp.comp_anchor_col > end { end } else { s.lsp.comp_anchor_col }
+            s.lsp.comp_query = line[start..end].clone()
+            rebuild_completion_filter(mut s.lsp)
+            if s.lsp.comp_items.len() > 0u64 || s.lsp.comp_all_items.len() > 0u64 {
+                s.lsp.comp_open = true
+                s.lsp.comp_sel = 0u64
+                s.lsp.comp_scroll = 0u64
+            }
+            changed = true
+        }
+    }
+    if s.lsp.notice.len() > 0u64 {
+        s.editor.message = s.lsp.notice.clone()
+        s.lsp.notice = ""
+        changed = true
+    }
+    changed
+}
+
+pub fn lsp_handle_pending_response(
+    mut lsp: LspState, move req: LspPendingRequest, body: str,
+) -> bool {
+    match lsp_parse_error_message(body) {
+        .Some(msg) => {
+            lsp.notice = "lsp: ${msg}"
+            if req.kind is .Completion {
+                lsp.comp_open = false
+                lsp.comp_response_pending = false
+            }
+            return true
+        },
+        .None => (),
+    }
+    if req.uri != lsp.active_uri {
+        return false
+    }
+    match req.kind {
+        .Hover => {
+            match lsp_parse_hover(body) {
+                .Some(text) => {
+                    lsp.hover_text = text
+                    lsp.hover_open = true
+                    lsp.hover_scroll = 0u64
+                },
+                .None => lsp.notice = "no hover",
+            }
+            true
+        },
+        .Definition => {
+            let locs: Vec<LspLocation> = lsp_parse_locations(body)
+            if locs.len() == 0u64 {
+                lsp.notice = "no definition"
+                return true
+            }
+            if locs.len() == 1u64 {
+                lsp.goto_location = .Some(clone_location(locs[0]))
+                return true
+            }
+            lsp.loc_open = true
+            lsp.loc_title = "Definitions"
+            lsp.loc_items = locs
+            lsp.loc_sel = 0u64
+            lsp.loc_scroll = 0u64
+            true
+        },
+        .References => {
+            let locs: Vec<LspLocation> = lsp_parse_locations(body)
+            if locs.len() == 0u64 {
+                lsp.notice = "no references"
+                return true
+            }
+            lsp.loc_open = true
+            lsp.loc_title = "References"
+            lsp.loc_items = locs
+            lsp.loc_sel = 0u64
+            lsp.loc_scroll = 0u64
+            true
+        },
+        .Rename => {
+            match lsp_parse_workspace_edit(body) {
+                .Some(edit) => {
+                    lsp.workspace_edit = .Some(edit)
+                },
+                .None => lsp.notice = "invalid rename edit",
+            }
+            true
+        },
+        .Completion => {
+            if req.id != lsp.comp_request_id {
+                return false
+            }
+            match lsp_parse_completion(body) {
+                .Some(list) => {
+                    lsp.comp_all_items = list.items
+                    lsp.comp_items = Vec.with_capacity(lsp.comp_all_items.len())
+                    for i in 0..lsp.comp_all_items.len() {
+                        lsp.comp_items.push(clone_completion_item(lsp.comp_all_items[i]))
+                    }
+                    lsp.comp_response_pending = true
+                    lsp.comp_open = false
+                    lsp.comp_sel = 0u64
+                    lsp.comp_scroll = 0u64
+                    true
+                },
+                .None => {
+                    lsp.comp_open = false
+                    lsp.comp_response_pending = false
+                    false
+                },
+            }
+        },
+    }
+}

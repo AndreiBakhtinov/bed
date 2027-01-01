@@ -1,0 +1,285 @@
+/// End-to-end LSP host tests against a small mock stdio language server.
+namespace bed
+
+fn host_test_state(text: str, path: str) -> State {
+    let ed: EditorState = EditorState.new()
+    ed.buffer = Buffer.from_text(path, text)
+    ed.loaded = true
+    ed.hl = HighlightState.new(path)
+    State {
+        root: "/project",
+        nodes: Vec.new(),
+        truncated: false,
+        collapsed: std.Set.new(),
+        visible: Vec.new(),
+        tree_sel: 0u64,
+        tree_scroll: 0u64,
+        git: unavailable(),
+        git_sel: 0u64,
+        git_scroll: 0u64,
+        git_history_sel: 0u64,
+        git_history_scroll: 0u64,
+        git_section: .Changes,
+        focus: .Editor,
+        mode: .Panel,
+        show_help: false,
+        pending_g: false,
+        list_h: 10u64,
+        editor: ed,
+        terminal: TerminalPane.new(),
+    }
+}
+
+fn mock_lsp_script() -> str {
+    r#"import os,sys,json
+def send(obj):
+    data=json.dumps(obj).encode('utf-8')
+    sys.stdout.buffer.write(('Content-Length: %d\r\n\r\n' % len(data)).encode('ascii')+data)
+    sys.stdout.buffer.flush()
+log_path=sys.argv[1] if len(sys.argv)>1 else ''
+last_uri=''
+def log(s):
+    if log_path:
+        with open(log_path,'a') as f:
+            f.write(s+'\n')
+buf=b''
+while True:
+    chunk=os.read(0,65536)
+    if not chunk: break
+    buf+=chunk
+    while True:
+        idx=buf.find(b'\r\n\r\n')
+        if idx<0: break
+        header=buf[:idx].decode('ascii','replace')
+        length=-1
+        for line in header.split('\r\n'):
+            if line.lower().startswith('content-length:'):
+                length=int(line.split(':',1)[1].strip())
+        if length<0 or len(buf)<idx+4+length: break
+        body=buf[idx+4:idx+4+length].decode('utf-8')
+        buf=buf[idx+4+length:]
+        msg=json.loads(body)
+        method=msg.get('method','')
+        if method: log(method)
+        if method=='initialize':
+            send({'jsonrpc':'2.0','id':msg['id'],'result':{'capabilities':{'textDocumentSync':{'openClose':True,'change':2,'save':{'includeText':False}},'completionProvider':{'triggerCharacters':['.']}}}})
+        elif method=='initialized':
+            send({'jsonrpc':'2.0','id':9001,'method':'workspace/configuration','params':{'items':[{'section':'mock'}]}})
+        elif method=='textDocument/didOpen':
+            uri=msg['params']['textDocument']['uri']
+            last_uri=uri
+            send({'jsonrpc':'2.0','method':'textDocument/publishDiagnostics','params':{'uri':uri,'diagnostics':[{'range':{'start':{'line':0,'character':0},'end':{'line':0,'character':5}},'severity':1,'message':'mock error','source':'mock'}]}})
+        elif method=='textDocument/hover':
+            send({'jsonrpc':'2.0','id':msg['id'],'result':{'contents':{'kind':'markdown','value':'**mock hover**'}}})
+        elif method=='textDocument/definition':
+            send({'jsonrpc':'2.0','id':msg['id'],'result':[{'uri':last_uri,'range':{'start':{'line':0,'character':0},'end':{'line':0,'character':5}}}]})
+        elif method=='textDocument/references':
+            send({'jsonrpc':'2.0','id':msg['id'],'result':[{'uri':last_uri,'range':{'start':{'line':0,'character':0},'end':{'line':0,'character':5}}},{'uri':last_uri,'range':{'start':{'line':1,'character':0},'end':{'line':1,'character':1}}}]})
+        elif method=='textDocument/rename':
+            send({'jsonrpc':'2.0','id':msg['id'],'result':{'changes':{last_uri:[{'range':{'start':{'line':0,'character':0},'end':{'line':0,'character':5}},'newText':msg['params']['newName']}]}}})
+        elif method=='textDocument/completion':
+            send({'jsonrpc':'2.0','id':msg['id'],'result':{'isIncomplete':False,'items':[{'label':'xray','insertText':'xray','detail':'mock'},{'label':'xylophone','insertText':'xylophone','detail':'mock'}]}})
+        elif method=='textDocument/didChange':
+            uri=msg['params']['textDocument']['uri']
+            ver=msg['params']['textDocument']['version']
+            send({'jsonrpc':'2.0','method':'textDocument/publishDiagnostics','params':{'uri':uri,'diagnostics':[{'range':{'start':{'line':0,'character':0},'end':{'line':0,'character':1}},'severity':2,'message':'changed v%d'%ver,'source':'mock'}]}})
+        elif method=='shutdown':
+            send({'jsonrpc':'2.0','id':msg['id'],'result':None})
+        elif method=='exit':
+            sys.exit(0)
+"#
+}
+
+fn wait_lsp_until(mut host: LspHost, mut s: State, want_warn: bool) -> bool needs { std.sys.Fs, std.sys.Process, std.os.Libc } {
+    let round: u64 = 0u64
+    while round < 400u64 {
+        let now: u64 = 2_000_000_000u64 + round * 1_000_000u64
+        let _ = lsp_manage(mut host, mut s, now)
+        let (errs, warns) = lsp_error_counts(s)
+        if want_warn {
+            if warns == 1u64 {
+                return true
+            }
+        } else if errs == 1u64 {
+            return true
+        }
+        let _ = std.os.term_poll(-1i32, 0i16, 5i32)
+        round += 1u64
+    }
+    false
+}
+
+test "lsp host spawns mock server syncs edits and handles shutdown" {
+    if std.os.target() is .Windows | .Wasm {
+        return ()
+    }
+    provide { std.sys.SystemEnv, std.sys.SystemFs, std.sys.SystemProcess, std.os.Libc } {
+        if std.sys.which("python3", std.sys.WhichMode.AllowScripts) is .None {
+            return ()
+        }
+        let td: std.r#test.TempDir = std.r#test.TempDir.with_prefix("bed-lsp")?
+        defer std.r#test.TempDir.close_quiet(move td)
+        let root: str = std.r#test.TempDir.path(td)
+        let script_path: str = std.path.join(root, "mock_lsp.py")
+        let log_path: str = std.path.join(root, "lsp.log")
+        std.sys.write_text(script_path.clone(), mock_lsp_script())?
+        let file_path: str = std.path.join(root, "a.py")
+        std.sys.write_text(file_path.clone(), "print(1)\n")?
+        let s: State = host_test_state("print(1)\n", file_path)
+        s.root = root.clone()
+        let args: Vec<str> = ["-u", script_path.clone(), log_path.clone()]
+        let spec: LspServerSpec = LspServerSpec {
+            language: "python",
+            command: "python3",
+            args: args,
+            extensions: ["py"],
+            root_markers: Vec.new(),
+        }
+        s.lsp_configure([spec].to_vec(), "", "")
+        let host: LspHost = LspHost.new()
+        assert wait_lsp_until(mut host, mut s, false)
+        assert s.lsp.docs.len() == 1u64
+        assert s.lsp.docs[0].items.len() == 1u64
+        assert s.lsp.docs[0].items[0].message == "mock error"
+        assert s.lsp.sessions.len() == 1u64
+        assert s.lsp.sessions[0].phase is .Ready
+        assert s.lsp.sessions[0].sync_kind == LSP_SYNC_INCREMENTAL
+
+        Buffer.insert_str(mut s.editor.buffer, "x")
+        assert wait_lsp_until(mut host, mut s, true)
+        assert s.lsp.docs[0].items[0].message == "changed v2"
+        assert s.lsp.docs[0].items[0].severity == 2u8
+
+        let save_err: Option<str> = Buffer.save(mut s.editor.buffer)
+        assert save_err is .None
+        let _ = lsp_manage(mut host, mut s, 3_000_000_000u64)
+        let settle: u64 = 0u64
+        while settle < 40u64 {
+            let _ = lsp_manage(mut host, mut s, 3_000_000_000u64)
+            let _ = std.os.term_poll(-1i32, 0i16, 5i32)
+            settle += 1u64
+        }
+        let log_text: str = std.sys.Fs.read_text(log_path.clone()) ?? ""
+        assert std.text.contains(log_text, "initialize")
+        assert std.text.contains(log_text, "initialized")
+        assert std.text.contains(log_text, "textDocument/didOpen")
+        assert std.text.contains(log_text, "textDocument/didChange")
+        assert std.text.contains(log_text, "textDocument/didSave")
+
+        host.close(mut s)
+        assert s.lsp.shutting_down
+    }
+}
+
+fn pump_lsp(mut host: LspHost, mut s: State, rounds: u64) needs { std.sys.Fs, std.sys.Process, std.os.Libc } {
+    let i: u64 = 0u64
+    while i < rounds {
+        let _ = lsp_manage(mut host, mut s, 2_000_000_000u64 + i * 1_000_000u64)
+        let _ = std.os.term_poll(-1i32, 0i16, 5i32)
+        i += 1u64
+    }
+}
+
+test "lsp host round-trips hover definition references rename and completion" {
+    if std.os.target() is .Windows | .Wasm {
+        return ()
+    }
+    provide { std.sys.SystemEnv, std.sys.SystemFs, std.sys.SystemProcess, std.os.Libc } {
+        if std.sys.which("python3", std.sys.WhichMode.AllowScripts) is .None {
+            return ()
+        }
+        let td: std.r#test.TempDir = std.r#test.TempDir.with_prefix("bed-lsp-feat-host")?
+        defer std.r#test.TempDir.close_quiet(move td)
+        let root: str = std.r#test.TempDir.path(td)
+        let script_path: str = std.path.join(root, "mock_lsp.py")
+        let log_path: str = std.path.join(root, "lsp.log")
+        std.sys.write_text(script_path.clone(), mock_lsp_script())?
+        let file_path: str = std.path.join(root, "a.py")
+        std.sys.write_text(file_path.clone(), "print(1)\nx = 2\n")?
+        let s: State = host_test_state("print(1)\nx = 2\n", file_path)
+        s.root = root.clone()
+        let args: Vec<str> = ["-u", script_path.clone(), log_path.clone()]
+        let spec: LspServerSpec = LspServerSpec {
+            language: "python",
+            command: "python3",
+            args: args,
+            extensions: ["py"],
+            root_markers: Vec.new(),
+        }
+        s.lsp_configure([spec].to_vec(), "", "")
+        let host: LspHost = LspHost.new()
+        pump_lsp(mut host, mut s, 80u64)
+        assert s.lsp.docs.len() == 1u64
+        assert s.lsp.sessions[0].completion_triggers.len() == 1u64
+
+        // Hover.
+        s.editor.buffer.cursor_row = 0u64
+        s.editor.buffer.cursor_col = 0u64
+        assert s.lsp_request_hover()
+        let hover_rounds: u64 = 0u64
+        while hover_rounds < 80u64 && !s.lsp.hover_open {
+            pump_lsp(mut host, mut s, 1u64)
+            hover_rounds += 1u64
+        }
+        assert s.lsp.hover_open
+        assert s.lsp.hover_text == "**mock hover**"
+        s.lsp_hover_close()
+
+        // Definition jumps to line 0.
+        s.editor.buffer.cursor_row = 1u64
+        s.editor.buffer.cursor_col = 0u64
+        assert s.lsp_request_definition()
+        let def_rounds: u64 = 0u64
+        while def_rounds < 80u64 && s.editor.buffer.cursor_row != 0u64 {
+            pump_lsp(mut host, mut s, 1u64)
+            def_rounds += 1u64
+        }
+        assert s.editor.buffer.cursor_row == 0u64
+        assert s.editor.buffer.cursor_col == 0u64
+
+        // References list opens and jumps.
+        assert s.lsp_request_references()
+        let ref_rounds: u64 = 0u64
+        while ref_rounds < 80u64 && !s.lsp.loc_open {
+            pump_lsp(mut host, mut s, 1u64)
+            ref_rounds += 1u64
+        }
+        assert s.lsp.loc_open
+        assert s.lsp.loc_items.len() == 2u64
+        s.lsp_loc_move(true)
+        assert s.lsp_loc_accept()
+        assert s.editor.buffer.cursor_row == 1u64
+        assert s.editor.buffer.cursor_col == 0u64
+
+        // Rename applies WorkspaceEdit to buffer and disk.
+        s.editor.buffer.cursor_row = 0u64
+        s.editor.buffer.cursor_col = 0u64
+        assert s.lsp_request_rename("puts")
+        let rename_rounds: u64 = 0u64
+        while rename_rounds < 80u64 && s.editor.buffer.lines[0] != "puts(1)" {
+            pump_lsp(mut host, mut s, 1u64)
+            rename_rounds += 1u64
+        }
+        assert s.editor.buffer.lines[0] == "puts(1)"
+        let disk_after: str = std.sys.Fs.read_text(file_path.clone()) ?? ""
+        assert disk_after == "puts(1)\nx = 2\n"
+
+        // Completion filters the current word and accepts an item.
+        s.editor.buffer.cursor_row = 1u64
+        s.editor.buffer.cursor_col = 1u64
+        s.editor.vim_mode = .Insert
+        assert s.lsp_request_completion("")
+        let comp_rounds: u64 = 0u64
+        while comp_rounds < 80u64 && !s.lsp.comp_open {
+            pump_lsp(mut host, mut s, 1u64)
+            comp_rounds += 1u64
+        }
+        assert s.lsp.comp_open
+        assert s.lsp.comp_items.len() == 2u64
+        assert s.lsp_completion_accept()
+        assert s.editor.buffer.lines[1] == "xray = 2"
+
+        host.close(mut s)
+        assert s.lsp.shutting_down
+    }
+}

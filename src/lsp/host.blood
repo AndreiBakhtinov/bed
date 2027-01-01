@@ -1,0 +1,290 @@
+/// Host side of LSP: spawns language server processes, multiplexes their non-blocking stdio
+/// pipes from the TUI event loop and feeds messages to/from the pure `LspState` model.
+namespace bed
+
+/// Poll interval while at least one language server is running. Incoming diagnostics are picked
+/// up within this bound without blocking the UI; no dedicated reader thread is needed.
+pub const LSP_POLL_NS: u64 = 20_000_000u64
+
+struct LspHostSession {
+    key: str
+    command: str
+    root: str
+    child: Option<std.sys.IoChild>
+    rx: std.bytes.Bytes
+    alive: bool
+    reported_dead: bool
+}
+
+pub struct LspHost {
+    sessions: Vec<LspHostSession>
+    scratch: std.bytes.Bytes
+}
+
+pub fn LspHost.new() -> LspHost {
+    LspHost {
+        sessions: Vec.new(),
+        scratch: std.bytes.Bytes.with_capacity(8192u64),
+    }
+}
+
+fn host_session_index(h: LspHost, key: str) -> Option<u64> {
+    for i in 0..h.sessions.len() {
+        if h.sessions[i].key == key {
+            return .Some(i)
+        }
+    }
+    .None
+}
+
+pub fn LspHost.any_alive(h: LspHost) -> bool {
+    for i in 0..h.sessions.len() {
+        if h.sessions[i].alive {
+            return true
+        }
+    }
+    false
+}
+
+fn spawn_lsp_child(spec: LspSpawnSpec) -> Option<std.sys.IoChild> needs { std.sys.Process } {
+    let cmd: std.sys.Command = std.sys.command(spec.command)
+    for i in 0..spec.args.len() {
+        std.sys.arg(mut cmd, spec.args[i])
+    }
+    if spec.root.len() > 0u64 {
+        std.sys.in_dir(mut cmd, spec.root)
+    }
+    let opts: std.sys.SpawnOptions = std.sys.SpawnOptions {
+        stdin: .Pipe,
+        stdout: .Capture,
+        stderr: .Null,
+        own_group: true,
+        reset_sigpipe: true,
+        detached: false,
+    }
+    let spawned: Option<std.sys.IoChild> = try {
+        .Some(std.sys.spawn_io(cmd, opts)?)
+    } catch {
+        std.sys.IoError { .. } => .None,
+    }
+    spawned
+}
+
+fn flush_outbox(mut h: LspHost, mut s: State) -> bool needs { std.sys.Process } {
+    if s.lsp.outbox.len() == 0u64 {
+        return false
+    }
+    let msgs: Vec<LspOutMessage> = s.lsp.take_outbox()
+    if msgs.len() == 0u64 {
+        return false
+    }
+    let changed: bool = false
+    for mi in 0..msgs.len() {
+        let msg = msgs[mi]
+        let key: str = msg.key.clone()
+        let ix_opt: Option<u64> = host_session_index(h, key)
+        if ix_opt is .None {
+            match lsp_session_spawn(s, key) {
+                .Some(spec) => {
+                    let spawned: Option<std.sys.IoChild> = spawn_lsp_child(spec)
+                    match spawned {
+                        .Some(child) => {
+                            h.sessions.push(LspHostSession {
+                                key: key.clone(),
+                                command: spec.command.clone(),
+                                root: spec.root.clone(),
+                                child: .Some(child),
+                                rx: std.bytes.Bytes.with_capacity(256u64),
+                                alive: true,
+                                reported_dead: false,
+                            })
+                            ix_opt = .Some(h.sessions.len() - 1u64)
+                        },
+                        .None => {
+                            h.sessions.push(LspHostSession {
+                                key: key.clone(),
+                                command: spec.command.clone(),
+                                root: spec.root.clone(),
+                                child: .None,
+                                rx: std.bytes.Bytes.with_capacity(0u64),
+                                alive: false,
+                                reported_dead: true,
+                            })
+                            if s.lsp_session_failed(key, "cannot start ${spec.command}") {
+                                changed = true
+                            }
+                            continue
+                        },
+                    }
+                },
+                .None => continue,
+            }
+        }
+        let .Some(ix) = ix_opt else {
+            continue
+        }
+        if !h.sessions[ix].alive {
+            continue
+        }
+        let taken: Option<std.sys.IoChild> = std.mem.replace<Option<std.sys.IoChild>>(
+            mut h.sessions[ix].child, .None,
+        )
+        let .Some(child) = taken else {
+            h.sessions[ix].alive = false
+            continue
+        }
+        let framed: str = lsp_frame(msg.body)
+        let res: Result<bool, std.sys.IoError> = try {
+            child.write_all(framed)?
+            true
+        }
+        match res {
+            .Ok(_) => {
+                let old = std.mem.replace<Option<std.sys.IoChild>>(mut h.sessions[ix].child, .Some(child))
+                match old {
+                    .Some(stale) => stale.abort(),
+                    .None => (),
+                }
+            },
+            .Err(_) => {
+                child.abort()
+                h.sessions[ix].alive = false
+                if !h.sessions[ix].reported_dead {
+                    h.sessions[ix].reported_dead = true
+                    if !s.lsp.shutting_down {
+                        if s.lsp_session_failed(key, "lsp write failed") {
+                            changed = true
+                        }
+                    }
+                }
+            },
+        }
+    }
+    changed
+}
+
+fn poll_sessions(mut h: LspHost, mut s: State, now_ns: u64) -> bool needs { std.sys.Fs, std.sys.Process } {
+    let changed: bool = false
+    for ix in 0..h.sessions.len() {
+        if !h.sessions[ix].alive {
+            continue
+        }
+        let key: str = h.sessions[ix].key.clone()
+        let taken: Option<std.sys.IoChild> = std.mem.replace<Option<std.sys.IoChild>>(
+            mut h.sessions[ix].child, .None,
+        )
+        let .Some(child) = taken else {
+            h.sessions[ix].alive = false
+            continue
+        }
+        let eof: bool = false
+        let read_failed: bool = false
+        let rounds: u64 = 0u64
+        while rounds < 8u64 && !eof && !read_failed {
+            h.scratch.clear()
+            let res: Result<u64, std.sys.IoError> = try {
+                child.read_stdout_within(mut h.scratch, 0u64)?
+            }
+            match res {
+                .Ok(n) => {
+                    if n == 0u64 {
+                        eof = true
+                    } else {
+                        if h.scratch.len() > 0u64 {
+                            h.sessions[ix].rx.push_bytes(h.scratch.view_of())
+                        }
+                        while true {
+                            let frame_opt: Option<str> = lsp_take_frame(mut h.sessions[ix].rx)
+                            let .Some(body) = frame_opt else {
+                                break
+                            }
+                            if s.lsp.handle_message(key, body) {
+                                changed = true
+                            }
+                        }
+                    }
+                },
+                .Err(e) => {
+                    if e.kind is std.sys.IoKind.TimedOut {
+                        break
+                    }
+                    read_failed = true
+                },
+            }
+        }
+        if eof || read_failed {
+            child.abort()
+            h.sessions[ix].alive = false
+            if !h.sessions[ix].reported_dead {
+                h.sessions[ix].reported_dead = true
+                if !s.lsp.shutting_down {
+                    let why: str = if read_failed { "lsp read failed" } else { "lsp server exited" }
+                    if s.lsp_session_failed(key, why) {
+                        changed = true
+                    }
+                }
+            }
+        } else {
+            let old = std.mem.replace<Option<std.sys.IoChild>>(mut h.sessions[ix].child, .Some(child))
+            match old {
+                .Some(stale) => stale.abort(),
+                .None => (),
+            }
+        }
+    }
+    if changed && s.lsp_tick(now_ns) {
+        // Keep the latest buffer in sync after a server became ready during this poll.
+    }
+    changed
+}
+
+fn abort_all(move h: LspHost) needs { std.sys.Process } {
+    let LspHost { sessions } = h
+    Vec.drain_with<LspHostSession>(move sessions, |move sess: LspHostSession| {
+        let LspHostSession { child, .. } = sess
+        match child {
+            .Some(c) => c.abort(),
+            .None => (),
+        }
+    })
+}
+
+/// Drives pure LSP state ticks, flushes outbound messages and polls server stdout.
+/// Returns `true` when diagnostics/status changed and the UI should redraw.
+pub fn lsp_manage(
+    mut h: LspHost, mut s: State, now_ns: u64,
+) -> bool needs { std.sys.Fs, std.sys.Process } {
+    let changed: bool = false
+    if s.lsp_tick(now_ns) {
+        changed = true
+    }
+    if flush_outbox(mut h, mut s) {
+        changed = true
+    }
+    if poll_sessions(mut h, mut s, now_ns) {
+        changed = true
+    }
+    if s.lsp_tick(now_ns) {
+        changed = true
+    }
+    if flush_outbox(mut h, mut s) {
+        changed = true
+    }
+    changed
+}
+
+/// Sends `shutdown`/`exit`, waits briefly for servers to leave, then reaps/kills leftovers.
+pub fn LspHost.close(move h: LspHost, mut s: State) needs { std.sys.Fs, std.sys.Process, std.os.Libc } {
+    s.lsp.begin_shutdown()
+    let _ = flush_outbox(mut h, mut s)
+    let rounds: u64 = 0u64
+    while rounds < 16u64 && h.any_alive() {
+        let _ = poll_sessions(mut h, mut s, 0u64)
+        if !h.any_alive() {
+            break
+        }
+        let _ = std.os.term_poll(-1i32, 0i16, 5i32)
+        rounds += 1u64
+    }
+    abort_all(move h)
+}
