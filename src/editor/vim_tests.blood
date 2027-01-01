@@ -256,3 +256,20 @@ test "tilde opens terminal in normal and visual but is input in insert and comma
         assert s3.editor.cmd == "~"
     }
 }
+
+test "command line numeric jumps to a line" {
+    provide { std.sys.SystemFs } {
+        let s: State = editor_state("  first\nsecond\n  third\nfourth", "")
+        type_keys(mut s, [':', '3', terminal.KEY_ENTER])
+        assert s.editor.vim_mode is .Normal
+        assert s.editor.buffer.cursor_row == 2u64
+        assert s.editor.buffer.cursor_col == 2u64
+
+        type_keys(mut s, [':', '9', '9', terminal.KEY_ENTER])
+        assert s.editor.buffer.cursor_row == 3u64
+
+        type_keys(mut s, [':', '1', terminal.KEY_ENTER])
+        assert s.editor.buffer.cursor_row == 0u64
+        assert s.editor.buffer.cursor_col == 2u64
+    }
+}

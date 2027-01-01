@@ -38,6 +38,7 @@ to return to panel selection.
 | `h` / `←`, `l` / `→` | Select panel (Explorer → Editor → Git, clamped at edges; in Git panel `h` selects History — use `←` to leave it) |
 | `Enter`, `j` | Commit selection and work in that panel |
 | `Tab` / `Shift-Tab` | Cycle keyboard focus between Explorer, Editor and Git panels |
+| `g g` / `G` | Jump to top / bottom of the focused Explorer or Git panel |
 | `~` / `` ` `` | Open centered terminal overlay (works in any non-input mode) |
 | `Alt+F` | Open fuzzy file finder (works outside editor Insert/Command input) |
 | `?` | Toggle key help overlay |
@@ -227,7 +228,7 @@ to PANES.
 | `v` / `V` | Visual / Visual-line selection (`d`, `c`, `y`, `o`) |
 | `u`, `Ctrl-r` | Undo / redo |
 | `] c`, `[ c` | Jump to next / previous Git diff hunk |
-| `:` | Command line: `:w`, `:q`, `:q!`, `:wq`, `:x`, `:qa[!]`, `:e path` |
+| `:` | Command line: `:12` (go to line), `:w`, `:q`, `:q!`, `:wq`, `:x`, `:qa[!]`, `:e path` |
 | `?` | Toggle key help overlay |
 
 Syntax highlighting uses `pkg/syntax` with per-line incremental lexer-state caching and Helix

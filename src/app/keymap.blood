@@ -392,6 +392,24 @@ pub fn on_event(mut s: State, ev: terminal.Event) -> tui.Action needs { std.sys.
             s.show_help = true
             return .Redraw
         }
+        if (s.focus is .Explorer || s.focus is .Git) && s.pending_g {
+            s.pending_g = false
+            if code == 'g' {
+                s.jump_top()
+                s.sync_preview()
+                return .Redraw
+            }
+            return .Redraw
+        }
+        if code == 'g' && (s.focus is .Explorer || s.focus is .Git) {
+            s.pending_g = true
+            return .None
+        }
+        if code == 'G' && (s.focus is .Explorer || s.focus is .Git) {
+            s.jump_bottom()
+            s.sync_preview()
+            return .Redraw
+        }
         if code == 'h' || code == terminal.KEY_LEFT {
             s.focus_left()
             return .Redraw

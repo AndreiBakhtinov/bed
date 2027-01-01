@@ -350,6 +350,28 @@ fn execute_command(mut s: State) -> tui.Action needs { std.sys.Fs } {
     if cmd == "qa!" || cmd == "qall!" {
         return .Quit
     }
+    if cmd.len() > 0u64 {
+        let digits: bool = for i in 0..cmd.len() {
+            let b: u8 = cmd.byte(i)
+            if b < 48u8 || b > 57u8 {
+                break false
+            }
+        } else {
+            true
+        }
+        if digits && s.editor.buffer.lines.len() > 0u64 {
+            let line_no: u64 = 0u64
+            for i in 0..cmd.len() {
+                if line_no < 1_000_000_000u64 {
+                    line_no = line_no * 10u64 + (cmd.byte(i) - 48u8).to_u64()
+                }
+            }
+            let target: u64 = if line_no == 0u64 { 0u64 } else { line_no - 1u64 }
+            goto_line(mut s.editor.buffer, target)
+            Buffer.clamp_normal(mut s.editor.buffer)
+            return .Redraw
+        }
+    }
     if std.text.starts_with(cmd, "e ") || std.text.starts_with(cmd, "edit ") {
         let off: u64 = if std.text.starts_with(cmd, "edit ") { 5u64 } else { 2u64 }
         let raw: str = cmd[off..cmd.len()].trim()

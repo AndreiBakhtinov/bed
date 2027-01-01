@@ -566,6 +566,7 @@ fn draw_help<Msg>(mut v: tui.View<Msg>) {
         v.text("u undo   Ctrl-r redo   v / V visual", foreground: fg)
         v.text("] c / [ c next / prev git diff hunk", foreground: fg)
         v.text(":w save   :q close   :wq save+close   :e file", foreground: fg)
+        v.text(":12 go to line 12", foreground: fg)
     }
 }
 

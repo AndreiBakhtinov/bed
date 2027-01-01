@@ -835,3 +835,28 @@ test "explorer z toggles all folders in PANES mode without activation" {
         assert s.visible.len() == 4u64
     }
 }
+
+test "explorer and git gg/G jump in PANES mode without activation" {
+    provide { std.sys.SystemFs } {
+        let s: State = sample_state()
+        s.mode = .Panes
+        s.focus = .Explorer
+        let _ = on_event(mut s, key_event('G'))
+        assert s.tree_sel == s.visible.len() - 1u64
+        let _ = on_event(mut s, key_event('g'))
+        assert s.pending_g
+        let _ = on_event(mut s, key_event('g'))
+        assert !s.pending_g
+        assert s.tree_sel == 0u64
+
+        let s2: State = sample_state()
+        s2.mode = .Panes
+        s2.focus = .Git
+        let _ = on_event(mut s2, key_event('G'))
+        assert s2.git_sel == 1u64
+        let _ = on_event(mut s2, key_event('g'))
+        let _ = on_event(mut s2, key_event('g'))
+        assert s2.git_sel == 0u64
+        assert !s2.pending_g
+    }
+}
