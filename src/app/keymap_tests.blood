@@ -48,7 +48,7 @@ fn key_event(code: u32) -> terminal.Event {
 }
 
 test "pane selection with h/l, Enter commits, Escape returns" {
-    provide { std.sys.SystemFs } {
+    provide { std.sys.SystemFs, TreeSitterSys } {
         let s: State = sample_state()
         assert s.mode is .Panes
 
@@ -125,7 +125,7 @@ test "pane selection with h/l, Enter commits, Escape returns" {
 }
 
 test "global help and g prefix inside a panel" {
-    provide { std.sys.SystemFs } {
+    provide { std.sys.SystemFs, TreeSitterSys } {
         let s: State = sample_state()
         let _ = on_event(mut s, key_event('?'))
         assert s.show_help
@@ -150,7 +150,7 @@ test "global help and g prefix inside a panel" {
 }
 
 test "tilde opens terminal overlay, keys forward to pty and Esc hides" {
-    provide { std.sys.SystemFs } {
+    provide { std.sys.SystemFs, TreeSitterSys } {
         let s: State = sample_state()
         s.terminal.running = true
         let _ = on_event(mut s, key_event('~'))
@@ -170,7 +170,7 @@ test "tilde opens terminal overlay, keys forward to pty and Esc hides" {
 }
 
 test "tilde opens terminal from explorer and git panels" {
-    provide { std.sys.SystemFs } {
+    provide { std.sys.SystemFs, TreeSitterSys } {
         let s: State = sample_state()
         s.mode = .Panel
         s.focus = .Explorer
@@ -188,7 +188,7 @@ test "tilde opens terminal from explorer and git panels" {
 }
 
 test "git panel down and c keys navigate changes and history sections" {
-    provide { std.sys.SystemFs } {
+    provide { std.sys.SystemFs, TreeSitterSys } {
         let s: State = sample_state()
         s.mode = .Panel
         s.focus = .Git
@@ -229,7 +229,7 @@ test "git panel down and c keys navigate changes and history sections" {
 }
 
 test "git panel c and h go directly to Changes and History" {
-    provide { std.sys.SystemFs } {
+    provide { std.sys.SystemFs, TreeSitterSys } {
         let s: State = sample_state()
         s.mode = .Panel
         s.focus = .Git
@@ -253,7 +253,7 @@ test "git panel c and h go directly to Changes and History" {
 }
 
 test "commit overlay opens on history Enter and scrolls without moving selection" {
-    provide { std.sys.SystemFs } {
+    provide { std.sys.SystemFs, TreeSitterSys } {
         let s: State = sample_state()
         s.mode = .Panel
         s.focus = .Git
@@ -294,7 +294,7 @@ test "commit overlay opens on history Enter and scrolls without moving selection
 }
 
 test "tilde shows sidebar, Alt+digit switches and Ctrl-P manages profiles" {
-    provide { std.sys.SystemFs } {
+    provide { std.sys.SystemFs, TreeSitterSys } {
         let s: State = sample_state()
         let profiles: Vec<SshProfile> = [
             SshProfile { name: "prod", host: "10.0.0.1", user: "deploy", port: 22u16, identity: "", options: Vec.new() },
@@ -379,7 +379,7 @@ test "tilde shows sidebar, Alt+digit switches and Ctrl-P manages profiles" {
     }
 }
 
-fn type_form_text(mut s: State, text: str) needs { std.sys.Fs } {
+fn type_form_text(mut s: State, text: str) needs { std.sys.Fs, TreeSitterSys } {
     for i in 0..text.len() {
         let c: u32 = text.byte(i).to_u32()
         let _ = on_event(mut s, key_event(c))
@@ -387,7 +387,7 @@ fn type_form_text(mut s: State, text: str) needs { std.sys.Fs } {
 }
 
 test "ssh picker adds profile and persists config" {
-    provide { std.sys.SystemEnv, std.sys.SystemFs } {
+    provide { std.sys.SystemEnv, std.sys.SystemFs, TreeSitterSys } {
         let td: std.r#test.TempDir = std.r#test.TempDir.with_prefix("bed-ssh-keymap")?
         defer std.r#test.TempDir.close_quiet(move td)
         let root: str = std.r#test.TempDir.path(td)
@@ -453,7 +453,7 @@ test "ssh picker adds profile and persists config" {
 }
 
 test "Ctrl-P opens empty picker and allows adding the first profile" {
-    provide { std.sys.SystemEnv, std.sys.SystemFs } {
+    provide { std.sys.SystemEnv, std.sys.SystemFs, TreeSitterSys } {
         let td: std.r#test.TempDir = std.r#test.TempDir.with_prefix("bed-ssh-first")?
         defer std.r#test.TempDir.close_quiet(move td)
         let root: str = std.r#test.TempDir.path(td)
@@ -498,7 +498,7 @@ test "Ctrl-P opens empty picker and allows adding the first profile" {
 }
 
 test "ssh picker edits existing profile and preserves options" {
-    provide { std.sys.SystemEnv, std.sys.SystemFs } {
+    provide { std.sys.SystemEnv, std.sys.SystemFs, TreeSitterSys } {
         let td: std.r#test.TempDir = std.r#test.TempDir.with_prefix("bed-ssh-edit")?
         defer std.r#test.TempDir.close_quiet(move td)
         let root: str = std.r#test.TempDir.path(td)
@@ -577,7 +577,7 @@ test "ssh picker edits existing profile and preserves options" {
 }
 
 test "commit overlay jumps between file sections and hunks" {
-    provide { std.sys.SystemFs } {
+    provide { std.sys.SystemFs, TreeSitterSys } {
         let s: State = sample_state()
         s.commit_open = true
         s.commit_total_h = 100u64
@@ -613,7 +613,7 @@ test "commit overlay jumps between file sections and hunks" {
 }
 
 test "git panel slash searches history by tags and commit message" {
-    provide { std.sys.SystemFs } {
+    provide { std.sys.SystemFs, TreeSitterSys } {
         let s: State = sample_state()
         s.git.history = [
             GitCommit { hash: "aaaaaaa", summary: "fix parser", message: "fix parser bug", tags: ["v2.0"], day: "2024-01-02" },
@@ -671,7 +671,7 @@ test "git panel slash searches history by tags and commit message" {
 }
 
 test "explorer slash searches file names and opens the selected file" {
-    provide { std.sys.SystemEnv, std.sys.SystemFs } {
+    provide { std.sys.SystemEnv, std.sys.SystemFs, TreeSitterSys } {
         let td: std.r#test.TempDir = std.r#test.TempDir.with_prefix("bed-tree-search")?
         defer std.r#test.TempDir.close_quiet(move td)
         let root: str = std.r#test.TempDir.path(td)
@@ -724,8 +724,46 @@ test "explorer slash searches file names and opens the selected file" {
     }
 }
 
+test "explorer slash opens search in panes mode without activation" {
+    provide { std.sys.SystemEnv, std.sys.SystemFs, TreeSitterSys } {
+        let td: std.r#test.TempDir = std.r#test.TempDir.with_prefix("bed-tree-search-panes")?
+        defer std.r#test.TempDir.close_quiet(move td)
+        let root: str = std.r#test.TempDir.path(td)
+        std.sys.write_text(std.path.join(root, "main.blood"), "main\n")?
+        std.sys.write_text(std.path.join(root, "notes.md"), "# notes\n")?
+        let tree: TreeData = load_tree(root)
+
+        let s: State = sample_state()
+        s.root = root
+        s.nodes = tree.nodes
+        s.visible = rebuild_visible(s.nodes, s.collapsed)
+        s.mode = .Panes
+        s.focus = .Explorer
+        s.list_h = 20u64
+
+        let _ = on_event(mut s, key_event('/'))
+        assert s.tree_search_open
+        assert s.mode is .Panes
+        type_form_text(mut s, "notes")
+        assert s.selected_path() == "notes.md"
+        let _ = on_event(mut s, key_event(terminal.KEY_ESCAPE))
+        assert !s.tree_search_open
+        assert s.mode is .Panes
+
+        let _ = on_event(mut s, key_event('/'))
+        type_form_text(mut s, "main")
+        assert s.selected_path() == "main.blood"
+        let _ = on_event(mut s, key_event(terminal.KEY_ENTER))
+        assert !s.tree_search_open
+        assert s.editor.loaded
+        assert s.editor.buffer.path == std.path.join(s.root, "main.blood")
+        assert s.focus is .Editor
+        assert s.mode is .Panel
+    }
+}
+
 test "explorer z collapses all folders and Z expands all" {
-    provide { std.sys.SystemFs } {
+    provide { std.sys.SystemFs, TreeSitterSys } {
         let s: State = sample_state()
         s.nodes = [
             Node { path: "src", name: "src", depth: 0u64, is_dir: true },
@@ -761,7 +799,7 @@ test "explorer z collapses all folders and Z expands all" {
 }
 
 test "git panel sections use down and c/h in PANES mode without activation" {
-    provide { std.sys.SystemFs } {
+    provide { std.sys.SystemFs, TreeSitterSys } {
         let s: State = sample_state()
         s.mode = .Panes
         s.focus = .Git
@@ -781,7 +819,7 @@ test "git panel sections use down and c/h in PANES mode without activation" {
 }
 
 test "Tab cycles panels in PANES and PANEL modes" {
-    provide { std.sys.SystemFs } {
+    provide { std.sys.SystemFs, TreeSitterSys } {
         let s: State = sample_state()
         s.mode = .Panes
         s.focus = .Explorer
@@ -821,7 +859,7 @@ test "Tab cycles panels in PANES and PANEL modes" {
 }
 
 test "explorer z toggles all folders in PANES mode without activation" {
-    provide { std.sys.SystemFs } {
+    provide { std.sys.SystemFs, TreeSitterSys } {
         let s: State = sample_state()
         s.mode = .Panes
         s.focus = .Explorer
@@ -837,7 +875,7 @@ test "explorer z toggles all folders in PANES mode without activation" {
 }
 
 test "explorer and git gg/G jump in PANES mode without activation" {
-    provide { std.sys.SystemFs } {
+    provide { std.sys.SystemFs, TreeSitterSys } {
         let s: State = sample_state()
         s.mode = .Panes
         s.focus = .Explorer

@@ -642,7 +642,7 @@ fn write_clipboard_text(
     false
 }
 
-fn dispatch_terminal_event(mut rt: tui.Runtime<Msg>, mut state: State, ev: terminal.Event) -> tui.Action needs { std.sys.Fs } {
+fn dispatch_terminal_event(mut rt: tui.Runtime<Msg>, mut state: State, ev: terminal.Event) -> tui.Action needs { std.sys.Fs, TreeSitterSys } {
     let clear_sel: bool = match ev {
         terminal.Event.Key { kind, .. } => kind != terminal.KEY_RELEASE
             && (state.selection_active || state.selection_dragging),
@@ -697,6 +697,7 @@ fn run_loop_with_pty(
     std.sys.Env,
     std.sys.Dns,
     std.sys.Threads,
+    TreeSitterSys,
 } {
     let scratch: [u8; 4096] = [0; 4096]
     let events: Vec<terminal.Event> = Vec.with_capacity(64u64)
@@ -1096,6 +1097,7 @@ pub fn run_app(
     pty.PtySys,
     std.sys.Dns,
     std.sys.Threads,
+    TreeSitterSys,
 } {
     let h = tui.open_host(config)
     if !terminal.Host.is_tty(h) {

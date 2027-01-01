@@ -61,7 +61,7 @@ fn write_test_commit(
 }
 
 test "history_for_repo lists commits newest-first from HEAD" {
-    provide { std.sys.SystemEnv, std.sys.SystemFs } {
+    provide { std.sys.SystemEnv, std.sys.SystemFs, TreeSitterSys } {
         let td: std.r#test.TempDir = std.r#test.TempDir.with_prefix("bed-history")?
         defer std.r#test.TempDir.close_quiet(move td)
         let root: str = std.r#test.TempDir.path(td)
@@ -90,7 +90,7 @@ test "history_for_repo lists commits newest-first from HEAD" {
 }
 
 test "history_for_repo is empty for an unborn repository" {
-    provide { std.sys.SystemEnv, std.sys.SystemFs } {
+    provide { std.sys.SystemEnv, std.sys.SystemFs, TreeSitterSys } {
         let td: std.r#test.TempDir = std.r#test.TempDir.with_prefix("bed-unborn")?
         defer std.r#test.TempDir.close_quiet(move td)
         let root: str = std.r#test.TempDir.path(td)
@@ -127,7 +127,7 @@ fn history_test_key(code: u32) -> terminal.Event {
 }
 
 test "refresh_git picks up new commits and working-tree changes" {
-    provide { std.sys.SystemEnv, std.sys.SystemFs } {
+    provide { std.sys.SystemEnv, std.sys.SystemFs, TreeSitterSys } {
         let td: std.r#test.TempDir = std.r#test.TempDir.with_prefix("bed-refresh")?
         defer std.r#test.TempDir.close_quiet(move td)
         let root: str = std.r#test.TempDir.path(td)
@@ -155,7 +155,7 @@ test "refresh_git picks up new commits and working-tree changes" {
 }
 
 test "closing terminal refreshes git changes and history" {
-    provide { std.sys.SystemEnv, std.sys.SystemFs } {
+    provide { std.sys.SystemEnv, std.sys.SystemFs, TreeSitterSys } {
         let td: std.r#test.TempDir = std.r#test.TempDir.with_prefix("bed-termrefresh")?
         defer std.r#test.TempDir.close_quiet(move td)
         let root: str = std.r#test.TempDir.path(td)
@@ -180,7 +180,7 @@ test "closing terminal refreshes git changes and history" {
 }
 
 test "terminal focus gain refreshes git after an external commit" {
-    provide { std.sys.SystemEnv, std.sys.SystemFs } {
+    provide { std.sys.SystemEnv, std.sys.SystemFs, TreeSitterSys } {
         let td: std.r#test.TempDir = std.r#test.TempDir.with_prefix("bed-focusrefresh")?
         defer std.r#test.TempDir.close_quiet(move td)
         let root: str = std.r#test.TempDir.path(td)
@@ -203,7 +203,7 @@ test "terminal focus gain refreshes git after an external commit" {
 }
 
 test "poll_git reports and applies external worktree and history changes once" {
-    provide { std.sys.SystemEnv, std.sys.SystemFs } {
+    provide { std.sys.SystemEnv, std.sys.SystemFs, TreeSitterSys } {
         let td: std.r#test.TempDir = std.r#test.TempDir.with_prefix("bed-pollgit")?
         defer std.r#test.TempDir.close_quiet(move td)
         let root: str = std.r#test.TempDir.path(td)
@@ -232,7 +232,7 @@ test "poll_git reports and applies external worktree and history changes once" {
 }
 
 test "git_watch_signature tracks ref/index changes but ignores worktree-only edits" {
-    provide { std.sys.SystemEnv, std.sys.SystemFs } {
+    provide { std.sys.SystemEnv, std.sys.SystemFs, TreeSitterSys } {
         let td: std.r#test.TempDir = std.r#test.TempDir.with_prefix("bed-watchsig")?
         defer std.r#test.TempDir.close_quiet(move td)
         let root: str = std.r#test.TempDir.path(td)
@@ -251,7 +251,7 @@ test "git_watch_signature tracks ref/index changes but ignores worktree-only edi
 }
 
 test "poll_git_worktree refreshes status without reloading commit history" {
-    provide { std.sys.SystemEnv, std.sys.SystemFs } {
+    provide { std.sys.SystemEnv, std.sys.SystemFs, TreeSitterSys } {
         let td: std.r#test.TempDir = std.r#test.TempDir.with_prefix("bed-pollwt")?
         defer std.r#test.TempDir.close_quiet(move td)
         let root: str = std.r#test.TempDir.path(td)
@@ -279,7 +279,7 @@ test "poll_git_worktree refreshes status without reloading commit history" {
 }
 
 test "load_commit_content returns changed files and unified diff lines" {
-    provide { std.sys.SystemEnv, std.sys.SystemFs } {
+    provide { std.sys.SystemEnv, std.sys.SystemFs, TreeSitterSys } {
         let td: std.r#test.TempDir = std.r#test.TempDir.with_prefix("bed-content")?
         defer std.r#test.TempDir.close_quiet(move td)
         let root: str = std.r#test.TempDir.path(td)
@@ -317,7 +317,7 @@ test "load_commit_content returns changed files and unified diff lines" {
 }
 
 test "history_for_repo attaches tags and day sections" {
-    provide { std.sys.SystemEnv, std.sys.SystemFs } {
+    provide { std.sys.SystemEnv, std.sys.SystemFs, TreeSitterSys } {
         let td: std.r#test.TempDir = std.r#test.TempDir.with_prefix("bed-tags")?
         defer std.r#test.TempDir.close_quiet(move td)
         let root: str = std.r#test.TempDir.path(td)

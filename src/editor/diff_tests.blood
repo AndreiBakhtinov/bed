@@ -37,7 +37,7 @@ test "diff gutter marks modified, added and deleted lines with hunks" {
 }
 
 test "next and previous hunk navigation wraps" {
-    provide { std.sys.SystemFs } {
+    provide { std.sys.SystemFs, TreeSitterSys } {
         let s: State = editor_state("a\nB\nc\nd\n", "")
         s.editor.diff_active = true
         s.editor.diff_path = "/tmp/a.blood"
@@ -61,7 +61,7 @@ test "next and previous hunk navigation wraps" {
 }
 
 test "git panel selection previews changed file and Enter focuses it" {
-    provide { std.sys.SystemEnv, std.sys.SystemFs } {
+    provide { std.sys.SystemEnv, std.sys.SystemFs, TreeSitterSys } {
         let td: std.r#test.TempDir = std.r#test.TempDir.with_prefix("bed-gitprev")?
         defer std.r#test.TempDir.close_quiet(move td)
         let root: str = std.r#test.TempDir.path(td)

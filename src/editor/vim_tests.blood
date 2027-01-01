@@ -38,14 +38,14 @@ fn ctrl_key(code: u32) -> terminal.Event {
     terminal.Event.Key { code: code, mods: terminal.MOD_CTRL, kind: terminal.KEY_PRESS }
 }
 
-fn type_keys(mut s: State, codes: [u32]) needs { std.sys.Fs } {
+fn type_keys(mut s: State, codes: [u32]) needs { std.sys.Fs, TreeSitterSys } {
     for c in codes {
         let _ = on_event(mut s, key(c))
     }
 }
 
 test "insert mode edits, escape moves cursor and normal motion works" {
-    provide { std.sys.SystemFs } {
+    provide { std.sys.SystemFs, TreeSitterSys } {
         let s: State = editor_state("abc", "")
         type_keys(mut s, ['a', 'X', terminal.KEY_ESCAPE])
         assert s.editor.buffer.lines[0] == "aXbc"
@@ -64,7 +64,7 @@ test "insert mode edits, escape moves cursor and normal motion works" {
 }
 
 test "operators, counts, yank and paste" {
-    provide { std.sys.SystemFs } {
+    provide { std.sys.SystemFs, TreeSitterSys } {
         let s: State = editor_state("one two three\nfour", "")
         type_keys(mut s, ['d', 'w'])
         assert s.editor.buffer.lines[0] == "two three"
@@ -88,7 +88,7 @@ test "operators, counts, yank and paste" {
 }
 
 test "undo, redo and visual selection" {
-    provide { std.sys.SystemFs } {
+    provide { std.sys.SystemFs, TreeSitterSys } {
         let s: State = editor_state("abcdef", "")
         type_keys(mut s, ['x'])
         assert s.editor.buffer.lines[0] == "bcdef"
@@ -110,7 +110,7 @@ test "undo, redo and visual selection" {
 }
 
 test "command line save and explorer open integration" {
-    provide { std.sys.SystemEnv, std.sys.SystemFs } {
+    provide { std.sys.SystemEnv, std.sys.SystemFs, TreeSitterSys } {
         let td: std.r#test.TempDir = std.r#test.TempDir.with_prefix("bed-edit")?
         defer std.r#test.TempDir.close_quiet(move td)
         let root: str = std.r#test.TempDir.path(td)
@@ -140,7 +140,7 @@ test "command line save and explorer open integration" {
 }
 
 test "autosave writes edits on normal action and insert escape" {
-    provide { std.sys.SystemEnv, std.sys.SystemFs } {
+    provide { std.sys.SystemEnv, std.sys.SystemFs, TreeSitterSys } {
         let td: std.r#test.TempDir = std.r#test.TempDir.with_prefix("bed-auto")?
         defer std.r#test.TempDir.close_quiet(move td)
         let path: str = td.join("a.blood")?
@@ -166,7 +166,7 @@ test "autosave writes edits on normal action and insert escape" {
 }
 
 test "preview follows explorer selection and Enter pins it" {
-    provide { std.sys.SystemEnv, std.sys.SystemFs } {
+    provide { std.sys.SystemEnv, std.sys.SystemFs, TreeSitterSys } {
         let td: std.r#test.TempDir = std.r#test.TempDir.with_prefix("bed-prev")?
         defer std.r#test.TempDir.close_quiet(move td)
         let root: str = std.r#test.TempDir.path(td)
@@ -199,7 +199,7 @@ test "preview follows explorer selection and Enter pins it" {
 }
 
 test "selecting a directory keeps the current preview" {
-    provide { std.sys.SystemEnv, std.sys.SystemFs } {
+    provide { std.sys.SystemEnv, std.sys.SystemFs, TreeSitterSys } {
         let td: std.r#test.TempDir = std.r#test.TempDir.with_prefix("bed-prevdir")?
         defer std.r#test.TempDir.close_quiet(move td)
         let root: str = std.r#test.TempDir.path(td)
@@ -229,7 +229,7 @@ test "selecting a directory keeps the current preview" {
 }
 
 test "tilde opens terminal in normal and visual but is input in insert and command" {
-    provide { std.sys.SystemFs } {
+    provide { std.sys.SystemFs, TreeSitterSys } {
         let s: State = editor_state("abc", "")
         let _ = on_event(mut s, key('~'))
         assert s.terminal.open
@@ -258,7 +258,7 @@ test "tilde opens terminal in normal and visual but is input in insert and comma
 }
 
 test "command line numeric jumps to a line" {
-    provide { std.sys.SystemFs } {
+    provide { std.sys.SystemFs, TreeSitterSys } {
         let s: State = editor_state("  first\nsecond\n  third\nfourth", "")
         type_keys(mut s, [':', '3', terminal.KEY_ENTER])
         assert s.editor.vim_mode is .Normal
@@ -271,5 +271,24 @@ test "command line numeric jumps to a line" {
         type_keys(mut s, [':', '1', terminal.KEY_ENTER])
         assert s.editor.buffer.cursor_row == 0u64
         assert s.editor.buffer.cursor_col == 2u64
+    }
+}
+
+test "open_path reports missing and binary files precisely" {
+    provide { std.sys.SystemEnv, std.sys.SystemFs } {
+        let td: std.r#test.TempDir = std.r#test.TempDir.with_prefix("bed-open-err")?
+        defer std.r#test.TempDir.close_quiet(move td)
+        let bin_path: str = td.join("blob.bin")?
+        std.sys.Fs.write(bin_path, [0xffu8, 0xfeu8, 0x00u8])?
+        let ed: EditorState = EditorState.new()
+        match ed.open_path(bin_path) {
+            .Some(msg) => assert msg == "cannot open binary file (not UTF-8)",
+            .None => assert false,
+        }
+        let missing: str = td.join("missing.txt")?
+        match ed.open_path(missing) {
+            .Some(msg) => assert msg == "cannot open file (missing or unreadable)",
+            .None => assert false,
+        }
     }
 }

@@ -72,7 +72,7 @@ test "fuzzy finder ranks files with scored matching and smart-case terms" {
 }
 
 test "fuzzy finder accept opens the selected file and closes the overlay" {
-    provide { std.sys.SystemEnv, std.sys.SystemFs } {
+    provide { std.sys.SystemEnv, std.sys.SystemFs, TreeSitterSys } {
         let td: std.r#test.TempDir = std.r#test.TempDir.with_prefix("bed-finder")?
         defer std.r#test.TempDir.close_quiet(move td)
         let root: str = std.r#test.TempDir.path(td)
@@ -120,7 +120,7 @@ fn finder_key(code: u32, mods: u8) -> terminal.Event {
 }
 
 test "Alt+F opens finder, text edits query, arrows move and Esc closes" {
-    provide { std.sys.SystemFs } {
+    provide { std.sys.SystemFs, TreeSitterSys } {
         let s: State = finder_state_with("/project", finder_nodes())
         let _ = on_event(mut s, finder_key('f', terminal.MOD_ALT))
         assert s.finder_open

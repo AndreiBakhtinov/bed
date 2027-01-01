@@ -54,7 +54,7 @@ fn submit_add_profile(mut s: State) needs { std.sys.Fs } {
 ///
 /// `Panes` is the default mode: h/l select a panel and Enter activates it. `Panel` binds the
 /// focused panel's keys and Escape returns to `Panes`.
-pub fn on_event(mut s: State, ev: terminal.Event) -> tui.Action needs { std.sys.Fs } {
+pub fn on_event(mut s: State, ev: terminal.Event) -> tui.Action needs { std.sys.Fs, TreeSitterSys } {
     match ev {
         .Focus { gained } => {
             if gained {
@@ -479,6 +479,12 @@ pub fn on_event(mut s: State, ev: terminal.Event) -> tui.Action needs { std.sys.
         }
         if code == '?' {
             s.show_help = true
+            return .Redraw
+        }
+        if code == '/' && s.focus is .Explorer {
+            s.show_help = false
+            s.open_tree_search()
+            s.sync_preview()
             return .Redraw
         }
         if (s.focus is .Explorer || s.focus is .Git) && s.pending_g {

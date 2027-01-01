@@ -44,7 +44,7 @@ fn lsp_key_event(code: u32) -> terminal.Event {
     terminal.Event.Key { code: code, mods: 0u8, kind: terminal.KEY_PRESS }
 }
 
-fn lsp_type_keys(mut s: State, codes: [u32]) needs { std.sys.Fs } {
+fn lsp_type_keys(mut s: State, codes: [u32]) needs { std.sys.Fs, TreeSitterSys } {
     for c in codes {
         let _ = on_event(mut s, lsp_key_event(c))
     }
@@ -212,7 +212,7 @@ test "lsp uri encoding utf16 conversion and incremental diff" {
 }
 
 test "lsp state lifecycle opens syncs saves and applies diagnostics" {
-    provide { std.sys.SystemFs } {
+    provide { std.sys.SystemFs, TreeSitterSys } {
         let s: State = lsp_test_state("fn main() {}\n", "/project/src/main.rs")
         s.lsp_configure([rust_spec()].to_vec(), "", "")
         assert s.lsp_tick(0u64)
@@ -297,7 +297,7 @@ test "lsp state lifecycle opens syncs saves and applies diagnostics" {
 }
 
 test "lsp config file loads overrides and reports invalid documents" {
-    provide { std.sys.SystemEnv, std.sys.SystemFs } {
+    provide { std.sys.SystemEnv, std.sys.SystemFs, TreeSitterSys } {
         let td: std.r#test.TempDir = std.r#test.TempDir.with_prefix("bed-lsp-cfg")?
         defer std.r#test.TempDir.close_quiet(move td)
         let root: str = std.r#test.TempDir.path(td)
@@ -327,7 +327,7 @@ test "lsp config file loads overrides and reports invalid documents" {
 }
 
 test "lsp diagnostics overlay accepts jump and edit commands" {
-    provide { std.sys.SystemFs } {
+    provide { std.sys.SystemFs, TreeSitterSys } {
         let s: State = lsp_test_state("abc\ndef\n", "/project/a.rs")
         s.lsp_configure([rust_spec()].to_vec(), "", "")
         let _ = s.lsp_tick(0u64)
@@ -433,7 +433,7 @@ test "lsp parse hover locations completion workspace edit and triggers" {
 }
 
 test "lsp state hover definition references rename and completion" {
-    provide { std.sys.SystemEnv, std.sys.SystemFs } {
+    provide { std.sys.SystemEnv, std.sys.SystemFs, TreeSitterSys } {
         let td: std.r#test.TempDir = std.r#test.TempDir.with_prefix("bed-lsp-feat")?
         defer std.r#test.TempDir.close_quiet(move td)
         let root: str = std.r#test.TempDir.path(td)
@@ -553,7 +553,7 @@ fn lsp_key_mods(code: u32, mods: u8) -> terminal.Event {
 }
 
 test "lsp normal and insert keybindings issue requests" {
-    provide { std.sys.SystemFs } {
+    provide { std.sys.SystemFs, TreeSitterSys } {
         let s: State = lsp_test_state("foo.\n", "/project/a.rs")
         s.root = "/project"
         s.lsp_configure([rust_spec()].to_vec(), "", "")

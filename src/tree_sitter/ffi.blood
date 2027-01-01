@@ -1,0 +1,70 @@
+/// FFI bridge to the vendored Tree-sitter C runtime and dynamically loaded grammar libraries.
+namespace bed
+
+@repr(C)
+@derive(Copy)
+pub struct TsNode {
+    pub context: [u32; 4]
+    pub id: u64
+    pub tree: u64
+}
+
+@repr(C)
+@derive(Copy)
+pub struct TsPoint {
+    pub row: u32
+    pub column: u32
+}
+
+@repr(C)
+@derive(Copy)
+pub struct TsInputEdit {
+    pub start_byte: u32
+    pub old_end_byte: u32
+    pub new_end_byte: u32
+    pub start_point: TsPoint
+    pub old_end_point: TsPoint
+    pub new_end_point: TsPoint
+}
+
+pub fn ts_node_null() -> TsNode {
+    TsNode { context: [0u32; 4], id: 0u64, tree: 0u64 }
+}
+
+pub shareable extern service TreeSitterSys {
+    fn bed_ts_language_load(path: [u8], sym: [u8]) -> u64 = "bed_ts_language_load"
+    fn bed_ts_language_abi(lang: u64) -> u32 = "bed_ts_language_abi"
+    fn bed_ts_parser_new() -> u64 = "bed_ts_parser_new"
+    fn bed_ts_parser_delete(parser: u64) = "bed_ts_parser_delete"
+    fn bed_ts_parser_set_language(parser: u64, lang: u64) -> bool = "bed_ts_parser_set_language"
+    fn bed_ts_parse_string(parser: u64, old_tree: u64, src: [u8]) -> u64 = "bed_ts_parse_string"
+    fn bed_ts_tree_delete(tree: u64) = "bed_ts_tree_delete"
+    fn bed_ts_tree_edit(tree: u64, edit: TsInputEdit) = "bed_ts_tree_edit"
+    fn bed_ts_tree_root_node(tree: u64, mut out: TsNode) = "bed_ts_tree_root_node"
+    fn bed_ts_node_child(node: TsNode, index: u32, mut out: TsNode) = "bed_ts_node_child"
+    fn bed_ts_node_named_child(node: TsNode, index: u32, mut out: TsNode) = "bed_ts_node_named_child"
+    fn bed_ts_node_child_count(node: TsNode) -> u32 = "bed_ts_node_child_count"
+    fn bed_ts_node_named_child_count(node: TsNode) -> u32 = "bed_ts_node_named_child_count"
+    fn bed_ts_node_parent(node: TsNode, mut out: TsNode) = "bed_ts_node_parent"
+    fn bed_ts_node_next_sibling(node: TsNode, mut out: TsNode) = "bed_ts_node_next_sibling"
+    fn bed_ts_node_prev_sibling(node: TsNode, mut out: TsNode) = "bed_ts_node_prev_sibling"
+    fn bed_ts_node_next_named_sibling(node: TsNode, mut out: TsNode) = "bed_ts_node_next_named_sibling"
+    fn bed_ts_node_prev_named_sibling(node: TsNode, mut out: TsNode) = "bed_ts_node_prev_named_sibling"
+    fn bed_ts_node_child_by_field_name(node: TsNode, name: [u8], mut out: TsNode) = "bed_ts_node_child_by_field_name"
+    fn bed_ts_node_descendant_for_byte_range(node: TsNode, start: u32, end: u32, mut out: TsNode) = "bed_ts_node_descendant_for_byte_range"
+    fn bed_ts_node_named_descendant_for_byte_range(node: TsNode, start: u32, end: u32, mut out: TsNode) = "bed_ts_node_named_descendant_for_byte_range"
+    fn bed_ts_node_start_byte(node: TsNode) -> u32 = "bed_ts_node_start_byte"
+    fn bed_ts_node_end_byte(node: TsNode) -> u32 = "bed_ts_node_end_byte"
+    fn bed_ts_node_is_null(node: TsNode) -> bool = "bed_ts_node_is_null"
+    fn bed_ts_node_is_named(node: TsNode) -> bool = "bed_ts_node_is_named"
+    fn bed_ts_node_is_extra(node: TsNode) -> bool = "bed_ts_node_is_extra"
+    fn bed_ts_node_is_error(node: TsNode) -> bool = "bed_ts_node_is_error"
+    fn bed_ts_node_is_missing(node: TsNode) -> bool = "bed_ts_node_is_missing"
+    fn bed_ts_node_has_error(node: TsNode) -> bool = "bed_ts_node_has_error"
+    fn bed_ts_node_symbol(node: TsNode) -> u16 = "bed_ts_node_symbol"
+    fn bed_ts_node_grammar_symbol(node: TsNode) -> u16 = "bed_ts_node_grammar_symbol"
+    fn bed_ts_node_type_into(node: TsNode, mut out: [u8]) -> u32 = "bed_ts_node_type_into"
+    fn bed_ts_node_field_name_into(node: TsNode, index: u32, mut out: [u8]) -> u32 = "bed_ts_node_field_name_into"
+    fn bed_ts_language_symbol_for_name(lang: u64, name: [u8], is_named: bool) -> i32 = "bed_ts_language_symbol_for_name"
+    fn bed_ts_language_symbol_count(lang: u64) -> u32 = "bed_ts_language_symbol_count"
+}

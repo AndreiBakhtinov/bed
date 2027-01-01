@@ -343,6 +343,22 @@ fn draw_editor_row<Msg>(
                 emit_code_span(mut v, line, a0, b0, sp.fg, sp.attrs, th, paint, marks.view_of())
             }
         }
+        if vr.end == line.len() && s.editor.ts.valid
+            && s.editor.ts.path == s.editor.buffer.path
+            && s.editor.ts.epoch == s.editor.buffer.edit_epoch
+        {
+            match ts_fold_at_start(s.editor.ts, row) {
+                .Some(_f) => {
+                    let closed: bool = ts_fold_is_closed(s.editor.ts, row)
+                    let marker: str = if closed { " …" } else { " ▾" }
+                    v.span(marker, tui.Style {
+                        foreground: th.accent.foreground,
+                        attributes: 0u16,
+                    })
+                },
+                .None => (),
+            }
+        }
         if cursor_in && !has_cur_char {
             v.span(" ", tui.Style {
                 foreground: th.base,

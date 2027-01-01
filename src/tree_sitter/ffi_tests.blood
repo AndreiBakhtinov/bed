@@ -1,0 +1,10 @@
+namespace bed
+
+test "ts ffi runtime linked" {
+    provide { TreeSitterSys } {
+        assert TreeSitterSys.bed_ts_language_abi(0u64) == 0u32
+        let p: u64 = TreeSitterSys.bed_ts_parser_new()
+        assert p != 0u64
+        TreeSitterSys.bed_ts_parser_delete(p)
+    }
+}

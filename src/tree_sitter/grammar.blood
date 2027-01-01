@@ -1,0 +1,90 @@
+/// Grammar discovery and language loading for Tree-sitter.
+namespace bed
+
+pub struct TsGrammarSpec {
+    pub language: str
+    pub lib: str
+    pub symbol: str
+}
+
+fn grammar(language: str, lib: str, symbol: str) -> TsGrammarSpec {
+    TsGrammarSpec { language: language.clone(), lib: lib.clone(), symbol: symbol.clone() }
+}
+
+/// Maps a file path to its grammar library name and exported language symbol.
+pub fn ts_grammar_spec(path: str) -> Option<TsGrammarSpec> {
+    let ext: str = lsp_extension(path)
+    if ext == "rs" {
+        return .Some(grammar("rust", "rust", "tree_sitter_rust"))
+    }
+    if ext == "py" || ext == "pyi" {
+        return .Some(grammar("python", "python", "tree_sitter_python"))
+    }
+    if ext == "go" {
+        return .Some(grammar("go", "go", "tree_sitter_go"))
+    }
+    if ext == "c" || ext == "h" {
+        return .Some(grammar("c", "c", "tree_sitter_c"))
+    }
+    if ext == "cc" || ext == "cpp" || ext == "cxx" || ext == "hpp" || ext == "hh" {
+        return .Some(grammar("cpp", "cpp", "tree_sitter_cpp"))
+    }
+    if ext == "js" || ext == "jsx" || ext == "mjs" || ext == "cjs" {
+        return .Some(grammar("javascript", "javascript", "tree_sitter_javascript"))
+    }
+    if ext == "ts" || ext == "tsx" {
+        return .Some(grammar("typescript", "typescript", "tree_sitter_typescript"))
+    }
+    if ext == "json" {
+        return .Some(grammar("json", "json", "tree_sitter_json"))
+    }
+    if ext == "toml" {
+        return .Some(grammar("toml", "toml", "tree_sitter_toml"))
+    }
+    if ext == "sh" || ext == "bash" {
+        return .Some(grammar("bash", "bash", "tree_sitter_bash"))
+    }
+    if ext == "md" || ext == "markdown" {
+        return .Some(grammar("markdown", "markdown", "tree_sitter_markdown"))
+    }
+    if ext == "yaml" || ext == "yml" {
+        return .Some(grammar("yaml", "yaml", "tree_sitter_yaml"))
+    }
+    if ext == "css" {
+        return .Some(grammar("css", "css", "tree_sitter_css"))
+    }
+    if ext == "html" || ext == "htm" {
+        return .Some(grammar("html", "html", "tree_sitter_html"))
+    }
+    if ext == "java" {
+        return .Some(grammar("java", "java", "tree_sitter_java"))
+    }
+    if ext == "kt" || ext == "kts" {
+        return .Some(grammar("kotlin", "kotlin", "tree_sitter_kotlin"))
+    }
+    if ext == "lua" {
+        return .Some(grammar("lua", "lua", "tree_sitter_lua"))
+    }
+    if ext == "rb" {
+        return .Some(grammar("ruby", "ruby", "tree_sitter_ruby"))
+    }
+    .None
+}
+
+/// Loads a grammar `.so` by library name via the runtime search paths
+/// (`BED_GRAMMAR_PATH`, `BED_GRAMMAR_DIR`, user/bed grammar dirs, Lapce grammars, system dirs).
+pub fn ts_load_language(lib: str, symbol: str) -> u64 needs { TreeSitterSys } {
+    let lb: std.bytes.Bytes = std.bytes.Bytes.with_capacity(lib.len())
+    lb.push_str(lib)
+    let sb: std.bytes.Bytes = std.bytes.Bytes.with_capacity(symbol.len())
+    sb.push_str(symbol)
+    let lang: u64 = TreeSitterSys.bed_ts_language_load(lb.view_of(), sb.view_of())
+    if lang == 0u64 {
+        return 0u64
+    }
+    let abi: u32 = TreeSitterSys.bed_ts_language_abi(lang)
+    if abi < 13u32 || abi > 15u32 {
+        return 0u64
+    }
+    lang
+}

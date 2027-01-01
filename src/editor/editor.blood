@@ -47,6 +47,9 @@ pub struct EditorState {
     pub diff_epoch: u64,
     pub awaiting_bracket: u8,
     pub awaiting_space: bool,
+    pub awaiting_textobj: u8,
+    pub awaiting_z: bool,
+    pub ts: TsAst,
 }
 
 pub fn EditorState.new() -> EditorState {
@@ -79,6 +82,9 @@ pub fn EditorState.new() -> EditorState {
         diff_epoch: 0u64,
         awaiting_bracket: 0u8,
         awaiting_space: false,
+        awaiting_textobj: 0u8,
+        awaiting_z: false,
+        ts: TsAst.new(),
     }
 }
 
@@ -88,14 +94,22 @@ pub fn EditorState.reset_pending(mut e: EditorState) {
     e.awaiting_g = false
     e.awaiting_bracket = 0u8
     e.awaiting_space = false
+    e.awaiting_textobj = 0u8
+    e.awaiting_z = false
 }
 
-fn opened_buffer(path: str) -> Option<Buffer> needs { std.sys.Fs } {
-    let opened: Option<Buffer> = try {
-        .Some(Buffer.open(path)?)
+enum OpenedBuffer {
+    Ok(Buffer)
+    Unreadable
+    NotUtf8
+}
+
+fn opened_buffer(path: str) -> OpenedBuffer needs { std.sys.Fs } {
+    let opened: OpenedBuffer = try {
+        .Ok(Buffer.open(path)?)
     } catch {
-        std.sys.IoError { .. } => .None,
-        std.Malformed { .. } => .None,
+        std.sys.IoError { .. } => .Unreadable,
+        std.Malformed { .. } => .NotUtf8,
     }
     opened
 }
@@ -125,6 +139,9 @@ fn apply_buffer(mut e: EditorState, move b: Buffer, path: str, preview: bool) {
     e.diff_epoch = 0u64
     e.awaiting_bracket = 0u8
     e.awaiting_space = false
+    e.awaiting_textobj = 0u8
+    e.awaiting_z = false
+    ts_invalidate_display(mut e.ts)
 }
 
 /// Saves a modified buffer before replacing it; returns an error message on failure.
@@ -150,13 +167,19 @@ pub fn EditorState.open_path(mut e: EditorState, path: str) -> Option<str> needs
         .None => (),
     }
     match opened_buffer(path) {
-        .Some(b) => {
+        .Ok(b) => {
             apply_buffer(mut e, move b, path, false)
             .None
         },
-        .None => {
-            e.message = "cannot open file (missing or not UTF-8)"
-            .Some("cannot open file (missing or not UTF-8)")
+        .NotUtf8 => {
+            let msg: str = "cannot open binary file (not UTF-8)"
+            e.message = msg.clone()
+            .Some(msg)
+        },
+        .Unreadable => {
+            let msg: str = "cannot open file (missing or unreadable)"
+            e.message = msg.clone()
+            .Some(msg)
         },
     }
 }
@@ -175,12 +198,17 @@ pub fn EditorState.open_preview(mut e: EditorState, path: str) -> Option<str> ne
         .None => (),
     }
     match opened_buffer(path) {
-        .Some(b) => {
+        .Ok(b) => {
             apply_buffer(mut e, move b, path, true)
             .None
         },
-        .None => {
-            let msg: str = "cannot preview file (missing or not UTF-8)"
+        .NotUtf8 => {
+            let msg: str = "cannot preview binary file (not UTF-8)"
+            e.message = msg.clone()
+            .Some(msg)
+        },
+        .Unreadable => {
+            let msg: str = "cannot preview file (missing or unreadable)"
             e.message = msg.clone()
             .Some(msg)
         },
@@ -212,6 +240,9 @@ pub fn EditorState.close(mut e: EditorState) {
     e.diff_epoch = 0u64
     e.awaiting_bracket = 0u8
     e.awaiting_space = false
+    e.awaiting_textobj = 0u8
+    e.awaiting_z = false
+    ts_invalidate_display(mut e.ts)
 }
 
 /// Recomputes the visible visual rows for the current cursor and wrap width.
@@ -226,11 +257,35 @@ pub fn EditorState.prepare_view(mut e: EditorState, view_h: u64, wrap_cols: u64)
     if total == 0u64 {
         return
     }
+    let folds_on: bool = e.ts.valid && e.ts.path == e.buffer.path
+        && e.ts.epoch == e.buffer.edit_epoch
     if e.scroll_row >= total {
         e.scroll_row = total - 1u64
         e.scroll_sub = 0u64
     }
-    let cursor_row: u64 = if e.buffer.cursor_row < total { e.buffer.cursor_row } else { total - 1u64 }
+    if folds_on {
+        match ts_line_hidden_fold(e.ts, e.scroll_row) {
+            .Some(f) => {
+                e.scroll_row = f.start_row
+                e.scroll_sub = 0u64
+            },
+            .None => (),
+        }
+    }
+    let raw_cursor_row: u64 = if e.buffer.cursor_row < total { e.buffer.cursor_row } else { total - 1u64 }
+    let cursor_row: u64 = if folds_on {
+        match ts_line_hidden_fold(e.ts, raw_cursor_row) {
+            .Some(f) => {
+                e.buffer.cursor_row = f.start_row
+                e.buffer.cursor_col = 0u64
+                Buffer.clamp_normal(mut e.buffer)
+                f.start_row
+            },
+            .None => raw_cursor_row,
+        }
+    } else {
+        raw_cursor_row
+    }
     let cursor_col: u64 = e.buffer.cursor_col
     let segs: Vec<WrapSeg> = Vec.with_capacity(16u64)
     wrap_line(e.buffer.lines[cursor_row], e.wrap_cols, mut segs)
@@ -262,8 +317,10 @@ pub fn EditorState.prepare_view(mut e: EditorState, view_h: u64, wrap_cols: u64)
             rows_to += segs.len() - s0
             r += 1u64
             while r < cursor_row {
-                wrap_line(e.buffer.lines[r], e.wrap_cols, mut segs)
-                rows_to += segs.len()
+                if !(folds_on && ts_line_is_hidden(e.ts, r)) {
+                    wrap_line(e.buffer.lines[r], e.wrap_cols, mut segs)
+                    rows_to += segs.len()
+                }
                 r += 1u64
             }
             let cursor_v: u64 = rows_to + csub
@@ -283,8 +340,12 @@ pub fn EditorState.prepare_view(mut e: EditorState, view_h: u64, wrap_cols: u64)
                         adv = 0u64
                     } else {
                         adv -= avail
-                        if e.scroll_row + 1u64 < total {
-                            e.scroll_row += 1u64
+                        let next: u64 = e.scroll_row + 1u64
+                        while next < total && folds_on && ts_line_is_hidden(e.ts, next) {
+                            next += 1u64
+                        }
+                        if next < total {
+                            e.scroll_row = next
                             e.scroll_sub = 0u64
                         } else {
                             e.scroll_sub = segn - 1u64
@@ -304,6 +365,11 @@ pub fn EditorState.prepare_view(mut e: EditorState, view_h: u64, wrap_cols: u64)
     let r2: u64 = e.scroll_row
     let sub2: u64 = e.scroll_sub
     while e.view_rows.len() < view_h && r2 < total {
+        if folds_on && ts_line_is_hidden(e.ts, r2) {
+            r2 += 1u64
+            sub2 = 0u64
+            continue
+        }
         wrap_line(e.buffer.lines[r2], e.wrap_cols, mut segs)
         let segn: u64 = segs.len()
         let start_sub: u64 = if sub2 >= segn { 0u64 } else { sub2 }
@@ -325,7 +391,18 @@ pub fn EditorState.prepare_view(mut e: EditorState, view_h: u64, wrap_cols: u64)
     while e.view_spans.len() < count {
         e.view_spans.push(Vec.new())
     }
+    let ts_hl: bool = e.ts.hl_ready && e.ts.path == e.buffer.path
+        && e.ts.epoch == e.buffer.edit_epoch
     for i in 0..count {
-        e.hl.collect_line(e.buffer, e.scroll_row + i, mut e.view_spans[i])
+        let row: u64 = e.scroll_row + i
+        if ts_hl && row < e.ts.line_spans.len() {
+            e.view_spans[i].clear()
+            let spans: [HiSpan] = e.ts.line_spans[row].view_of()
+            for j in 0..spans.len() {
+                e.view_spans[i].push(spans[j])
+            }
+        } else {
+            e.hl.collect_line(e.buffer, row, mut e.view_spans[i])
+        }
     }
 }

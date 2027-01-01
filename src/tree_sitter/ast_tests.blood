@@ -1,0 +1,214 @@
+namespace bed
+
+fn ast_test_key(code: u32) -> terminal.Event {
+    terminal.Event.Key { code: code, mods: 0u8, kind: terminal.KEY_PRESS }
+}
+
+fn ast_test_state(src: str, path: str) -> State {
+    let ed: EditorState = EditorState.new()
+    ed.buffer = Buffer.from_text(path, src)
+    ed.loaded = true
+    ed.hl = HighlightState.new(path)
+    State {
+        root: "/tmp",
+        nodes: Vec.new(),
+        truncated: false,
+        collapsed: std.Set.new(),
+        visible: Vec.new(),
+        tree_sel: 0u64,
+        tree_scroll: 0u64,
+        git: unavailable(),
+        git_sel: 0u64,
+        git_scroll: 0u64,
+        git_history_sel: 0u64,
+        git_history_scroll: 0u64,
+        git_section: .Changes,
+        focus: .Editor,
+        mode: .Panel,
+        show_help: false,
+        pending_g: false,
+        list_h: 10u64,
+        editor: ed,
+        terminal: TerminalPane.new(),
+    }
+}
+
+test "tree-sitter parses rust and indexes functions, types, folds and highlights" {
+    provide { TreeSitterSys } {
+        let src: str = "struct Point { x: i64 }\nfn add(a: i64, b: i64) -> i64 {\n    a + b\n}\nfn main() { let p = Point { x: 1 }; }\n"
+        let ast: TsAst = TsAst.new()
+        let ok: bool = ts_sync_ast(mut ast, "/tmp/bed_ts_test.rs", src, 1u64)
+        if !ok {
+            // Grammar .so is optional on the machine.
+            assert ast.grammar_missing
+            return
+        }
+        assert ast.valid
+        assert ast.functions.len() >= 2u64
+        assert ast.types.len() >= 1u64
+        assert ast.parse_count == 1u64
+        assert ast.fold_lines.len() >= 1u64
+        assert ast.hl_ready
+        assert ast.line_spans.len() >= 4u64
+        assert ast.line_spans[0].len() >= 2u64
+        let root_kind: str = ts_node_kind(ast.root)
+        assert root_kind == "source_file"
+        assert TreeSitterSys.bed_ts_node_child_count(ast.root) > 0u32
+        // Incremental reparse after an edit.
+        let src2: str = "struct Point { x: i64 }\nfn add(a: i64, b: i64) -> i64 {\n    a + b + 1\n}\nfn main() { let p = Point { x: 1 }; }\n"
+        let ok2: bool = ts_sync_ast(mut ast, "/tmp/bed_ts_test.rs", src2, 2u64)
+        assert ok2
+        assert ast.parse_count == 2u64
+        assert ast.incremental_count == 1u64
+        assert ast.fold_lines.len() >= 1u64
+    }
+}
+
+test "tree-sitter highlights multiline tokens across blank lines" {
+    provide { TreeSitterSys } {
+        let src: str = "/* first\n\nthird */\nfn main() {}\n"
+        let ast: TsAst = TsAst.new()
+        let ok: bool = ts_sync_ast(mut ast, "/tmp/bed_ts_multiline.rs", src, 1u64)
+        if !ok {
+            assert ast.grammar_missing
+            return
+        }
+        assert ast.hl_ready
+        assert ast.line_spans.len() == 4u64
+        assert ast.line_spans[0].len() >= 1u64
+        assert ast.line_spans[1].len() == 0u64
+        assert ast.line_spans[2].len() >= 1u64
+        assert ast.line_spans[2][0].end == 8u64
+    }
+}
+
+test "tree-sitter text objects and navigation on rust" {
+    provide { TreeSitterSys } {
+        let src: str = "fn alpha() {\n    let xs = [1, 2, 3];\n}\n\nfn beta() {\n    42\n}\n"
+        let s: State = ast_test_state(src, "/tmp/bed_ts_nav.rs")
+        if !s.ast_sync() {
+            return
+        }
+        assert s.editor.ts.functions.len() >= 2u64
+        assert s.ast_jump_function(true)
+        assert s.editor.buffer.cursor_row == 4u64
+        assert s.ast_jump_function(true)
+        assert s.editor.buffer.cursor_row == 0u64
+        assert s.ast_jump_function(false)
+        assert s.editor.buffer.cursor_row == 4u64
+        assert s.ast_jump_function(false)
+        assert s.editor.buffer.cursor_row == 0u64
+        // Parent/child/sibling moves.
+        s.editor.buffer.cursor_row = 0u64
+        s.editor.buffer.cursor_col = 0u64
+        assert s.ast_jump_child()
+        assert s.ast_jump_parent()
+        assert s.editor.buffer.cursor_row == 0u64
+        assert s.editor.buffer.cursor_col == 0u64
+        s.editor.buffer.cursor_row = 1u64
+        s.editor.buffer.cursor_col = 8u64
+        assert s.ast_apply_text_object(.Yank, false, 'f')
+        assert s.editor.buffer.register.len() > 1u64
+        // Delimiter text object: cursor on array.
+        s.editor.buffer.cursor_row = 1u64
+        s.editor.buffer.cursor_col = 17u64
+        let before: str = Buffer.yank_positions(s.editor.buffer, 1u64, 14u64, 1u64, 21u64, false)
+        assert s.ast_apply_text_object(.Yank, false, '[')
+        assert s.editor.buffer.register == before
+        // Visual text object selects the same array range.
+        assert s.ast_visual_text_object(false, '[')
+        assert s.editor.vim_mode is .Visual
+        assert s.editor.visual_row == 1u64
+        assert s.editor.visual_col == 14u64
+        assert s.editor.buffer.cursor_col == 20u64
+    }
+}
+
+test "tree-sitter folds hide rows and toggle through geometry" {
+    provide { TreeSitterSys } {
+        let src: str = "fn alpha() {\n    let xs = [1, 2, 3];\n}\n\nfn beta() {\n    42\n}\n"
+        let s: State = ast_test_state(src, "/tmp/bed_ts_fold.rs")
+        if !s.ast_sync() {
+            return
+        }
+        s.editor.buffer.cursor_row = 0u64
+        s.editor.buffer.cursor_col = 0u64
+        assert s.fold_command('c')
+        assert ts_fold_is_closed(s.editor.ts, 0u64)
+        assert ts_line_is_hidden(s.editor.ts, 1u64)
+        s.editor.prepare_view(20u64, 80u64)
+        let mut_has1: bool = false
+        for i in 0..s.editor.view_rows.len() {
+            if s.editor.view_rows[i].line == 1u64 {
+                mut_has1 = true
+            }
+        }
+        assert !mut_has1
+        assert s.editor.view_spans[0].len() > 1u64
+        let cover: u64 = 0u64
+        for j in 0..s.editor.view_spans[0].len() {
+            let sp: HiSpan = s.editor.view_spans[0][j]
+            assert sp.start == cover
+            cover = sp.end
+        }
+        assert cover == s.editor.buffer.lines[0].len()
+        assert s.fold_command('a')
+        assert !ts_fold_is_closed(s.editor.ts, 0u64)
+        s.editor.prepare_view(20u64, 80u64)
+        let has1: bool = false
+        for i in 0..s.editor.view_rows.len() {
+            if s.editor.view_rows[i].line == 1u64 {
+                has1 = true
+            }
+        }
+        assert has1
+        assert s.fold_command('M')
+        assert ts_fold_is_closed(s.editor.ts, 0u64)
+        assert s.fold_command('R')
+        assert !ts_fold_is_closed(s.editor.ts, 0u64)
+    }
+}
+
+test "AST keybindings navigate, fold and apply text objects through the editor" {
+    provide { std.sys.SystemEnv, std.sys.SystemFs, TreeSitterSys } {
+        let td: std.r#test.TempDir = std.r#test.TempDir.with_prefix("bed-ast-keys")?
+        defer std.r#test.TempDir.close_quiet(move td)
+        let path: str = td.join("nav.rs")?
+        let src: str = "fn alpha() {\n    let xs = [1, 2, 3];\n}\n\nfn beta() {\n    42\n}\n"
+        std.sys.write_text(path, src)?
+        let s: State = ast_test_state(src, path)
+        // ]f / [f jump between functions with wrap-around.
+        let _ = on_event(mut s, ast_test_key(']'))
+        let _ = on_event(mut s, ast_test_key('f'))
+        assert s.editor.buffer.cursor_row == 4u64
+        let _ = on_event(mut s, ast_test_key(']'))
+        let _ = on_event(mut s, ast_test_key('f'))
+        assert s.editor.buffer.cursor_row == 0u64
+        let _ = on_event(mut s, ast_test_key('['))
+        let _ = on_event(mut s, ast_test_key('f'))
+        assert s.editor.buffer.cursor_row == 4u64
+        // g c descends into the first named child.
+        s.editor.buffer.cursor_row = 0u64
+        s.editor.buffer.cursor_col = 0u64
+        let _ = on_event(mut s, ast_test_key('g'))
+        let _ = on_event(mut s, ast_test_key('c'))
+        assert s.editor.buffer.cursor_row == 0u64
+        assert s.editor.buffer.cursor_col == 3u64
+        // z c closes the fold at the cursor.
+        let _ = on_event(mut s, ast_test_key('z'))
+        let _ = on_event(mut s, ast_test_key('c'))
+        assert s.editor.ts.fold_lines.len() >= 2u64
+        assert ts_fold_is_closed(s.editor.ts, 0u64)
+        // z R reopens all folds.
+        let _ = on_event(mut s, ast_test_key('z'))
+        let _ = on_event(mut s, ast_test_key('R'))
+        assert !ts_fold_is_closed(s.editor.ts, 0u64)
+        // d i f removes the function body (between braces).
+        Buffer.set_cursor(mut s.editor.buffer, 1u64, 8u64)
+        let _ = on_event(mut s, ast_test_key('d'))
+        let _ = on_event(mut s, ast_test_key('i'))
+        let _ = on_event(mut s, ast_test_key('f'))
+        assert s.editor.ts.valid || s.editor.buffer.lines[0] == "fn alpha() {}"
+        assert s.editor.buffer.lines[0] == "fn alpha() {}"
+    }
+}

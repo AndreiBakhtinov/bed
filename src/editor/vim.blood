@@ -208,6 +208,8 @@ fn normal_motion(mut s: State, code: u32, count: u64) {
     let motion: MotionResult = apply_motion(mut s.editor.buffer, code, count)
     if motion.valid {
         Buffer.clamp_normal(mut s.editor.buffer)
+        let down: bool = code == 'j' || code == terminal.KEY_DOWN
+        s.adjust_cursor_for_folds(down)
         s.editor.scroll_row = s.editor.scroll_row
     }
     s.editor.reset_pending()
@@ -314,7 +316,7 @@ fn close_editor(mut s: State) {
     s.mode = .Panel
 }
 
-fn execute_command(mut s: State) -> tui.Action needs { std.sys.Fs } {
+fn execute_command(mut s: State) -> tui.Action needs { std.sys.Fs, TreeSitterSys } {
     let cmd: str = s.editor.cmd.trim()
     s.editor.vim_mode = .Normal
     s.editor.cmd = ""
@@ -352,6 +354,17 @@ fn execute_command(mut s: State) -> tui.Action needs { std.sys.Fs } {
     }
     if cmd == "diagnostics" || cmd == "diag" {
         s.open_diag_list()
+        return .Redraw
+    }
+    if cmd == "ast" {
+        if s.ast_sync() {
+            let ts: TsAst = s.editor.ts
+            s.editor.message = "ast: ${ts.lang_lib} · ${ts.functions.len()} fn · ${ts.types.len()} types · ${ts.fold_lines.len()} folds · ${ts.parse_count} parses"
+        } else if s.editor.ts.error.len() > 0u64 {
+            s.editor.message = "ast: ${s.editor.ts.error}"
+        } else {
+            s.editor.message = "ast: unavailable"
+        }
         return .Redraw
     }
     if cmd == "hover" {
@@ -560,7 +573,7 @@ fn insert_key(mut s: State, code: u32, mods: u8) -> tui.Action {
     .None
 }
 
-fn command_key(mut s: State, code: u32) -> tui.Action needs { std.sys.Fs } {
+fn command_key(mut s: State, code: u32) -> tui.Action needs { std.sys.Fs, TreeSitterSys } {
     if code == terminal.KEY_ESCAPE {
         s.editor.vim_mode = .Normal
         s.editor.cmd = ""
@@ -584,10 +597,23 @@ fn command_key(mut s: State, code: u32) -> tui.Action needs { std.sys.Fs } {
     .None
 }
 
-fn visual_key(mut s: State, code: u32) -> tui.Action {
+fn visual_key(mut s: State, code: u32) -> tui.Action needs { TreeSitterSys } {
     if code == terminal.KEY_ESCAPE {
         s.editor.vim_mode = .Normal
         s.editor.reset_pending()
+        return .Redraw
+    }
+    if s.editor.awaiting_textobj != 0u8 {
+        let around: bool = s.editor.awaiting_textobj == 1u8
+        let ok: bool = s.ast_visual_text_object(around, code)
+        if !ok {
+            s.editor.message = "no text object"
+        }
+        s.editor.reset_pending()
+        return .Redraw
+    }
+    if code == 'a' || code == 'i' {
+        s.editor.awaiting_textobj = if code == 'a' { 1u8 } else { 2u8 }
         return .Redraw
     }
     if code == 'v' {
@@ -656,6 +682,8 @@ fn visual_key(mut s: State, code: u32) -> tui.Action {
             s.editor.reset_pending()
         } else {
             Buffer.clamp_normal(mut s.editor.buffer)
+            let down: bool = code == 'j' || code == terminal.KEY_DOWN
+            s.adjust_cursor_for_folds(down)
             s.editor.count = 0u64
         }
         return .Redraw
@@ -681,14 +709,15 @@ pub fn autosave_editor(mut s: State) needs { std.sys.Fs } {
 }
 
 /// Handles a key while the Editor panel is active (all Vim modes), then autosaves settled edits.
-pub fn on_editor_key(mut s: State, code: u32, mods: u8) -> tui.Action needs { std.sys.Fs } {
+pub fn on_editor_key(mut s: State, code: u32, mods: u8) -> tui.Action needs { std.sys.Fs, TreeSitterSys } {
     let action: tui.Action = handle_editor_key(mut s, code, mods)
+    let _ = s.ast_sync()
     autosave_editor(mut s)
     sync_diff(mut s.editor)
     action
 }
 
-fn handle_editor_key(mut s: State, code: u32, mods: u8) -> tui.Action needs { std.sys.Fs } {
+fn handle_editor_key(mut s: State, code: u32, mods: u8) -> tui.Action needs { std.sys.Fs, TreeSitterSys } {
     if !s.editor.loaded {
         if code == terminal.KEY_ESCAPE {
             s.leave_panel()
@@ -714,9 +743,29 @@ fn handle_editor_key(mut s: State, code: u32, mods: u8) -> tui.Action needs { st
         .Normal => (),
     }
     // Normal mode.
+    if (mods & terminal.MOD_ALT) != 0u8 && s.editor.op is .Idle
+        && (code == terminal.KEY_UP || code == terminal.KEY_DOWN
+            || code == terminal.KEY_LEFT || code == terminal.KEY_RIGHT)
+    {
+        let ok: bool = if code == terminal.KEY_UP {
+            s.ast_jump_parent()
+        } else if code == terminal.KEY_DOWN {
+            s.ast_jump_child()
+        } else if code == terminal.KEY_LEFT {
+            s.ast_jump_sibling(false)
+        } else {
+            s.ast_jump_sibling(true)
+        }
+        if !ok {
+            s.editor.message = "no AST node"
+        }
+        s.editor.reset_pending()
+        return .Redraw
+    }
     if code == terminal.KEY_ESCAPE {
         if s.editor.count > 0u64 || !(s.editor.op is .Idle) || s.editor.awaiting_g
             || s.editor.awaiting_bracket != 0u8 || s.editor.awaiting_space
+            || s.editor.awaiting_textobj != 0u8 || s.editor.awaiting_z
         {
             s.editor.reset_pending()
         } else {
@@ -744,6 +793,22 @@ fn handle_editor_key(mut s: State, code: u32, mods: u8) -> tui.Action needs { st
         s.editor.awaiting_space = true
         return .None
     }
+    if s.editor.awaiting_textobj != 0u8 {
+        let around: bool = s.editor.awaiting_textobj == 1u8
+        let op: PendingOp = s.editor.op
+        let ok: bool = s.ast_apply_text_object(op, around, code)
+        if !ok {
+            s.editor.message = "no text object"
+        }
+        s.editor.reset_pending()
+        return .Redraw
+    }
+    if s.editor.awaiting_z {
+        s.editor.awaiting_z = false
+        let _ = s.fold_command(code)
+        s.editor.reset_pending()
+        return .Redraw
+    }
     if s.editor.awaiting_bracket != 0u8 {
         let next: bool = s.editor.awaiting_bracket == 1u8
         s.editor.awaiting_bracket = 0u8
@@ -752,6 +817,14 @@ fn handle_editor_key(mut s: State, code: u32, mods: u8) -> tui.Action needs { st
         } else if code == 'd' {
             if !s.lsp_jump_diagnostic(next) {
                 s.editor.message = "no diagnostics"
+            }
+        } else if code == 'f' {
+            if !s.ast_jump_function(next) {
+                s.editor.message = "no functions"
+            }
+        } else if code == 't' {
+            if !s.ast_jump_type(next) {
+                s.editor.message = "no types"
             }
         }
         s.editor.reset_pending()
@@ -790,6 +863,22 @@ fn handle_editor_key(mut s: State, code: u32, mods: u8) -> tui.Action needs { st
             let _ = s.lsp_request_definition()
         } else if code == 'r' && op is .Idle {
             let _ = s.lsp_request_references()
+        } else if code == 'p' && op is .Idle {
+            if !s.ast_jump_parent() {
+                s.editor.message = "no parent node"
+            }
+        } else if code == 'c' && op is .Idle {
+            if !s.ast_jump_child() {
+                s.editor.message = "no child node"
+            }
+        } else if code == 's' && op is .Idle {
+            if !s.ast_jump_sibling(true) {
+                s.editor.message = "no next sibling"
+            }
+        } else if code == 'S' && op is .Idle {
+            if !s.ast_jump_sibling(false) {
+                s.editor.message = "no previous sibling"
+            }
         }
         s.editor.reset_pending()
         return .Redraw
@@ -803,10 +892,15 @@ fn handle_editor_key(mut s: State, code: u32, mods: u8) -> tui.Action needs { st
         s.editor.awaiting_g = true
         return .None
     }
+    if code == 'z' && s.editor.op is .Idle {
+        s.editor.awaiting_z = true
+        return .None
+    }
     if code == 'G' {
         if s.editor.op is .Idle {
             let _ = apply_motion(mut s.editor.buffer, 'G', s.editor.count)
             Buffer.clamp_normal(mut s.editor.buffer)
+            s.adjust_cursor_for_folds(false)
             s.editor.reset_pending()
         } else {
             let op: PendingOp = s.editor.op
@@ -850,6 +944,10 @@ fn handle_editor_key(mut s: State, code: u32, mods: u8) -> tui.Action needs { st
             let op: PendingOp = s.editor.op
             normal_operator(mut s, op, code)
             return .Redraw
+        }
+        if code == 'a' || code == 'i' {
+            s.editor.awaiting_textobj = if code == 'a' { 1u8 } else { 2u8 }
+            return .None
         }
         s.editor.reset_pending()
         return .Redraw

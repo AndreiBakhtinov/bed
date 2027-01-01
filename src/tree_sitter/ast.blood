@@ -1,0 +1,1386 @@
+/// Tree-sitter parse cache, AST index and structural navigation (functions, types, text objects,
+/// parent/child/sibling moves and fold ranges). Falls back to the line lexer when no grammar exists.
+namespace bed
+
+@derive(Copy)
+pub struct TsSpan {
+    pub start_byte: u64
+    pub end_byte: u64
+}
+
+@derive(Copy)
+pub struct FoldRange {
+    pub start_row: u64
+    pub end_row: u64
+}
+
+@derive(Copy)
+struct TsRawHi {
+    start_byte: u64
+    end_byte: u64
+    fg: ui.tokens.PackedColor
+    attrs: u16
+}
+
+pub struct TsAst {
+    pub parser: u64
+    pub tree: u64
+    pub language: u64
+    pub lang_lib: str
+    pub lang_symbol: str
+    pub root: TsNode
+    pub valid: bool
+    pub path: str
+    pub epoch: u64
+    pub last_text: std.bytes.Bytes
+    pub grammar_missing: bool
+    pub error: str
+    pub fn_syms: Vec<u16>
+    pub type_syms: Vec<u16>
+    pub fold_syms: Vec<u16>
+    pub functions: Vec<TsSpan>
+    pub types: Vec<TsSpan>
+    pub folds: Vec<TsSpan>
+    pub nav_node: TsNode
+    pub nav_active: bool
+    pub parse_count: u64
+    pub incremental_count: u64
+    pub fold_lines: Vec<FoldRange>
+    pub closed_folds: Vec<u64>
+    pub line_spans: Vec<Vec<HiSpan>>
+    pub hl_ready: bool
+}
+
+pub fn TsAst.new() -> TsAst {
+    TsAst {
+        parser: 0u64,
+        tree: 0u64,
+        language: 0u64,
+        lang_lib: "",
+        lang_symbol: "",
+        root: TsNode { context: [0u32; 4], id: 0u64, tree: 0u64 },
+        valid: false,
+        path: "",
+        epoch: 0u64,
+        last_text: std.bytes.Bytes.with_capacity(0u64),
+        grammar_missing: false,
+        error: "",
+        fn_syms: Vec.new(),
+        type_syms: Vec.new(),
+        fold_syms: Vec.new(),
+        functions: Vec.new(),
+        types: Vec.new(),
+        folds: Vec.new(),
+        nav_node: TsNode { context: [0u32; 4], id: 0u64, tree: 0u64 },
+        nav_active: false,
+        parse_count: 0u64,
+        incremental_count: 0u64,
+        fold_lines: Vec.new(),
+        closed_folds: Vec.new(),
+        line_spans: Vec.new(),
+        hl_ready: false,
+    }
+}
+
+fn ts_symbol_in(list: [u16], sym: u16) -> bool {
+    for i in 0..list.len() {
+        if list[i] == sym {
+            return true
+        }
+    }
+    false
+}
+
+fn ts_add_symbol_names(lang: u64, names: [str], mut out: Vec<u16>) needs { TreeSitterSys } {
+    for i in 0..names.len() {
+        let nb: std.bytes.Bytes = std.bytes.Bytes.with_capacity(names[i].len())
+        nb.push_str(names[i])
+        let sym: i32 = TreeSitterSys.bed_ts_language_symbol_for_name(lang, nb.view_of(), true)
+        if sym > 0 && sym <= 65535i32 {
+            let sym16: u16 = sym.to_u16()
+            if !ts_symbol_in(out.view_of(), sym16) {
+                out.push(sym16)
+            }
+        }
+    }
+}
+
+fn ts_populate_symbols(mut ast: TsAst) needs { TreeSitterSys } {
+    let fns: Vec<u16> = Vec.new()
+    let fn_names: [str] = [
+        "function_item", "function_definition", "function_declaration",
+        "function_signature", "method_definition", "method_declaration",
+        "constructor_declaration", "local_function_statement", "function_expression",
+        "arrow_function", "lambda_expression", "closure_expression",
+    ]
+    ts_add_symbol_names(ast.language, fn_names, mut fns)
+    ast.fn_syms = fns
+
+    let tys: Vec<u16> = Vec.new()
+    let type_names: [str] = [
+        "struct_item", "enum_item", "trait_item", "impl_item", "type_item", "mod_item",
+        "class_definition", "struct_specifier", "class_specifier", "enum_specifier",
+        "union_specifier", "namespace_definition", "type_declaration", "type_spec",
+        "class_declaration", "interface_declaration", "type_alias_declaration",
+        "enum_declaration", "record_declaration", "object_declaration",
+        "class", "struct", "enum", "interface", "trait", "impl",
+    ]
+    ts_add_symbol_names(ast.language, type_names, mut tys)
+    ast.type_syms = tys
+
+    let folds: Vec<u16> = Vec.new()
+    for i in 0..ast.fn_syms.len() {
+        folds.push(ast.fn_syms[i])
+    }
+    for i in 0..ast.type_syms.len() {
+        let s: u16 = ast.type_syms[i]
+        if !ts_symbol_in(folds.view_of(), s) {
+            folds.push(s)
+        }
+    }
+    let fold_names: [str] = [
+        "block", "statement_block", "compound_statement", "declaration_list",
+        "field_declaration_list", "enum_variant_list", "array", "array_expression",
+        "list", "object", "object_expression", "match_expression", "switch_statement",
+        "if_statement", "for_statement", "while_statement", "loop_expression",
+        "do_statement", "module", "namespace",
+    ]
+    ts_add_symbol_names(ast.language, fold_names, mut folds)
+    ast.fold_syms = folds
+}
+
+fn ts_point_at(bytes: [u8], offset: u64) -> TsPoint {
+    let limit: u64 = if offset > bytes.len() { bytes.len() } else { offset }
+    let row: u32 = 0u32
+    let line_start: u64 = 0u64
+    let i: u64 = 0u64
+    while i < limit {
+        if bytes[i] == '\n' {
+            row += 1u32
+            line_start = i + 1u64
+        }
+        i += 1u64
+    }
+    TsPoint { row: row, column: (limit - line_start).to_u32() }
+}
+
+fn ts_row_of_byte(bytes: [u8], offset: u64) -> u64 {
+    let limit: u64 = if offset > bytes.len() { bytes.len() } else { offset }
+    let row: u64 = 0u64
+    for i in 0..limit {
+        if bytes[i] == '\n' {
+            row += 1u64
+        }
+    }
+    row
+}
+
+fn ts_kind_is_keyword(kind: str) -> bool {
+    let kws: [str] = [
+        "fn", "let", "mut", "pub", "use", "mod", "struct", "enum", "trait", "impl",
+        "for", "in", "while", "loop", "if", "else", "match", "return", "break", "continue",
+        "const", "static", "type", "where", "async", "await", "move", "defer", "catch", "try",
+        "fail", "needs", "true", "false", "self", "Self", "super", "crate", "unsafe", "extern",
+        "class", "def", "import", "from", "as", "pass", "raise", "lambda", "with", "yield",
+        "go", "package", "func", "var", "interface", "map", "chan", "select", "switch", "case",
+        "default", "range", "nil", "null", "None", "require", "export", "function", "typeof",
+        "instanceof", "new", "this", "throws", "extends", "implements", "public", "private",
+        "protected", "abstract", "final", "val", "fun", "object", "companion", "data", "sealed",
+        "when", "is", "do", "end", "then", "unless", "module", "begin", "rescue", "ensure",
+        "and", "or", "not", "elif", "elif_", "typeof_", "in_", "keyof", "readonly", "declare",
+        "namespace", "enum_", "template", "typename", "operator", "and_eq", "or_eq", "not_eq",
+    ]
+    for i in 0..kws.len() {
+        if kind == kws[i] {
+            return true
+        }
+    }
+    false
+}
+
+fn ts_kind_is_punct(kind: str) -> bool {
+    let ps: [str] = [
+        "(", ")", "{", "}", "[", "]", ",", ";", ":", "::", ".", "..", "...", "=>", "->",
+        "#", "@", "$", "?", "!", "\\", "|", "&", "<", ">", "'\"", "'", "`",
+    ]
+    for i in 0..ps.len() {
+        if kind == ps[i] {
+            return true
+        }
+    }
+    false
+}
+
+fn ts_tone_for_kind(kind: str) -> syntax.Tone {
+    if std.text.contains(kind, "comment") {
+        return .Comment
+    }
+    if kind == "string_literal" || kind == "raw_string_literal" || kind == "char_literal"
+        || std.text.contains(kind, "string") || kind == "escape_sequence"
+    {
+        return .StringLit
+    }
+    if std.text.contains(kind, "number") || std.text.contains(kind, "integer")
+        || std.text.contains(kind, "float")
+    {
+        return .Number
+    }
+    if ts_kind_is_keyword(kind) {
+        return .Keyword
+    }
+    if kind == "type_identifier" || kind == "primitive_type" || kind == "type"
+        || std.text.contains(kind, "type_identifier")
+    {
+        return .Type
+    }
+    if kind == "field_identifier" || kind == "property_identifier" || kind == "shorthand_property_identifier"
+        || std.text.contains(kind, "property_identifier")
+    {
+        return .Property
+    }
+    if std.text.contains(kind, "function") || std.text.contains(kind, "method") {
+        return .Function
+    }
+    if std.text.contains(kind, "constant") {
+        return .Constant
+    }
+    if kind == "identifier" || std.text.contains(kind, "identifier")
+        || kind == "variable" || kind == "variable_name"
+    {
+        return .Variable
+    }
+    if std.text.contains(kind, "operator") || kind == "+" || kind == "-" || kind == "*"
+        || kind == "/" || kind == "%" || kind == "=" || kind == "==" || kind == "!="
+        || kind == "<=" || kind == ">=" || kind == "&&" || kind == "||" || kind == "!"
+        || kind == "&" || kind == "|" || kind == "^" || kind == "~" || kind == "<<"
+        || kind == ">>"
+    {
+        return .Operator
+    }
+    if ts_kind_is_punct(kind) {
+        return .Punctuation
+    }
+    .Plain
+}
+
+fn ts_build_fold_lines(ast: TsAst) -> Vec<FoldRange> {
+    let out: Vec<FoldRange> = Vec.new()
+    let bytes: [u8] = ast.last_text.view_of()
+    for i in 0..ast.folds.len() {
+        let sp: TsSpan = ast.folds[i]
+        if sp.end_byte <= sp.start_byte + 1u64 || sp.end_byte > bytes.len() {
+            continue
+        }
+        let sr: u64 = ts_row_of_byte(bytes, sp.start_byte)
+        let er: u64 = ts_row_of_byte(bytes, sp.end_byte - 1u64)
+        if er <= sr {
+            continue
+        }
+        let found: bool = false
+        for j in 0..out.len() {
+            if out[j].start_row == sr {
+                found = true
+                if er > out[j].end_row {
+                    out[j].end_row = er
+                }
+                break
+            }
+        }
+        if !found {
+            out.push(FoldRange { start_row: sr, end_row: er })
+        }
+    }
+    out
+}
+
+fn ts_line_content_end(bytes: [u8], line_starts: [u64], row: u64) -> u64 {
+    if row + 1u64 < line_starts.len() {
+        line_starts[row + 1u64] - 1u64
+    } else if bytes.len() > 0u64 && bytes[bytes.len() - 1u64] == '\n' {
+        bytes.len() - 1u64
+    } else {
+        bytes.len()
+    }
+}
+
+fn ts_build_line_spans(mut ast: TsAst) needs { TreeSitterSys } {
+    ast.line_spans.clear()
+    ast.hl_ready = false
+    let bytes: [u8] = ast.last_text.view_of()
+    if bytes.len() > 2_000_000u64 {
+        return
+    }
+    let line_starts: Vec<u64> = Vec.new()
+    line_starts.push(0u64)
+    for i in 0..bytes.len() {
+        if bytes[i] == '\n' && i + 1u64 < bytes.len() {
+            line_starts.push(i + 1u64)
+        }
+    }
+    if line_starts.len() > 20_000u64 {
+        return
+    }
+    let raw: Vec<TsRawHi> = Vec.new()
+    let stack: Vec<TsNode> = [ast.root]
+    let visited: u64 = 0u64
+    let truncated: bool = false
+    while stack.len() > 0u64 {
+        if visited >= 150_000u64 {
+            truncated = true
+            break
+        }
+        let node: TsNode = try {
+            stack.pop()?
+        } catch {
+            NotFound {} => break,
+        }
+        visited += 1u64
+        if TreeSitterSys.bed_ts_node_is_null(node) {
+            continue
+        }
+        let kind: str = ts_node_kind(node)
+        if kind.len() == 0u64 {
+            continue
+        }
+        let sb: u64 = TreeSitterSys.bed_ts_node_start_byte(node).to_u64()
+        let eb: u64 = TreeSitterSys.bed_ts_node_end_byte(node).to_u64()
+        let cc: u32 = TreeSitterSys.bed_ts_node_child_count(node)
+        let opaque: bool = std.text.contains(kind, "comment") || std.text.contains(kind, "string")
+            || kind == "char_literal" || kind == "escape_sequence"
+        if cc == 0u32 || opaque {
+            if sb < eb && eb <= bytes.len() {
+                let tone: syntax.Tone = ts_tone_for_kind(kind)
+                raw.push(TsRawHi {
+                    start_byte: sb,
+                    end_byte: eb,
+                    fg: ui.tokens.PackedColor.hex(tone_rgb(tone)),
+                    attrs: 0u16,
+                })
+            }
+            continue
+        }
+        let i: u32 = cc
+        while i > 0u32 {
+            i -= 1u32
+            let child: TsNode = TsNode { context: [0u32; 4], id: 0u64, tree: 0u64 }
+            TreeSitterSys.bed_ts_node_child(node, i, mut child)
+            if !TreeSitterSys.bed_ts_node_is_null(child) {
+                stack.push(child)
+            }
+        }
+    }
+    if truncated {
+        return
+    }
+    let line_count: u64 = line_starts.len()
+    for _ in 0..line_count {
+        ast.line_spans.push(Vec.new())
+    }
+    let row_hint: u64 = 0u64
+    for i in 0..raw.len() {
+        let t: TsRawHi = raw[i]
+        if t.end_byte <= t.start_byte {
+            continue
+        }
+        let row: u64 = row_hint
+        while row + 1u64 < line_count && line_starts[row + 1u64] <= t.start_byte {
+            row += 1u64
+        }
+        row_hint = row
+        let at: u64 = t.start_byte
+        while row < line_count && line_starts[row] < t.end_byte {
+            let ls: u64 = line_starts[row]
+            let ce: u64 = ts_line_content_end(bytes, line_starts.view_of(), row)
+            if ce > ls {
+                let seg_start: u64 = if at > ls { at } else { ls }
+                let seg_end: u64 = if t.end_byte < ce { t.end_byte } else { ce }
+                if seg_end > seg_start {
+                    push_hi(
+                        mut ast.line_spans[row],
+                        seg_start - ls,
+                        seg_end - ls,
+                        t.fg,
+                        t.attrs,
+                    )
+                }
+            }
+            if ce >= t.end_byte {
+                break
+            }
+            row += 1u64
+            if row < line_count {
+                row_hint = row
+            }
+        }
+    }
+    let plain: ui.tokens.PackedColor = ui.tokens.PackedColor.hex(tone_rgb(.Plain))
+    for row in 0..line_count {
+        let ls: u64 = line_starts[row]
+        let ce: u64 = ts_line_content_end(bytes, line_starts.view_of(), row)
+        let line_len: u64 = if ce > ls { ce - ls } else { 0u64 }
+        if line_len == 0u64 {
+            ast.line_spans[row].clear()
+            continue
+        }
+        let src: Vec<HiSpan> = ast.line_spans[row]
+        let merged: Vec<HiSpan> = Vec.new()
+        let cur: u64 = 0u64
+        for j in 0..src.len() {
+            let sp: HiSpan = src[j]
+            let a: u64 = if sp.start > line_len { line_len } else { sp.start }
+            let b: u64 = if sp.end > line_len { line_len } else { sp.end }
+            if b <= a {
+                continue
+            }
+            if a > cur {
+                push_hi(mut merged, cur, a, plain, 0u16)
+            }
+            if a < cur {
+                continue
+            }
+            push_hi(mut merged, a, b, sp.fg, sp.attrs)
+            cur = b
+        }
+        if cur < line_len {
+            push_hi(mut merged, cur, line_len, plain, 0u16)
+        }
+        ast.line_spans[row] = merged
+    }
+    ast.hl_ready = true
+}
+
+fn ts_set_span_lists(
+    mut ast: TsAst, move functions: Vec<TsSpan>, move types: Vec<TsSpan>, move folds: Vec<TsSpan>,
+) {
+    ast.functions = functions
+    ast.types = types
+    ast.folds = folds
+}
+
+fn ts_extract_index(mut ast: TsAst) needs { TreeSitterSys } {
+    let functions: Vec<TsSpan> = Vec.new()
+    let types: Vec<TsSpan> = Vec.new()
+    let folds: Vec<TsSpan> = Vec.new()
+    let stack: Vec<TsNode> = [ast.root]
+    let visited: u64 = 0u64
+    while stack.len() > 0u64 && visited < 200_000u64 {
+        let node: TsNode = try {
+            stack.pop()?
+        } catch {
+            NotFound {} => break,
+        }
+        visited += 1u64
+        if TreeSitterSys.bed_ts_node_is_null(node) {
+            continue
+        }
+        let sym: u16 = TreeSitterSys.bed_ts_node_grammar_symbol(node)
+        let sb: u64 = TreeSitterSys.bed_ts_node_start_byte(node).to_u64()
+        let eb: u64 = TreeSitterSys.bed_ts_node_end_byte(node).to_u64()
+        let span: TsSpan = TsSpan { start_byte: sb, end_byte: eb }
+        if sb < eb && ts_symbol_in(ast.fn_syms.view_of(), sym) && functions.len() < 4096u64 {
+            functions.push(span)
+        }
+        if sb < eb && ts_symbol_in(ast.type_syms.view_of(), sym) && types.len() < 4096u64 {
+            types.push(span)
+        }
+        if sb < eb && ts_symbol_in(ast.fold_syms.view_of(), sym) && folds.len() < 8192u64 {
+            folds.push(span)
+        }
+        let cc: u32 = TreeSitterSys.bed_ts_node_named_child_count(node)
+        let i: u32 = cc
+        while i > 0u32 {
+            i -= 1u32
+            let child: TsNode = TsNode { context: [0u32; 4], id: 0u64, tree: 0u64 }
+            TreeSitterSys.bed_ts_node_named_child(node, i, mut child)
+            if !TreeSitterSys.bed_ts_node_is_null(child) {
+                stack.push(child)
+            }
+        }
+    }
+    ts_set_span_lists(mut ast, move functions, move types, move folds)
+    ast.fold_lines = ts_build_fold_lines(ast)
+    ts_build_line_spans(mut ast)
+    ast.nav_active = false
+}
+
+fn ts_release_tree(mut ast: TsAst) needs { TreeSitterSys } {
+    if ast.tree != 0u64 {
+        TreeSitterSys.bed_ts_tree_delete(ast.tree)
+        ast.tree = 0u64
+    }
+    ast.valid = false
+    ast.nav_active = false
+    ast.functions.clear()
+    ast.types.clear()
+    ast.folds.clear()
+    ast.fold_lines.clear()
+    ast.closed_folds.clear()
+    ast.line_spans.clear()
+    ast.hl_ready = false
+}
+
+/// Drops cached display/fold indexes while keeping the C tree pointer for `ts_sync_ast`
+/// to release on the next open (used when switching buffers).
+pub fn ts_invalidate_display(mut ts: TsAst) {
+    ts.valid = false
+    ts.nav_active = false
+    ts.functions.clear()
+    ts.types.clear()
+    ts.folds.clear()
+    ts.fold_lines.clear()
+    ts.closed_folds.clear()
+    ts.line_spans.clear()
+    ts.hl_ready = false
+    ts.path = ""
+    ts.epoch = 0u64
+}
+
+/// Synchronizes the cached Tree-sitter tree with `(path, text, edit_epoch)`, parsing
+/// incrementally when the previous tree belongs to the same path and grammar.
+pub fn ts_sync_ast(
+    mut ast: TsAst, path: str, text: str, edit_epoch: u64,
+) -> bool needs { TreeSitterSys } {
+    if path.len() == 0u64 {
+        return false
+    }
+    if ast.valid && ast.path == path && ast.epoch == edit_epoch {
+        return true
+    }
+    let spec_opt: Option<TsGrammarSpec> = ts_grammar_spec(path)
+    let .Some(spec) = spec_opt else {
+        if ast.path != path || ast.valid {
+            ts_release_tree(mut ast)
+        }
+        ast.path = path.clone()
+        ast.epoch = edit_epoch
+        ast.grammar_missing = true
+        ast.error = "no grammar for file type"
+        return false
+    }
+    if ast.grammar_missing && ast.path == path && ast.lang_lib == spec.lib && ast.lang_symbol == spec.symbol {
+        ast.epoch = edit_epoch
+        return false
+    }
+    if ast.parser == 0u64 {
+        ast.parser = TreeSitterSys.bed_ts_parser_new()
+        if ast.parser == 0u64 {
+            ast.error = "cannot create parser"
+            return false
+        }
+    }
+    let lang_changed: bool = ast.language == 0u64 || ast.lang_lib != spec.lib || ast.lang_symbol != spec.symbol
+    if lang_changed {
+        ts_release_tree(mut ast)
+        let lang: u64 = ts_load_language(spec.lib, spec.symbol)
+        if lang == 0u64 {
+            ast.language = 0u64
+            ast.lang_lib = spec.lib.clone()
+            ast.lang_symbol = spec.symbol.clone()
+            ast.path = path.clone()
+            ast.epoch = edit_epoch
+            ast.grammar_missing = true
+            ast.error = "grammar not found"
+            return false
+        }
+        if !TreeSitterSys.bed_ts_parser_set_language(ast.parser, lang) {
+            ast.error = "grammar ABI rejected by parser"
+            ast.grammar_missing = true
+            ast.path = path.clone()
+            ast.epoch = edit_epoch
+            return false
+        }
+        ast.language = lang
+        ast.lang_lib = spec.lib.clone()
+        ast.lang_symbol = spec.symbol.clone()
+        ast.grammar_missing = false
+        ts_populate_symbols(mut ast)
+    }
+    let new_bytes: std.bytes.Bytes = std.bytes.Bytes.with_capacity(text.len())
+    new_bytes.push_str(text)
+    let new_view: [u8] = new_bytes.view_of()
+    let parsed_tree: u64 = 0u64
+    let same_doc: bool = ast.valid && ast.tree != 0u64 && ast.path == path
+    if same_doc {
+        let old_view: [u8] = ast.last_text.view_of()
+        let old_len: u64 = old_view.len()
+        let new_len: u64 = new_view.len()
+        let min_len: u64 = if old_len < new_len { old_len } else { new_len }
+        let prefix: u64 = 0u64
+        while prefix < min_len && old_view[prefix] == new_view[prefix] {
+            prefix += 1u64
+        }
+        if prefix == old_len && prefix == new_len {
+            ast.epoch = edit_epoch
+            return true
+        }
+        let suffix: u64 = 0u64
+        while prefix + suffix < min_len
+            && old_view[old_len - 1u64 - suffix] == new_view[new_len - 1u64 - suffix]
+        {
+            suffix += 1u64
+        }
+        let old_end: u64 = old_len - suffix
+        let new_end: u64 = new_len - suffix
+        let edit: TsInputEdit = TsInputEdit {
+            start_byte: prefix.to_u32(),
+            old_end_byte: old_end.to_u32(),
+            new_end_byte: new_end.to_u32(),
+            start_point: ts_point_at(old_view, prefix),
+            old_end_point: ts_point_at(old_view, old_end),
+            new_end_point: ts_point_at(new_view, new_end),
+        }
+        ast.closed_folds.clear()
+        ast.hl_ready = false
+        TreeSitterSys.bed_ts_tree_edit(ast.tree, edit)
+        parsed_tree = TreeSitterSys.bed_ts_parse_string(ast.parser, ast.tree, new_view)
+        if parsed_tree != 0u64 {
+            TreeSitterSys.bed_ts_tree_delete(ast.tree)
+            ast.tree = parsed_tree
+            ast.incremental_count += 1u64
+        } else {
+            ts_release_tree(mut ast)
+        }
+    } else {
+        if ast.tree != 0u64 {
+            ts_release_tree(mut ast)
+        }
+    }
+    if !ast.valid {
+        parsed_tree = TreeSitterSys.bed_ts_parse_string(ast.parser, 0u64, new_view)
+        if parsed_tree == 0u64 {
+            ast.valid = false
+            ast.path = path.clone()
+            ast.epoch = edit_epoch
+            ast.error = "parse failed"
+            return false
+        }
+        ast.tree = parsed_tree
+        let root: TsNode = TsNode { context: [0u32; 4], id: 0u64, tree: 0u64 }
+        TreeSitterSys.bed_ts_tree_root_node(ast.tree, mut root)
+        ast.root = root
+        ast.valid = !TreeSitterSys.bed_ts_node_is_null(root)
+        if !ast.valid {
+            return false
+        }
+    } else {
+        let root: TsNode = TsNode { context: [0u32; 4], id: 0u64, tree: 0u64 }
+        TreeSitterSys.bed_ts_tree_root_node(ast.tree, mut root)
+        ast.root = root
+    }
+    ast.last_text.clear()
+    ast.last_text.push_bytes(new_view)
+    ast.path = path.clone()
+    ast.epoch = edit_epoch
+    ast.grammar_missing = false
+    ast.error = ""
+    ast.nav_active = false
+    ast.parse_count += 1u64
+    ts_extract_index(mut ast)
+    true
+}
+
+fn ts_buffer_line_start_byte(b: Buffer, row: u64) -> u64 {
+    let out: u64 = 0u64
+    let r: u64 = if row > b.lines.len() { b.lines.len() } else { row }
+    for i in 0..r {
+        out += b.lines[i].len() + 1u64
+    }
+    out
+}
+
+pub fn ts_buffer_byte_offset(b: Buffer, row: u64, col: u64) -> u64 {
+    if b.lines.len() == 0u64 {
+        return 0u64
+    }
+    let r: u64 = if row >= b.lines.len() { b.lines.len() - 1u64 } else { row }
+    let line: str = b.lines[r]
+    let c: u64 = if col > line.len() { line.len() } else { col }
+    ts_buffer_line_start_byte(b, r) + c
+}
+
+fn ts_buffer_total_bytes(b: Buffer) -> u64 {
+    if b.lines.len() == 0u64 {
+        return 0u64
+    }
+    let total: u64 = 0u64
+    for i in 0..b.lines.len() {
+        total += b.lines[i].len()
+        if i + 1u64 < b.lines.len() || b.trailing_newline {
+            total += 1u64
+        }
+    }
+    total
+}
+
+pub fn ts_pos_at_byte(b: Buffer, byte: u64) -> Pos {
+    if b.lines.len() == 0u64 {
+        return Pos { row: 0u64, col: 0u64 }
+    }
+    let start: u64 = 0u64
+    for row in 0..b.lines.len() {
+        let line: str = b.lines[row]
+        let end: u64 = start + line.len()
+        if byte <= end {
+            let col: u64 = byte - start
+            let c: u64 = if col > line.len() { line.len() } else { col }
+            let safe: u64 = if c < line.len() && !std.text.is_char_boundary(line, c) {
+                std.text.floor_char_boundary(line, c)
+            } else {
+                c
+            }
+            return Pos { row: row, col: safe }
+        }
+        start = end + 1u64
+    }
+    let last: u64 = b.lines.len() - 1u64
+    Pos { row: last, col: b.lines[last].len() }
+}
+
+pub fn ts_node_span(node: TsNode) -> TsSpan needs { TreeSitterSys } {
+    TsSpan {
+        start_byte: TreeSitterSys.bed_ts_node_start_byte(node).to_u64(),
+        end_byte: TreeSitterSys.bed_ts_node_end_byte(node).to_u64(),
+    }
+}
+
+pub fn State.ast_sync(mut s: State) -> bool needs { TreeSitterSys } {
+    if !s.editor.loaded || s.editor.buffer.path.len() == 0u64 {
+        return false
+    }
+    let epoch: u64 = s.editor.buffer.edit_epoch
+    if s.editor.ts.path == s.editor.buffer.path && s.editor.ts.epoch == epoch {
+        return s.editor.ts.valid
+    }
+    let text: str = Buffer.render_text(s.editor.buffer)
+    ts_sync_ast(mut s.editor.ts, s.editor.buffer.path, text, epoch)
+}
+
+fn ts_node_at_byte(ast: TsAst, b: Buffer, byte: u64) -> TsNode needs { TreeSitterSys } {
+    let null: TsNode = TsNode { context: [0u32; 4], id: 0u64, tree: 0u64 }
+    if ast.tree == 0u64 || !ast.valid {
+        return null
+    }
+    let total: u64 = ts_buffer_total_bytes(b)
+    if total == 0u64 {
+        return ast.root
+    }
+    let start: u64 = if byte >= total { total - 1u64 } else { byte }
+    let end: u64 = if start + 1u64 <= total { start + 1u64 } else { total }
+    let out: TsNode = null
+    TreeSitterSys.bed_ts_node_named_descendant_for_byte_range(
+        ast.root, start.to_u32(), end.to_u32(), mut out,
+    )
+    if TreeSitterSys.bed_ts_node_is_null(out) {
+        return ast.root
+    }
+    out
+}
+
+fn ts_current_node(ast: TsAst, b: Buffer) -> TsNode needs { TreeSitterSys } {
+    let byte: u64 = ts_buffer_byte_offset(b, b.cursor_row, b.cursor_col)
+    ts_node_at_byte(ast, b, byte)
+}
+
+fn ts_move_to_byte(mut s: State, byte: u64) {
+    let p: Pos = ts_pos_at_byte(s.editor.buffer, byte)
+    Buffer.set_cursor(mut s.editor.buffer, p.row, p.col)
+    Buffer.clamp_normal(mut s.editor.buffer)
+}
+
+fn ts_enclosing(
+    ast: TsAst, start: TsNode, syms: [u16], include_start: bool,
+) -> Option<TsNode> needs { TreeSitterSys } {
+    let null: TsNode = TsNode { context: [0u32; 4], id: 0u64, tree: 0u64 }
+    let cur: TsNode = start
+    if include_start && !TreeSitterSys.bed_ts_node_is_null(cur)
+        && ts_symbol_in(syms, TreeSitterSys.bed_ts_node_grammar_symbol(cur))
+    {
+        return .Some(cur)
+    }
+    let steps: u64 = 0u64
+    let node: TsNode = cur
+    while steps < 128u64 && !TreeSitterSys.bed_ts_node_is_null(node) {
+        let parent: TsNode = null
+        TreeSitterSys.bed_ts_node_parent(node, mut parent)
+        if TreeSitterSys.bed_ts_node_is_null(parent) {
+            return .None
+        }
+        if ts_symbol_in(syms, TreeSitterSys.bed_ts_node_grammar_symbol(parent)) {
+            return .Some(parent)
+        }
+        node = parent
+        steps += 1u64
+    }
+    .None
+}
+
+fn ts_child_by_field(ast: TsAst, node: TsNode, field: str) -> TsNode needs { TreeSitterSys } {
+    let null: TsNode = TsNode { context: [0u32; 4], id: 0u64, tree: 0u64 }
+    let fb: std.bytes.Bytes = std.bytes.Bytes.with_capacity(field.len())
+    fb.push_str(field)
+    let out: TsNode = null
+    TreeSitterSys.bed_ts_node_child_by_field_name(node, fb.view_of(), mut out)
+    out
+}
+
+fn ts_trim_pair(span: TsSpan, text: str, open: u8, close: u8) -> TsSpan {
+    if span.end_byte <= span.start_byte + 1u64 || span.end_byte > text.len() {
+        return span
+    }
+    let s: u64 = span.start_byte
+    let e: u64 = span.end_byte
+    if text.byte(s) == open && text.byte(e - 1u64) == close {
+        return TsSpan { start_byte: s + 1u64, end_byte: e - 1u64 }
+    }
+    span
+}
+
+fn ts_inner_span(ast: TsAst, node: TsNode, outer: TsSpan, text: str) -> TsSpan needs { TreeSitterSys } {
+    let body: TsNode = ts_child_by_field(ast, node, "body")
+    if !TreeSitterSys.bed_ts_node_is_null(body) {
+        let bspan: TsSpan = ts_node_span(body)
+        if bspan.end_byte > bspan.start_byte {
+            return ts_trim_pair(bspan, text, '{', '}')
+        }
+    }
+    outer
+}
+
+fn ts_delimiter_pair(code: u32) -> Option<(u8, u8)> {
+    if code == '(' || code == ')' || code == 'b' {
+        return .Some((40u8, 41u8))
+    }
+    if code == '[' || code == ']' {
+        return .Some((91u8, 93u8))
+    }
+    if code == '{' || code == '}' || code == 'B' {
+        return .Some((123u8, 125u8))
+    }
+    if code == '<' || code == '>' {
+        return .Some((60u8, 62u8))
+    }
+    if code == '"' {
+        return .Some((34u8, 34u8))
+    }
+    if code == '\'' {
+        return .Some((39u8, 39u8))
+    }
+    if code == '`' {
+        return .Some((96u8, 96u8))
+    }
+    .None
+}
+
+fn ts_delimiter_span(
+    mut ast: TsAst, cursor_node: TsNode, text: str, open: u8, close: u8, around: bool,
+) -> Option<TsSpan> needs { TreeSitterSys } {
+    let null: TsNode = TsNode { context: [0u32; 4], id: 0u64, tree: 0u64 }
+    let cur: TsNode = cursor_node
+    let steps: u64 = 0u64
+    while steps < 128u64 && !TreeSitterSys.bed_ts_node_is_null(cur) {
+        let span: TsSpan = ts_node_span(cur)
+        if span.end_byte > span.start_byte + 1u64 && span.end_byte <= text.len() {
+            if text.byte(span.start_byte) == open && text.byte(span.end_byte - 1u64) == close {
+                if around {
+                    return .Some(span)
+                }
+                return .Some(TsSpan {
+                    start_byte: span.start_byte + 1u64,
+                    end_byte: span.end_byte - 1u64,
+                })
+            }
+        }
+        let parent: TsNode = null
+        TreeSitterSys.bed_ts_node_parent(cur, mut parent)
+        if TreeSitterSys.bed_ts_node_is_null(parent) {
+            break
+        }
+        cur = parent
+        steps += 1u64
+    }
+    .None
+}
+
+fn ts_apply_span(mut s: State, op: PendingOp, span: TsSpan) {
+    if span.end_byte <= span.start_byte {
+        return
+    }
+    let start: Pos = ts_pos_at_byte(s.editor.buffer, span.start_byte)
+    let end: Pos = ts_pos_at_byte(s.editor.buffer, span.end_byte)
+    match op {
+        .Yank => {
+            let text: str = Buffer.yank_positions(
+                s.editor.buffer, start.row, start.col, end.row, end.col, false,
+            )
+            Buffer.set_register(mut s.editor.buffer, text, false)
+            Buffer.set_cursor(mut s.editor.buffer, start.row, start.col)
+            Buffer.clamp_normal(mut s.editor.buffer)
+        },
+        .Delete => {
+            let removed: str = Buffer.delete_positions(
+                mut s.editor.buffer, start.row, start.col, end.row, end.col, false,
+            )
+            Buffer.set_register(mut s.editor.buffer, removed, false)
+            Buffer.clamp_normal(mut s.editor.buffer)
+        },
+        .Change => {
+            let removed: str = Buffer.delete_positions(
+                mut s.editor.buffer, start.row, start.col, end.row, end.col, false,
+            )
+            Buffer.set_register(mut s.editor.buffer, removed, false)
+            Buffer.set_cursor(mut s.editor.buffer, start.row, start.col)
+            Buffer.clamp_insert(mut s.editor.buffer)
+            s.editor.vim_mode = .Insert
+            s.editor.reset_pending()
+        },
+        .Idle => (),
+    }
+    s.editor.ts.nav_active = false
+}
+
+fn ts_text_object_span(
+    mut s: State, around: bool, code: u32,
+) -> Option<TsSpan> needs { TreeSitterSys } {
+    if !s.ast_sync() {
+        return .None
+    }
+    let text: str = Buffer.render_text(s.editor.buffer)
+    let cursor_node: TsNode = ts_current_node(s.editor.ts, s.editor.buffer)
+    if code == 'f' {
+        match ts_enclosing(s.editor.ts, cursor_node, s.editor.ts.fn_syms.view_of(), true) {
+            .Some(node) => {
+                let outer: TsSpan = ts_node_span(node)
+                if around {
+                    .Some(outer)
+                } else {
+                    .Some(ts_inner_span(s.editor.ts, node, outer, text))
+                }
+            },
+            .None => .None,
+        }
+    } else if code == 'c' || code == 't' {
+        match ts_enclosing(s.editor.ts, cursor_node, s.editor.ts.type_syms.view_of(), true) {
+            .Some(node) => {
+                let outer: TsSpan = ts_node_span(node)
+                if around {
+                    .Some(outer)
+                } else {
+                    .Some(ts_inner_span(s.editor.ts, node, outer, text))
+                }
+            },
+            .None => .None,
+        }
+    } else {
+        match ts_delimiter_pair(code) {
+            .Some(pair) => {
+                let (open, close) = pair
+                ts_delimiter_span(mut s.editor.ts, cursor_node, text, open, close, around)
+            },
+            .None => .None,
+        }
+    }
+}
+
+/// Applies an operator (`d`/`c`/`y`) to a Tree-sitter text object selected by `code`.
+pub fn State.ast_apply_text_object(
+    mut s: State, op: PendingOp, around: bool, code: u32,
+) -> bool needs { TreeSitterSys } {
+    let span_opt: Option<TsSpan> = ts_text_object_span(mut s, around, code)
+    let .Some(span) = span_opt else {
+        return false
+    }
+    ts_apply_span(mut s, op, span)
+    true
+}
+
+/// Selects a Tree-sitter text object in Visual mode (anchor at the first byte, cursor on the
+/// last character so the existing inclusive visual selection covers the span).
+pub fn State.ast_visual_text_object(
+    mut s: State, around: bool, code: u32,
+) -> bool needs { TreeSitterSys } {
+    let span_opt: Option<TsSpan> = ts_text_object_span(mut s, around, code)
+    let .Some(span) = span_opt else {
+        return false
+    }
+    if span.end_byte <= span.start_byte {
+        return false
+    }
+    let start: Pos = ts_pos_at_byte(s.editor.buffer, span.start_byte)
+    let last: Pos = ts_pos_at_byte(s.editor.buffer, span.end_byte - 1u64)
+    let line: str = s.editor.buffer.lines[last.row]
+    let last_col: u64 = if last.col >= line.len() {
+        Buffer.last_char_start(line)
+    } else if !std.text.is_char_boundary(line, last.col) {
+        std.text.floor_char_boundary(line, last.col)
+    } else {
+        last.col
+    }
+    s.editor.visual_row = start.row
+    s.editor.visual_col = start.col
+    s.editor.vim_mode = .Visual
+    Buffer.set_cursor(mut s.editor.buffer, last.row, last_col)
+    Buffer.clamp_normal(mut s.editor.buffer)
+    s.editor.ts.nav_active = false
+    true
+}
+
+fn ts_closed_remove(mut ts: TsAst, start_row: u64) {
+    for i in 0..ts.closed_folds.len() {
+        if ts.closed_folds[i] == start_row {
+            let res: Result<u64, std.NotFound> = try { ts.closed_folds.remove(i)? }
+            match res {
+                .Ok(_) => (),
+                .Err(std.NotFound { .. }) => (),
+            }
+            return
+        }
+    }
+}
+
+fn ts_closed_index(ts: TsAst, start_row: u64) -> Option<u64> {
+    for i in 0..ts.closed_folds.len() {
+        if ts.closed_folds[i] == start_row {
+            return .Some(i)
+        }
+    }
+    .None
+}
+
+pub fn ts_fold_is_closed(ts: TsAst, start_row: u64) -> bool {
+    match ts_closed_index(ts, start_row) {
+        .Some(_) => true,
+        .None => false,
+    }
+}
+
+pub fn ts_fold_at_start(ts: TsAst, row: u64) -> Option<FoldRange> {
+    let best: Option<FoldRange> = .None
+    for i in 0..ts.fold_lines.len() {
+        let f: FoldRange = ts.fold_lines[i]
+        if f.start_row == row {
+            match best {
+                .Some(prev) => if f.end_row > prev.end_row { best = .Some(f) },
+                .None => best = .Some(f),
+            }
+        }
+    }
+    best
+}
+
+pub fn ts_fold_containing(ts: TsAst, row: u64) -> Option<FoldRange> {
+    let exact: Option<FoldRange> = ts_fold_at_start(ts, row)
+    match exact {
+        .Some(f) => return .Some(f),
+        .None => (),
+    }
+    let best: Option<FoldRange> = .None
+    let best_span: u64 = std.u64.MAX
+    for i in 0..ts.fold_lines.len() {
+        let f: FoldRange = ts.fold_lines[i]
+        if f.start_row <= row && row < f.end_row {
+            let span: u64 = f.end_row - f.start_row
+            if span < best_span {
+                best = .Some(f)
+                best_span = span
+            }
+        }
+    }
+    best
+}
+
+/// Returns the outermost closed fold hiding `row` (its start line is visible).
+pub fn ts_line_hidden_fold(ts: TsAst, row: u64) -> Option<FoldRange> {
+    let best: Option<FoldRange> = .None
+    for i in 0..ts.fold_lines.len() {
+        let f: FoldRange = ts.fold_lines[i]
+        if row > f.start_row && row <= f.end_row && ts_fold_is_closed(ts, f.start_row) {
+            match best {
+                .Some(prev) => {
+                    if f.start_row < prev.start_row
+                        || (f.start_row == prev.start_row && f.end_row > prev.end_row)
+                    {
+                        best = .Some(f)
+                    }
+                },
+                .None => best = .Some(f),
+            }
+        }
+    }
+    best
+}
+
+pub fn ts_line_is_hidden(ts: TsAst, row: u64) -> bool {
+    match ts_line_hidden_fold(ts, row) {
+        .Some(_) => true,
+        .None => false,
+    }
+}
+
+/// Toggles/opens/closes AST folds: `a` toggle, `o` open, `c` close, `R` open all, `M` close all.
+pub fn State.fold_command(mut s: State, code: u32) -> bool needs { TreeSitterSys } {
+    if !s.ast_sync() {
+        return false
+    }
+    if code == 'R' {
+        s.editor.ts.closed_folds.clear()
+        return true
+    }
+    if code == 'M' {
+        s.editor.ts.closed_folds.clear()
+        for i in 0..s.editor.ts.fold_lines.len() {
+            let f: FoldRange = s.editor.ts.fold_lines[i]
+            if f.end_row > f.start_row {
+                s.editor.ts.closed_folds.push(f.start_row)
+            }
+        }
+        let row: u64 = s.editor.buffer.cursor_row
+        match ts_line_hidden_fold(s.editor.ts, row) {
+            .Some(f) => {
+                Buffer.set_cursor(mut s.editor.buffer, f.start_row, 0u64)
+                Buffer.clamp_normal(mut s.editor.buffer)
+            },
+            .None => (),
+        }
+        return true
+    }
+    if !(code == 'a' || code == 'o' || code == 'c') {
+        return false
+    }
+    let row: u64 = s.editor.buffer.cursor_row
+    let target_opt: Option<FoldRange> = ts_fold_containing(s.editor.ts, row)
+    let .Some(target) = target_opt else {
+        s.editor.message = "no fold at cursor"
+        return false
+    }
+    let idx_opt: Option<u64> = ts_closed_index(s.editor.ts, target.start_row)
+    if code == 'a' {
+        match idx_opt {
+            .Some(idx) => {
+                ts_closed_remove(mut s.editor.ts, target.start_row)
+            },
+            .None => {
+                s.editor.ts.closed_folds.push(target.start_row)
+                if row > target.start_row && row <= target.end_row {
+                    Buffer.set_cursor(mut s.editor.buffer, target.start_row, 0u64)
+                    Buffer.clamp_normal(mut s.editor.buffer)
+                }
+            },
+        }
+        return true
+    }
+    if code == 'o' {
+        match idx_opt {
+            .Some(idx) => {
+                ts_closed_remove(mut s.editor.ts, target.start_row)
+            },
+            .None => (),
+        }
+        return true
+    }
+    // Close.
+    if idx_opt is .None {
+        s.editor.ts.closed_folds.push(target.start_row)
+    }
+    if row > target.start_row && row <= target.end_row {
+        Buffer.set_cursor(mut s.editor.buffer, target.start_row, 0u64)
+        Buffer.clamp_normal(mut s.editor.buffer)
+    }
+    true
+}
+
+/// Moves the cursor out of a closed fold after a vertical motion.
+pub fn State.adjust_cursor_for_folds(mut s: State, moving_down: bool) {
+    let row: u64 = s.editor.buffer.cursor_row
+    match ts_line_hidden_fold(s.editor.ts, row) {
+        .Some(f) => {
+            let last: u64 = s.editor.buffer.lines.len() - 1u64
+            let target: u64 = if moving_down {
+                if f.end_row + 1u64 <= last { f.end_row + 1u64 } else { f.start_row }
+            } else {
+                f.start_row
+            }
+            let line: str = s.editor.buffer.lines[target]
+            let col: u64 = Buffer.first_nonblank(line)
+            let max_col: u64 = Buffer.last_char_start(line)
+            Buffer.set_cursor(mut s.editor.buffer, target, if col > max_col { max_col } else { col })
+        },
+        .None => (),
+    }
+}
+
+/// Re-applies buffer edit to lazy AST state after switching files: clears fold state on path
+/// changes; parse trees are released during the next sync when the grammar/path differs.
+pub fn State.ast_reset_folds(mut s: State) {
+    s.editor.ts.closed_folds.clear()
+}
+
+fn ts_span_cursor_byte(mut s: State) -> u64 {
+    ts_buffer_byte_offset(s.editor.buffer, s.editor.buffer.cursor_row, s.editor.buffer.cursor_col)
+}
+
+fn ts_base_node(mut s: State) -> TsNode needs { TreeSitterSys } {
+    let pos: u64 = ts_span_cursor_byte(mut s)
+    if s.editor.ts.nav_active
+        && !TreeSitterSys.bed_ts_node_is_null(s.editor.ts.nav_node)
+        && TreeSitterSys.bed_ts_node_start_byte(s.editor.ts.nav_node).to_u64() == pos
+    {
+        return s.editor.ts.nav_node
+    }
+    ts_node_at_byte(s.editor.ts, s.editor.buffer, pos)
+}
+
+fn ts_set_nav(mut s: State, node: TsNode) {
+    s.editor.ts.nav_node = node
+    s.editor.ts.nav_active = true
+}
+
+pub fn State.ast_jump_function(mut s: State, forward: bool) -> bool needs { TreeSitterSys } {
+    if !s.ast_sync() {
+        return false
+    }
+    let n: u64 = s.editor.ts.functions.len()
+    if n == 0u64 {
+        return false
+    }
+    let pos: u64 = ts_span_cursor_byte(mut s)
+    let target: TsSpan = if forward {
+        let found: Option<TsSpan> = .None
+        for i in 0..n {
+            let sp: TsSpan = s.editor.ts.functions[i]
+            if sp.start_byte > pos {
+                found = .Some(sp)
+                break
+            }
+        }
+        match found {
+            .Some(sp) => sp,
+            .None => s.editor.ts.functions[0u64],
+        }
+    } else {
+        let found: Option<TsSpan> = .None
+        let i: u64 = n
+        while i > 0u64 {
+            i -= 1u64
+            let sp: TsSpan = s.editor.ts.functions[i]
+            if sp.start_byte < pos {
+                found = .Some(sp)
+                break
+            }
+        }
+        match found {
+            .Some(sp) => sp,
+            .None => s.editor.ts.functions[n - 1u64],
+        }
+    }
+    s.editor.ts.nav_active = false
+    ts_move_to_byte(mut s, target.start_byte)
+    true
+}
+
+pub fn State.ast_jump_type(mut s: State, forward: bool) -> bool needs { TreeSitterSys } {
+    if !s.ast_sync() {
+        return false
+    }
+    let n: u64 = s.editor.ts.types.len()
+    if n == 0u64 {
+        return false
+    }
+    let pos: u64 = ts_span_cursor_byte(mut s)
+    let target: TsSpan = if forward {
+        let found: Option<TsSpan> = .None
+        for i in 0..n {
+            let sp: TsSpan = s.editor.ts.types[i]
+            if sp.start_byte > pos {
+                found = .Some(sp)
+                break
+            }
+        }
+        match found {
+            .Some(sp) => sp,
+            .None => s.editor.ts.types[0u64],
+        }
+    } else {
+        let found: Option<TsSpan> = .None
+        let i: u64 = n
+        while i > 0u64 {
+            i -= 1u64
+            let sp: TsSpan = s.editor.ts.types[i]
+            if sp.start_byte < pos {
+                found = .Some(sp)
+                break
+            }
+        }
+        match found {
+            .Some(sp) => sp,
+            .None => s.editor.ts.types[n - 1u64],
+        }
+    }
+    s.editor.ts.nav_active = false
+    ts_move_to_byte(mut s, target.start_byte)
+    true
+}
+
+pub fn State.ast_jump_parent(mut s: State) -> bool needs { TreeSitterSys } {
+    if !s.ast_sync() {
+        return false
+    }
+    let base: TsNode = ts_base_node(mut s)
+    let parent: TsNode = TsNode { context: [0u32; 4], id: 0u64, tree: 0u64 }
+    TreeSitterSys.bed_ts_node_parent(base, mut parent)
+    if TreeSitterSys.bed_ts_node_is_null(parent) {
+        return false
+    }
+    let start: u64 = TreeSitterSys.bed_ts_node_start_byte(parent).to_u64()
+    ts_set_nav(mut s, parent)
+    ts_move_to_byte(mut s, start)
+    true
+}
+
+pub fn State.ast_jump_child(mut s: State) -> bool needs { TreeSitterSys } {
+    if !s.ast_sync() {
+        return false
+    }
+    let base: TsNode = ts_base_node(mut s)
+    if TreeSitterSys.bed_ts_node_named_child_count(base) == 0u32 {
+        return false
+    }
+    let child: TsNode = TsNode { context: [0u32; 4], id: 0u64, tree: 0u64 }
+    TreeSitterSys.bed_ts_node_named_child(base, 0u32, mut child)
+    if TreeSitterSys.bed_ts_node_is_null(child) {
+        return false
+    }
+    let start: u64 = TreeSitterSys.bed_ts_node_start_byte(child).to_u64()
+    ts_set_nav(mut s, child)
+    ts_move_to_byte(mut s, start)
+    true
+}
+
+pub fn State.ast_jump_sibling(mut s: State, forward: bool) -> bool needs { TreeSitterSys } {
+    if !s.ast_sync() {
+        return false
+    }
+    let base: TsNode = ts_base_node(mut s)
+    let sibling: TsNode = TsNode { context: [0u32; 4], id: 0u64, tree: 0u64 }
+    if forward {
+        TreeSitterSys.bed_ts_node_next_named_sibling(base, mut sibling)
+    } else {
+        TreeSitterSys.bed_ts_node_prev_named_sibling(base, mut sibling)
+    }
+    if TreeSitterSys.bed_ts_node_is_null(sibling) {
+        return false
+    }
+    let start: u64 = TreeSitterSys.bed_ts_node_start_byte(sibling).to_u64()
+    ts_set_nav(mut s, sibling)
+    ts_move_to_byte(mut s, start)
+    true
+}
+
+/// Human-readable node kind (used by `:ast` diagnostics and tests).
+pub fn ts_node_kind(node: TsNode) -> str needs { TreeSitterSys } {
+    let buf: Vec<u8> = Vec.filled(128u64, 0u8)
+    let out: [u8] = buf.slice_mut(0u64, 128u64)
+    let n: u32 = TreeSitterSys.bed_ts_node_type_into(node, mut out)
+    let len: u64 = if n.to_u64() > 128u64 { 128u64 } else { n.to_u64() }
+    let bytes: [u8] = buf.view_of()
+    std.text.from_utf8_lossy(bytes[0u64..len])
+}

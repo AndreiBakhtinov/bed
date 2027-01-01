@@ -8,7 +8,20 @@ Package {
     src: "src"
     caps: [.Env, .Fs, .Net, .Scheduler, .Process]
     test_caps: [.Env, .Fs, .Net, .Scheduler, .Process]
-    ffi: Ffi {}
+    ffi: Ffi {
+        symbols: ["bed_ts_*"]
+        linux: Link {
+            c_sources: ["vendor/tree_sitter/src/lib.c", "vendor/tree_sitter/bridge.c"]
+            include_dirs: ["vendor/tree_sitter/include", "vendor/tree_sitter/src"]
+            c_flags: ["-std=c11", "-O2", "-D_GNU_SOURCE"]
+            libs: ["dl"]
+        }
+        macos: Link {
+            c_sources: ["vendor/tree_sitter/src/lib.c", "vendor/tree_sitter/bridge.c"]
+            include_dirs: ["vendor/tree_sitter/include", "vendor/tree_sitter/src"]
+            c_flags: ["-std=c11", "-O2", "-D_GNU_SOURCE"]
+        }
+    }
     deps: [
         Dep { name: "walk", source: .Blood, caps: [.Env, .Fs], allow_ffi: true }
         Dep { name: "git", source: .Blood, caps: [.Env, .Fs], allow_ffi: true }

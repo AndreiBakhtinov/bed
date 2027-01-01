@@ -10,6 +10,9 @@ Git status panel on the right (`r` refreshes it).
 - Clang 16+ (Blood native backend)
 - Optional language servers on `PATH` for LSP diagnostics: `rust-analyzer`, `pyright-langserver`,
   `gopls`, `clangd` (configured manually in `bed/lsp.json` as well)
+- Optional Tree-sitter grammar `.so` files for AST navigation/folding/highlighting (see
+  [Tree-sitter and AST navigation](#tree-sitter-and-ast-navigation)); without them the editor
+  falls back to the built-in lexer highlighting
 
 ## Run
 
@@ -41,6 +44,7 @@ to return to panel selection.
 | `Enter`, `j` | Commit selection and work in that panel |
 | `Tab` / `Shift-Tab` | Cycle keyboard focus between Explorer, Editor and Git panels |
 | `g g` / `G` | Jump to top / bottom of the focused Explorer or Git panel |
+| `/` | Search file names in Explorer (works with Explorer selected, without activating the panel) |
 | `~` / `` ` `` | Open centered terminal overlay (works in any non-input mode) |
 | `Alt+F` | Open fuzzy file finder (works outside editor Insert/Command input) |
 | `?` | Toggle key help overlay |
@@ -178,6 +182,43 @@ requests completions and the server-provided trigger characters (for example `.`
 automatically; the completion popup filters by the typed prefix and accepts with `Enter`
 (`↑`/`↓`, `Tab`/`Shift-Tab` or `Ctrl-N`/`Ctrl-P` navigate, `Esc` closes).
 
+### Tree-sitter and AST navigation
+
+The C runtime of Tree-sitter 0.25 is vendored under `vendor/tree_sitter` and linked into the
+binary; grammar libraries are loaded dynamically with `dlopen`/`dlsym` (exported symbol
+`tree_sitter_<lang>`). `bed` searches for grammar `.so` files in:
+
+1. `BED_GRAMMAR_PATH` (`:`-separated list of directories) and `BED_GRAMMAR_DIR`
+2. `$XDG_DATA_HOME/bed/grammars` and `$XDG_DATA_HOME/lapce-nightly/grammars`
+3. `~/.local/share/bed/grammars`, `~/.config/bed/grammars`, `~/.local/share/lapce-nightly/grammars`,
+   `~/.local/share/tree-sitter/grammars`, `~/.local/share/zed/languages`
+4. system library directories (`/usr/lib`, `/usr/local/lib`, …)
+
+Each directory may contain `libtree-sitter-<lang>.so`, `tree-sitter-<lang>.so` or `<lang>.so`.
+Built-in extension mapping covers Rust, Python, Go, C, C++, JavaScript/TypeScript, JSON, TOML,
+Bash, Markdown, YAML, CSS, HTML, Java, Kotlin, Lua and Ruby. Grammars with ABI 13–15 are accepted.
+
+Each open buffer keeps one parser and parse tree (`src/tree_sitter/ast.blood`). After an edit,
+the buffer text is diffed against the previous snapshot, a single `TSInputEdit` is applied to the
+old tree and Tree-sitter reparses incrementally; changing files reuses the parser and uses a fresh
+tree. The parse cache also stores function/type spans, fold ranges and per-line highlight spans;
+large files (>20k lines, >2 MB) skip the cached highlight spans and use the lexer fallback.
+
+- `]f` / `[f` and `]t` / `[t` jump between function/type definitions with wrap-around.
+- `g p` / `g c` / `g s` / `g S` (or `Alt` + arrows) walk the AST parent/child/siblings; the cursor
+  remembers the selected node so repeated moves walk the tree without re-selecting the leaf.
+- `d`/`c`/`y` accept Tree-sitter text objects: `af`/`if` (function body), `ac`/`ic` (type/class),
+  and delimiter pairs for `( )`, `[ ]`, `{ }`, double/single quotes and backticks (`a(`, `i(`,
+  `a{`, `i{`, `a"`, `i"`, …).
+  Visual mode accepts the same `a…`/`i…` sequences to select the span.
+- `z a` toggles the fold at the cursor (`z o`/`z c` open/close, `z R`/`z M` open/close all).
+  Collapsed folds hide their interior lines in the viewport; vertical motions skip over closed
+  folds, and fold starts show `▾`/`…` markers at the end of the line. Editing clears stale fold
+  state until the next sync.
+- `:ast` prints the loaded grammar and indexed function/type/fold/parse counters in the message
+  line. Without a grammar (or for unsupported extensions) navigation, folding and Markdown syntax
+  highlighting fall back gracefully to the existing lexer.
+
 ### Terminal overlay
 
 Press `~` (or backtick) in any panel or editor Normal/Visual mode to open a centered terminal
@@ -263,9 +304,10 @@ highlighting reuses one matcher per frame, so typing stays responsive on large t
 ### File preview while browsing
 
 Moving the Explorer selection over files (`j/k`, `gg/G`, arrows, fold moves) immediately shows the
-file in the Editor pane as **Preview · path** while focus stays in Explorer. Press `/` in the
-Explorer panel to filter all project files by filename only (case-insensitive, whitespace-separated
-terms); `↑`/`↓` move matches, `Enter` opens the selected file, and `Esc` restores the tree. Selecting a directory
+file in the Editor pane as **Preview · path** while focus stays in Explorer. Press `/` with Explorer
+selected (in PANES or Explorer panel mode) to filter all project files by filename only
+(case-insensitive, whitespace-separated terms); `↑`/`↓` move matches, `Enter` opens the selected
+file, and `Esc` restores the tree. Selecting a directory
 keeps the last preview. `Enter` on the previewed file pins it as the active editable buffer and
 moves focus to Editor. A modified buffer is flushed before switching preview; if saving fails the
 preview does not change and the error is shown.
@@ -292,12 +334,24 @@ to PANES.
 | `u`, `Ctrl-r` | Undo / redo |
 | `] c`, `[ c` | Jump to next / previous Git diff hunk |
 | `] d`, `[ d` | Jump to next / previous LSP diagnostic |
-| `:` | Command line: `:12` (go to line), `:diagnostics` / `:diag`, `:rename name`, `:hover`, `:definition` / `:def`, `:references` / `:refs`, `:w`, `:q`, `:q!`, `:wq`, `:x`, `:qa[!]`, `:e path` |
+| `] f`, `[ f` | Jump to next / previous function or method (Tree-sitter) |
+| `] t`, `[ t` | Jump to next / previous type/class/trait/impl (Tree-sitter) |
+| `g p`, `g c`, `g s`, `g S` | Jump to AST parent / first child / next sibling / previous sibling |
+| `Alt-↑`, `Alt-↓`, `Alt-←`, `Alt-→` | Same AST parent / child / previous sibling / next sibling moves |
+| `d/c/y` + `a f`/`i f` | Around/inner function or method (Tree-sitter text object) |
+| `d/c/y` + `a c`/`i c` (`a t`/`i t`) | Around/inner type, class, struct, impl, … |
+| `d/c/y` + `a(`/`i(`, `a[`/`i[`, `a{`/`i{` or quote/backtick pairs | Around/inner delimiter or quote pair |
+| `v` + `a`/`i` + text object | Select the AST text object in Visual mode |
+| `z a`, `z o`, `z c` | Toggle / open / close AST fold at cursor |
+| `z R`, `z M` | Open all folds / close all folds |
+| `:` | Command line: `:12` (go to line), `:diagnostics` / `:diag`, `:ast`, `:rename name`, `:hover`, `:definition` / `:def`, `:references` / `:refs`, `:w`, `:q`, `:q!`, `:wq`, `:x`, `:qa[!]`, `:e path` |
 | `?` | Toggle key help overlay |
 
-Syntax highlighting uses `pkg/syntax` with per-line incremental lexer-state caching and Helix
-default theme tones; the editor draws only visible lines with line numbers, cursorline, cursor
-cell and visual selection. Long lines word-wrap at whitespace by default (oversized words
+Syntax highlighting uses Tree-sitter when a matching grammar is installed (cached per-line spans
+from the incremental parse tree) and falls back to `pkg/syntax` with per-line incremental
+lexer-state caching when no grammar loads, with Helix default theme tones; the editor draws only
+visible lines with line numbers, cursorline, cursor cell, AST fold markers (`▾` open, `…`
+collapsed) and visual selection. Long lines word-wrap at whitespace by default (oversized words
 hard-wrap at character boundaries), and the viewport scrolls by wrapped segment. The Explorer
 panel title includes the root directory name (`Explorer · <dir>`).
 
@@ -357,6 +411,12 @@ bed/
     │   ├── host.blood          # process spawn + non-blocking stdio multiplexing
     │   ├── lsp_tests.blood     # protocol/config/state/feature tests
     │   └── host_tests.blood    # mock language-server integration tests
+    ├── tree_sitter/
+    │   ├── ffi.blood           # C runtime extern service + TSNode/TSPoint/TSInputEdit bindings
+    │   ├── grammar.blood       # extension -> grammar library/symbol mapping + loader
+    │   ├── ast.blood           # parse cache, incremental edits, AST index, folds, highlights, nav
+    │   ├── ast_tests.blood
+    │   └── ffi_tests.blood
     ├── terminal/
     │   ├── pane.blood          # TerminalPane: vt emulator, key/paste encoding, outbound buffer
     │   ├── pane_tests.blood
@@ -378,7 +438,8 @@ bed/
 - **Architecture:** layered and one-directional — `project`/`git` are data snapshots, `app`
   owns state and transitions, `ui` only reads state and renders, `main` wires capabilities and
   the runtime. No I/O in `render`.
-- **Syntax highlighting:** `pkg/syntax` for code languages, plus a built-in line-oriented
+- **Syntax highlighting:** Tree-sitter when a grammar `.so` is available (incremental parse tree
+  with cached line spans), falling back to `pkg/syntax` for code languages, plus a built-in line-oriented
   Markdown lexer (`editor/markdown.blood`): headings, emphasis, inline code, links, lists/tasks,
   quotes, rules, YAML frontmatter and fenced code blocks highlighted with `pkg/syntax` for the
   fence language.
