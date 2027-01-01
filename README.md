@@ -46,6 +46,7 @@ Editor, Git), and keys bind directly to the focused panel with no separate activ
 | `~` / `` ` `` | Open centered terminal overlay (works in any non-input mode) |
 | `Alt+F` | Open fuzzy file finder (works outside editor Insert/Command input) |
 | `Alt+D` | Open working-tree diff overlay (same as `d` on Git Changes; outside editor Insert/Command input) |
+| `Alt+H` | Open centered commit-history overlay (outside editor Insert/Command input) |
 | `?` | Toggle key help overlay |
 | `q` | Quit (in Explorer / Git) |
 
@@ -87,6 +88,12 @@ short hash before the summary. Press `c` for Changes, `h` for History, or `↓` 
 and commit messages (case-insensitive; whitespace-separated terms must all match, across tags and
 the commit message); `↑`/`↓` move matches, `Enter` opens the selected commit, and `Esc` closes the
 search and restores the full history. History navigation never changes the editor preview.
+Press `Alt+H` from the main view to open the same history list in a centered overlay: `j`/`k` or
+arrows move the selection, `g`/`G` jump to the first/last commit, `PageUp`/`PageDown`, `Space`/`b`
+or `Ctrl-u`/`Ctrl-d` page, `Enter` opens commit details for the selected commit, and `Esc`/`q`/`Alt+H`
+close the overlay. Press `/` inside the overlay to filter commits by message, summary and tags
+(case-insensitive, whitespace-separated terms); `↑`/`↓` move through matches, `Enter` opens the
+selected commit, and `Esc` cancels the search.
 Pressing `Enter` on a History row opens a large centered commit-details window (4/5 of the screen
 by default, like the terminal overlay; `z` toggles maximized). It shows the full hash,
 author/committer identity and dates, parents, the complete commit message, then a **Files changed**
@@ -471,6 +478,7 @@ bed/
         ├── theme_tests.blood
         ├── render.blood        # panes, statusline, hints, overlay (pkg/tui)
         ├── commit_view.blood   # centered commit-details overlay with scrolling
+        ├── history_view.blood  # centered commit-history overlay
         ├── diag_view.blood     # LSP diagnostics overlay list
         ├── file_modal.blood    # centered editable modal editor overlay
         ├── lsp_view.blood      # hover, locations and completion overlays

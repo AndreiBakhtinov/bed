@@ -77,6 +77,12 @@ pub struct State {
     pub commit_rows: Vec<CommitRow> = Vec.new()
     pub commit_spans: Vec<HiSpan> = Vec.new()
     pub commit_layout_w: u64 = 0u64
+    pub history_modal_open: bool = false
+    pub history_modal_sel: u64 = 0u64
+    pub history_modal_scroll: u64 = 0u64
+    pub history_modal_viewport_h: u64 = 0u64
+    pub history_modal_search_open: bool = false
+    pub history_modal_query: str = ""
     pub finder_open: bool = false
     pub finder_query: str = ""
     pub finder_sel: u64 = 0u64
@@ -794,6 +800,187 @@ fn open_commit_detail(mut s: State, detail: GitCommit) needs { std.sys.Fs } {
     s.commit_total_h = 0u64
     s.commit_zoom = false
     clear_commit_layout(mut s)
+}
+
+fn history_modal_matches(s: State) -> Vec<u64> {
+    let query: str = if s.history_modal_search_open { s.history_modal_query } else { "" }
+    history_match_indices(s.git.history, query)
+}
+
+fn fit_history_modal_scroll(mut s: State) {
+    let entries: Vec<HistoryEntry> = if s.history_modal_search_open {
+        history_entries_for_query(s.git.history, s.history_modal_query)
+    } else {
+        build_history_entries(s.git.history)
+    }
+    let total: u64 = entries.len()
+    let sel_row: u64 = history_selected_entry_row(entries.view_of(), s.history_modal_sel)
+    let h: u64 = if s.history_modal_viewport_h > 0u64 { s.history_modal_viewport_h } else { 1u64 }
+    s.history_modal_scroll = fit_scroll(sel_row, s.history_modal_scroll, total, h)
+}
+
+fn history_modal_reconcile_query(mut s: State) {
+    let matches: Vec<u64> = history_modal_matches(s)
+    if matches.len() > 0u64 && git_history_match_pos(matches.view_of(), s.history_modal_sel) is .None {
+        s.history_modal_sel = matches[0]
+    }
+    fit_history_modal_scroll(mut s)
+}
+
+/// Opens the centered commit-history overlay, refreshing the cached history first.
+pub fn State.open_history_modal(mut s: State) needs { std.sys.Fs } {
+    s.refresh_git()
+    s.history_modal_open = true
+    s.history_modal_search_open = false
+    s.history_modal_query = ""
+    let n: u64 = s.git.history.len()
+    if n == 0u64 {
+        s.history_modal_sel = 0u64
+    } else if s.git_history_sel < n {
+        s.history_modal_sel = s.git_history_sel
+    } else {
+        s.history_modal_sel = n - 1u64
+    }
+    s.history_modal_scroll = 0u64
+    s.history_modal_viewport_h = 0u64
+    fit_history_modal_scroll(mut s)
+}
+
+pub fn State.close_history_modal(mut s: State) {
+    s.history_modal_open = false
+    s.history_modal_search_open = false
+    s.history_modal_query = ""
+    s.history_modal_scroll = 0u64
+    s.history_modal_viewport_h = 0u64
+}
+
+pub fn State.open_history_modal_search(mut s: State) {
+    if !s.history_modal_open {
+        return
+    }
+    s.history_modal_search_open = true
+    s.history_modal_query = ""
+    fit_history_modal_scroll(mut s)
+}
+
+pub fn State.close_history_modal_search(mut s: State) {
+    if !s.history_modal_open {
+        return
+    }
+    s.history_modal_search_open = false
+    s.history_modal_query = ""
+    fit_history_modal_scroll(mut s)
+}
+
+pub fn State.history_modal_search_push(mut s: State, text: str) {
+    if !s.history_modal_open || !s.history_modal_search_open {
+        return
+    }
+    s.history_modal_query.push(text)
+    history_modal_reconcile_query(mut s)
+}
+
+pub fn State.history_modal_search_backspace(mut s: State) {
+    if !s.history_modal_open || !s.history_modal_search_open {
+        return
+    }
+    let n: u64 = s.history_modal_query.len()
+    if n == 0u64 {
+        return
+    }
+    let prev: u64 = Buffer.prev_boundary(s.history_modal_query, n)
+    s.history_modal_query = s.history_modal_query[0u64..prev].clone()
+    history_modal_reconcile_query(mut s)
+}
+
+pub fn State.history_modal_search_clear(mut s: State) {
+    if !s.history_modal_open || !s.history_modal_search_open || s.history_modal_query.len() == 0u64 {
+        return
+    }
+    s.history_modal_query = ""
+    history_modal_reconcile_query(mut s)
+}
+
+pub fn State.history_modal_move(mut s: State, down: bool) {
+    if !s.history_modal_open || s.git.history.len() == 0u64 {
+        return
+    }
+    let matches: Vec<u64> = history_modal_matches(s)
+    if matches.len() == 0u64 {
+        return
+    }
+    let pos: u64 = match git_history_match_pos(matches.view_of(), s.history_modal_sel) {
+        .Some(p) => p,
+        .None => {
+            s.history_modal_sel = matches[0]
+            fit_history_modal_scroll(mut s)
+            return
+        },
+    }
+    if down {
+        if pos + 1u64 < matches.len() {
+            s.history_modal_sel = matches[pos + 1u64]
+        }
+    } else if pos > 0u64 {
+        s.history_modal_sel = matches[pos - 1u64]
+    }
+    fit_history_modal_scroll(mut s)
+}
+
+pub fn State.history_modal_jump(mut s: State, top: bool) {
+    if !s.history_modal_open || s.git.history.len() == 0u64 {
+        return
+    }
+    let matches: Vec<u64> = history_modal_matches(s)
+    if matches.len() == 0u64 {
+        return
+    }
+    s.history_modal_sel = if top { matches[0] } else { matches[matches.len() - 1u64] }
+    fit_history_modal_scroll(mut s)
+}
+
+pub fn State.history_modal_page(mut s: State, down: bool) {
+    if !s.history_modal_open || s.git.history.len() == 0u64 {
+        return
+    }
+    let matches: Vec<u64> = history_modal_matches(s)
+    if matches.len() == 0u64 {
+        return
+    }
+    let pos: u64 = git_history_match_pos(matches.view_of(), s.history_modal_sel) ?? 0u64
+    let page: u64 = if s.history_modal_viewport_h > 1u64 {
+        s.history_modal_viewport_h - 1u64
+    } else {
+        1u64
+    }
+    let last: u64 = matches.len() - 1u64
+    let target: u64 = if down {
+        let raw: u64 = pos + page
+        if raw >= last { last } else { raw }
+    } else if page >= pos {
+        0u64
+    } else {
+        pos - page
+    }
+    s.history_modal_sel = matches[target]
+    fit_history_modal_scroll(mut s)
+}
+
+/// Opens commit details for the commit selected in the history modal.
+pub fn State.open_history_modal_commit(mut s: State) needs { std.sys.Fs } {
+    if !s.history_modal_open || s.history_modal_sel >= s.git.history.len() {
+        return
+    }
+    if s.history_modal_search_open {
+        let matches: Vec<u64> = history_modal_matches(s)
+        if matches.len() == 0u64
+            || git_history_match_pos(matches.view_of(), s.history_modal_sel) is .None
+        {
+            return
+        }
+    }
+    s.git_history_sel = s.history_modal_sel
+    open_commit_detail(mut s, s.git.history[s.history_modal_sel].clone())
 }
 
 /// Opens the centered commit-details overlay for the selected history row and loads its diff.

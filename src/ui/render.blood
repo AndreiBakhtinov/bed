@@ -651,8 +651,8 @@ fn help_column_left<Msg>(mut v: tui.View<Msg>, fg: ui.tokens.PackedColor) {
         help_row(mut v, "/", "Search / filter", fg)
         help_row(mut v, "r / q", "Refresh / quit", fg)
         help_row(mut v, "c / h / ↓", "Changes / History", fg)
-        help_row(mut v, "d / Enter", "Diff / open", fg)
-        help_row(mut v, "Alt+D", "Working-tree diff", fg)
+        help_row(mut v, "d · Alt+D", "Working-tree diff", fg)
+        help_row(mut v, "Enter · Alt+H", "Open / history", fg)
         help_heading(mut v, "OVERLAYS · FOLDS", fg)
         help_row(mut v, "~ / Alt-F", "Terminal / finder", fg)
         help_row(mut v, "Ctrl-P / Alt+1..9", "Profiles / switch", fg)
@@ -844,6 +844,9 @@ pub fn draw(mut s: State, mut v: tui.View<Msg>) {
     }
     if s.terminal.open {
         draw_terminal_overlay(mut v, s, th)
+    }
+    if s.history_modal_open {
+        draw_history_modal(mut v, mut s, th)
     }
     if s.commit_open {
         draw_commit_overlay(mut v, mut s, th)

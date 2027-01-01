@@ -121,6 +121,8 @@ test "help overlay renders grouped two-column cheat sheet" {
     assert app.contains("Switch panel")
     assert app.contains("Alt+D")
     assert app.contains("Working-tree diff")
+    assert app.contains("Alt+H")
+    assert app.contains("Open / history")
     assert app.contains("Save, quit, edit")
     assert app.contains("Alt+arrows AST · Drag to copy · Ctrl-Space completion")
     assert help_overlay_width(100u16) == 92u16
@@ -135,6 +137,90 @@ test "help overlay renders grouped two-column cheat sheet" {
     assert small.contains(":rename name :ast")
     assert small.contains("Rename / AST info")
     assert small.contains("Esc / any key closes · q quits")
+}
+
+test "history modal renders date sections, tags and selected commit" {
+    let history: Vec<GitCommit> = [
+        GitCommit { hash: "aaa1111", summary: "ship", day: "2023-11-15", tags: ["v2"] },
+        GitCommit { hash: "bbb2222", summary: "previous work", day: "2023-11-14" },
+    ]
+    let state: State = State {
+        history_modal_open: true,
+        history_modal_sel: 1u64,
+        git: GitInfo {
+            available: true,
+            branch: "main",
+            rows: Vec.new(),
+            history: history.clone(),
+            message: "",
+        },
+        ..render_state()
+    }
+    let app = headless(100u16, 24u16)
+    app.draw { mut v => draw(mut state, mut v) }
+    assert app.contains("History · main")
+    assert app.contains("2/2 · j/k move · / search · Enter open · Esc close")
+    assert app.contains("2023-11-15")
+    assert app.contains("2023-11-14")
+    assert app.contains("aaa1111")
+    assert app.contains("v2")
+    assert app.contains("previous work")
+    assert std.text.contains(app.ansi_str(), "84;0;153")
+
+    let (w, h) = history_modal_size(100u16, 24u16)
+    assert w == 80u16 && h == 19u16
+    let (w1, h1) = history_modal_size(1u16, 1u16)
+    assert w1 >= 1u16 && h1 >= 1u16
+
+    let empty: State = State {
+        history_modal_open: true,
+        git: GitInfo { available: true, branch: "main", rows: Vec.new(), history: Vec.new(), message: "" },
+        ..render_state()
+    }
+    let app2 = headless(100u16, 24u16)
+    app2.draw { mut v => draw(mut empty, mut v) }
+    assert app2.contains("History · main")
+    assert app2.contains("no commits")
+
+    let searching: State = State {
+        history_modal_open: true,
+        history_modal_search_open: true,
+        history_modal_query: "ship",
+        history_modal_sel: 0u64,
+        git: GitInfo {
+            available: true,
+            branch: "main",
+            rows: Vec.new(),
+            history: history.clone(),
+            message: "",
+        },
+        ..render_state()
+    }
+    let app3 = headless(100u16, 24u16)
+    app3.draw { mut v => draw(mut searching, mut v) }
+    assert app3.contains("/ship")
+    assert app3.contains("1/2 · Esc cancel · Enter open · ↑/↓ move")
+    assert app3.contains("aaa1111")
+    assert !app3.contains("previous work")
+
+    let none: State = State {
+        history_modal_open: true,
+        history_modal_search_open: true,
+        history_modal_query: "zzz",
+        git: GitInfo {
+            available: true,
+            branch: "main",
+            rows: Vec.new(),
+            history: history,
+            message: "",
+        },
+        ..render_state()
+    }
+    let app4 = headless(100u16, 24u16)
+    app4.draw { mut v => draw(mut none, mut v) }
+    assert app4.contains("/zzz")
+    assert app4.contains("0/2 · Esc cancel · Enter open · ↑/↓ move")
+    assert app4.contains("no matches")
 }
 
 test "modified buffer is highlighted in the explorer tree" {

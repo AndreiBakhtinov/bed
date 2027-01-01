@@ -286,6 +286,70 @@ pub fn on_event(mut s: State, ev: terminal.Event) -> tui.Action needs { std.sys.
         }
         return .Redraw
     }
+    if s.history_modal_open {
+        let ctrl: bool = (mods & terminal.MOD_CTRL) != 0u8
+        let alt_h: bool = (mods & terminal.MOD_ALT) != 0u8 && (code == 'h' || code == 'H')
+        if alt_h {
+            s.close_history_modal()
+            return .Redraw
+        }
+        if s.history_modal_search_open {
+            if code == terminal.KEY_ESCAPE {
+                s.close_history_modal_search()
+                return .Redraw
+            }
+            if code == terminal.KEY_ENTER || code == '\n' {
+                s.open_history_modal_commit()
+                return .Redraw
+            }
+            if code == terminal.KEY_DOWN || (ctrl && (code == 'n' || code == 'N')) {
+                s.history_modal_move(true)
+                return .Redraw
+            }
+            if code == terminal.KEY_UP || (ctrl && (code == 'p' || code == 'P')) {
+                s.history_modal_move(false)
+                return .Redraw
+            }
+            if ctrl && (code == 'u' || code == 'U') {
+                s.history_modal_search_clear()
+                return .Redraw
+            }
+            if code == terminal.KEY_BACKSPACE || code == 127u32 {
+                s.history_modal_search_backspace()
+                return .Redraw
+            }
+            let text_mods: bool = ctrl || (mods & (terminal.MOD_ALT | terminal.MOD_SUPER)) != 0u8
+            if !text_mods && is_form_text_code(code) {
+                s.history_modal_search_push(std.text.from_scalar(code))
+                return .Redraw
+            }
+            return .None
+        }
+        if code == terminal.KEY_ESCAPE || code == 'q' {
+            s.close_history_modal()
+        } else if code == '/' {
+            s.open_history_modal_search()
+        } else if code == terminal.KEY_ENTER || code == '\n' {
+            s.open_history_modal_commit()
+        } else if code == 'j' || code == terminal.KEY_DOWN {
+            s.history_modal_move(true)
+        } else if code == 'k' || code == terminal.KEY_UP {
+            s.history_modal_move(false)
+        } else if code == 'g' || code == terminal.KEY_HOME {
+            s.history_modal_jump(true)
+        } else if code == 'G' || code == terminal.KEY_END {
+            s.history_modal_jump(false)
+        } else if code == terminal.KEY_PAGE_DOWN || code == ' '
+            || (ctrl && (code == 'd' || code == 'D'))
+        {
+            s.history_modal_page(true)
+        } else if code == terminal.KEY_PAGE_UP || code == 'b'
+            || (ctrl && (code == 'u' || code == 'U'))
+        {
+            s.history_modal_page(false)
+        }
+        return .Redraw
+    }
     if s.lsp.hover_open {
         let ctrl: bool = (mods & terminal.MOD_CTRL) != 0u8
         if code == terminal.KEY_ESCAPE || code == terminal.KEY_ENTER || code == '\n' || code == 'q' {
@@ -486,6 +550,11 @@ pub fn on_event(mut s: State, ev: terminal.Event) -> tui.Action needs { std.sys.
     if !editor_input && (mods & terminal.MOD_ALT) != 0u8 && (code == 'd' || code == 'D') {
         s.show_help = false
         s.open_worktree_view()
+        return .Redraw
+    }
+    if !editor_input && (mods & terminal.MOD_ALT) != 0u8 && (code == 'h' || code == 'H') {
+        s.show_help = false
+        s.open_history_modal()
         return .Redraw
     }
     if !editor_input && (code == '~' || code == '`') {
