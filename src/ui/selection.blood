@@ -1,5 +1,6 @@
-/// Mouse text selection across main panels and the commit/worktree diff overlay: clamped to one
-/// selectable region, copied to the clipboard, and briefly highlighted with reverse video.
+/// Mouse text selection across main panels, the commit/worktree diff overlay and the terminal
+/// output area: clamped to one selectable region, copied to the clipboard, and briefly highlighted
+/// with reverse video.
 namespace bed
 
 pub const SELECTION_NONE: u8 = 0u8
@@ -7,6 +8,7 @@ pub const SELECTION_EXPLORER: u8 = 1u8
 pub const SELECTION_EDITOR: u8 = 2u8
 pub const SELECTION_GIT: u8 = 3u8
 pub const SELECTION_COMMIT: u8 = 4u8
+pub const SELECTION_TERMINAL: u8 = 5u8
 
 /// Copyable snapshot of the selection geometry used by the grid post-paint pass.
 pub struct SelectionPaint {

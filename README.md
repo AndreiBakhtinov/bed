@@ -57,7 +57,10 @@ Editor, Git), and keys bind directly to the focused panel with no separate activ
 
 Drag with the mouse inside a panel to select text and copy it immediately via OSC 52; the selection
 stays clamped to the panel where the drag started and a small `скопировано` badge appears in the
-bottom bar. In the Editor, the line-number/diff gutter is excluded from the copied text.
+bottom bar. In the Editor, the line-number/diff gutter is excluded from the copied text. In the
+terminal overlay, dragging selects the terminal output rows and copies them as plain text; the
+overlay header and the right-hand **Profiles** sidebar (and the session picker/form) are excluded
+from selection and cannot be highlighted or copied.
 
 | Keys | Action |
 |---|---|

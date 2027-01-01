@@ -686,8 +686,59 @@ pub fn selection_mouse_action(
             }
             return .None
         }
-        let overlay_open: bool = state.terminal.open
-            || state.finder_open || state.diag_open || state.show_help
+        if state.terminal.open {
+            if state.terminal.picker_open {
+                if state.selection_active || state.selection_dragging {
+                    state.selection_clear()
+                    return .Redraw
+                }
+                return .None
+            }
+            let id: tui.Id = tui.Id.root().child("terminal")
+            match rt.node_inner_rect(id) {
+                .Some(a) => {
+                    let rx: u64 = a.x.to_u64()
+                    let ry: u64 = a.y.to_u64()
+                    let rw: u64 = a.w.to_u64()
+                    let rh: u64 = a.h.to_u64()
+                    let side: u64 = terminal_sidebar_width(state.terminal, rw)
+                    let left_w: u64 = if rw > side { rw - side } else { rw }
+                    let body_h: u64 = if rh > 1u64 { rh - 1u64 } else { 0u64 }
+                    let content_w: u64 = if state.terminal.cols > 0u64
+                        && state.terminal.cols < left_w
+                    {
+                        state.terminal.cols
+                    } else {
+                        left_w
+                    }
+                    let content_h: u64 = if state.terminal.rows > 0u64
+                        && state.terminal.rows < body_h
+                    {
+                        state.terminal.rows
+                    } else {
+                        body_h
+                    }
+                    let tx: u64 = rx
+                    let ty: u64 = ry + 1u64
+                    if content_w > 0u64 && content_h > 0u64
+                        && c >= tx && c < tx + content_w
+                        && r >= ty && r < ty + content_h
+                    {
+                        state.selection_begin(
+                            SELECTION_TERMINAL, tx, ty, content_w, content_h, r, c,
+                        )
+                        return .Redraw
+                    }
+                },
+                .None => (),
+            }
+            if state.selection_active || state.selection_dragging {
+                state.selection_clear()
+                return .Redraw
+            }
+            return .None
+        }
+        let overlay_open: bool = state.finder_open || state.diag_open || state.show_help
             || state.lsp.hover_open || state.lsp.loc_open || state.lsp.comp_open
         if overlay_open {
             if state.selection_active || state.selection_dragging {

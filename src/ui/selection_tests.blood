@@ -168,6 +168,77 @@ test "mouse selection copies text from commit diff overlay" {
     assert s.selection_panel == SELECTION_NONE
 }
 
+test "terminal mouse selection copies terminal text and excludes profiles sidebar" {
+    let s: State = render_state()
+    let profiles: Vec<SshProfile> = [
+        SshProfile { name: "prod", host: "10.0.0.1", user: "deploy", port: 22u16, identity: "", options: Vec.new() },
+        SshProfile { name: "dev", host: "10.0.0.3", user: "dev", port: 2222u16, identity: "", options: Vec.new() },
+    ]
+    s.terminal.set_profiles(move profiles, "")
+    s.terminal.open = true
+    s.terminal.running = true
+    s.terminal.resize_grid(5u64, 20u64)
+    s.terminal.feed("HELLO world\r\nsecond line")
+    let app = headless(100u16, 24u16)
+    let _ = app.draw { mut v => draw(mut s, mut v) }
+
+    let id: tui.Id = tui.Id.root().child("terminal")
+    let .Some(rect) = app.rt.node_inner_rect(id) else {
+        assert false
+        return
+    }
+    let x: u64 = rect.x.to_u64()
+    let y: u64 = rect.y.to_u64()
+    let w: u64 = rect.w.to_u64()
+    let side: u64 = terminal_sidebar_width(s.terminal, w)
+    assert side > 0u64
+    let left_w: u64 = w - side
+    let body_y: u64 = y + 1u64
+
+    // Drag across the terminal output row: profiles sidebar must stay outside the selection.
+    let _ = selection_mouse_action(
+        mut app.rt, mut s, terminal.MOUSE_PRESS, 0u8, x.to_u32(), body_y.to_u32(),
+    )
+    assert s.selection_dragging
+    assert s.selection_panel == SELECTION_TERMINAL
+    let _ = selection_mouse_action(
+        mut app.rt, mut s, terminal.MOUSE_DRAG, 0u8, (x + w - 1u64).to_u32(), body_y.to_u32(),
+    )
+    assert s.selection_cur_col == x + left_w - 1u64
+    let snap: SelectionPaint = selection_paint_of(s)
+    let _ = app.rt.paint_with_canvas(
+        0u64,
+        { mut v => draw(mut s, mut v) },
+        |_, _, mut _g| {
+            ()
+        },
+    )
+    paint_selection_highlight(mut app.rt.grid, snap)
+    let _ = app.rt.commit()
+    let body_style: terminal.Style = terminal.cell_style(app.rt.grid, x + 1u64, body_y)
+    assert terminal.attr_has(body_style.attr, terminal.ATTR_REVERSE)
+    let sidebar_style: terminal.Style = terminal.cell_style(
+        app.rt.grid, x + left_w + 1u64, body_y,
+    )
+    assert !terminal.attr_has(sidebar_style.attr, terminal.ATTR_REVERSE)
+
+    let _ = selection_mouse_action(
+        mut app.rt, mut s, terminal.MOUSE_RELEASE, 0u8, (x + w - 1u64).to_u32(), body_y.to_u32(),
+    )
+    assert !s.selection_dragging
+    assert s.clipboard_pending == "HELLO world"
+    assert !std.text.contains(s.clipboard_pending, "prod")
+    assert s.toast_text == "скопировано"
+
+    // Clicking directly on the profile sidebar does not start a selection.
+    let _ = selection_mouse_action(
+        mut app.rt, mut s, terminal.MOUSE_PRESS, 0u8,
+        (x + left_w + 2u64).to_u32(), body_y.to_u32(),
+    )
+    assert !s.selection_dragging
+    assert s.selection_panel == SELECTION_NONE
+}
+
 test "copy toast renders compactly in the bottom bar" {
     let s: State = render_state()
     s.selection_begin(SELECTION_EDITOR, 0u64, 0u64, 5u64, 1u64, 0u64, 0u64)
