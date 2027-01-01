@@ -169,7 +169,19 @@ LSP diagnostics are shown live in the editor: a colored `●` marker in the gutt
 info/hint), underlined diagnostic ranges with severity color, an `E/W` count in the editor title,
 and server status/errors in the status line. Use `]d` / `[d` in Normal mode to jump to the next /
 previous diagnostic, or `:diagnostics` (`:diag`) to open the diagnostics overlay list (`j`/`k` move,
-`Enter` jumps, `Esc` closes). Diagnostics refresh for Explorer previews as well.
+`Enter` jumps, `Esc` closes). Diagnostics refresh for Explorer previews as well. Server work-done
+progress (`$/progress`) is shown in the status bar next to the LSP status.
+
+Additional LSP features are wired when advertised by the server in `initialize` capabilities:
+
+- **Signature help**: typing an advertised trigger character (for example `(` or `,`) requests
+  `textDocument/signatureHelp`; the active signature and parameter are shown in the bottom hint
+  line while in Insert mode, and `Esc` closes them.
+- **Inlay hints**: `textDocument/inlayHint` is requested for the whole document after each synced
+  version; hints are rendered inline in a dim style at their LSP positions (for example `: i64`).
+- **Semantic tokens**: `textDocument/semanticTokens/full` uses the server legend (`tokenTypes`) to
+  overlay colors onto Tree-sitter/lexer highlighting for the active document version; stale
+  responses are ignored after edits until the next sync.
 
 LSP navigation and editing features work in Normal mode: `K` requests hover documentation in a
 scrollable popup, `g d` jumps to the definition (a single location opens immediately; multiple
@@ -332,6 +344,7 @@ to PANES.
 | `p`, `P` | Paste after / before (charwise or linewise) |
 | `v` / `V` | Visual / Visual-line selection (`d`, `c`, `y`, `o`) |
 | `u`, `Ctrl-r` | Undo / redo |
+| `.` | Repeat the last change (insert sessions, operators, `x`, `dd`, `dw`, pastes, text objects, …; count works) |
 | `] c`, `[ c` | Jump to next / previous Git diff hunk |
 | `] d`, `[ d` | Jump to next / previous LSP diagnostic |
 | `] f`, `[ f` | Jump to next / previous function or method (Tree-sitter) |
@@ -350,8 +363,10 @@ to PANES.
 Syntax highlighting uses Tree-sitter when a matching grammar is installed (cached per-line spans
 from the incremental parse tree) and falls back to `pkg/syntax` with per-line incremental
 lexer-state caching when no grammar loads, with Helix default theme tones; the editor draws only
-visible lines with line numbers, cursorline, cursor cell, AST fold markers (`▾` open, `…`
-collapsed) and visual selection. Long lines word-wrap at whitespace by default (oversized words
+visible lines with line numbers, leading-whitespace indent guides (`│` every 4 columns),
+cursorline, cursor cell, AST fold markers (`▾` open, `…` collapsed) and visual selection. Insert
+`Enter`, Normal `o` and `O` auto-indent new lines from Tree-sitter structure (falling back to
+`{`/`(`/`[` heuristics). Long lines word-wrap at whitespace by default (oversized words
 hard-wrap at character boundaries), and the viewport scrolls by wrapped segment. The Explorer
 panel title includes the root directory name (`Explorer · <dir>`).
 

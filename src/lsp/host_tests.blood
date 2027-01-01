@@ -62,7 +62,7 @@ while True:
         method=msg.get('method','')
         if method: log(method)
         if method=='initialize':
-            send({'jsonrpc':'2.0','id':msg['id'],'result':{'capabilities':{'textDocumentSync':{'openClose':True,'change':2,'save':{'includeText':False}},'completionProvider':{'triggerCharacters':['.']}}}})
+            send({'jsonrpc':'2.0','id':msg['id'],'result':{'capabilities':{'textDocumentSync':{'openClose':True,'change':2,'save':{'includeText':False}},'completionProvider':{'triggerCharacters':['.']},'signatureHelpProvider':{'triggerCharacters':['(']},'inlayHintProvider':True,'semanticTokensProvider':{'legend':{'tokenTypes':['function','variable'],'tokenModifiers':[]}}}}})
         elif method=='initialized':
             send({'jsonrpc':'2.0','id':9001,'method':'workspace/configuration','params':{'items':[{'section':'mock'}]}})
         elif method=='textDocument/didOpen':
@@ -83,6 +83,12 @@ while True:
             uri=msg['params']['textDocument']['uri']
             ver=msg['params']['textDocument']['version']
             send({'jsonrpc':'2.0','method':'textDocument/publishDiagnostics','params':{'uri':uri,'diagnostics':[{'range':{'start':{'line':0,'character':0},'end':{'line':0,'character':1}},'severity':2,'message':'changed v%d'%ver,'source':'mock'}]}})
+        elif method=='textDocument/inlayHint':
+            send({'jsonrpc':'2.0','id':msg['id'],'result':[{'position':{'line':0,'character':5},'label':': int'}]})
+        elif method=='textDocument/semanticTokens/full':
+            send({'jsonrpc':'2.0','id':msg['id'],'result':{'data':[0,0,5,0,0]}})
+        elif method=='textDocument/signatureHelp':
+            send({'jsonrpc':'2.0','id':msg['id'],'result':{'signatures':[{'label':'print(x)','parameters':[{'label':'x'}]}],'activeSignature':0,'activeParameter':0}})
         elif method=='shutdown':
             send({'jsonrpc':'2.0','id':msg['id'],'result':None})
         elif method=='exit':
@@ -211,6 +217,17 @@ test "lsp host round-trips hover definition references rename and completion" {
         pump_lsp(mut host, mut s, 80u64)
         assert s.lsp.docs.len() == 1u64
         assert s.lsp.sessions[0].completion_triggers.len() == 1u64
+        assert s.lsp.inlay_hints.len() == 1u64
+        assert s.lsp.semantic_tokens.len() == 1u64
+        assert s.lsp_maybe_trigger_signature("(")
+        let sig_rounds: u64 = 0u64
+        while sig_rounds < 80u64 && !s.lsp.signature_open {
+            pump_lsp(mut host, mut s, 1u64)
+            sig_rounds += 1u64
+        }
+        assert s.lsp.signature_open
+        assert lsp_signature_line(s.lsp) == "print(x) · param 1/1: x"
+        s.lsp_signature_close()
 
         // Hover.
         s.editor.buffer.cursor_row = 0u64

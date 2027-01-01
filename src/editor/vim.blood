@@ -461,7 +461,7 @@ fn completion_continue_text(text: str) -> bool {
         || b == '_' || b >= 128u8
 }
 
-fn insert_key(mut s: State, code: u32, mods: u8) -> tui.Action {
+fn insert_key(mut s: State, code: u32, mods: u8) -> tui.Action needs { TreeSitterSys } {
     let ctrl: bool = (mods & terminal.MOD_CTRL) != 0u8
     let shift: bool = (mods & terminal.MOD_SHIFT) != 0u8
     if s.lsp.comp_open {
@@ -516,6 +516,7 @@ fn insert_key(mut s: State, code: u32, mods: u8) -> tui.Action {
         return .Redraw
     }
     if code == terminal.KEY_ESCAPE {
+        s.lsp_signature_close()
         let row: u64 = s.editor.buffer.cursor_row
         let col: u64 = s.editor.buffer.cursor_col
         if col > 0u64 {
@@ -528,6 +529,7 @@ fn insert_key(mut s: State, code: u32, mods: u8) -> tui.Action {
     }
     if code == terminal.KEY_ENTER || code == '\n' {
         Buffer.insert_str(mut s.editor.buffer, "\n")
+        s.auto_indent_new_line()
         return .Redraw
     }
     if code == terminal.KEY_BACKSPACE || code == 127u32 {
@@ -568,6 +570,7 @@ fn insert_key(mut s: State, code: u32, mods: u8) -> tui.Action {
         let ch_str: str = std.text.from_scalar(code)
         Buffer.insert_str(mut s.editor.buffer, ch_str)
         let _ = s.lsp_maybe_trigger_completion(ch_str)
+        let _ = s.lsp_maybe_trigger_signature(ch_str)
         return .Redraw
     }
     .None
@@ -708,9 +711,59 @@ pub fn autosave_editor(mut s: State) needs { std.sys.Fs } {
     }
 }
 
+fn repeat_clear(mut e: EditorState) {
+    e.repeat_scratch.clear()
+    e.repeat_changed = false
+}
+
+fn editor_has_pending(e: EditorState) -> bool {
+    !(e.op is .Idle) || e.awaiting_g || e.awaiting_bracket != 0u8
+        || e.awaiting_space || e.awaiting_textobj != 0u8 || e.awaiting_z
+        || e.count > 0u64
+}
+
+fn record_editor_key(
+    mut s: State, code: u32, mods: u8, before_mode: VimMode, before_epoch: u64,
+) {
+    let after_mode: VimMode = s.editor.vim_mode
+    let repeat_dot: bool = code == '.' && !(before_mode is .Insert)
+    if repeat_dot || before_mode is .Command || after_mode is .Command {
+        repeat_clear(mut s.editor)
+        return
+    }
+    if mods != 0u8 {
+        if before_mode is .Insert && after_mode is .Insert {
+            return
+        }
+        repeat_clear(mut s.editor)
+        return
+    }
+    if before_mode is .Normal && (code == 'u' || code == 'U') {
+        repeat_clear(mut s.editor)
+        return
+    }
+    if before_mode is .Normal || before_mode is .Visual || before_mode is .VisualLine
+        || before_mode is .Insert
+    {
+        s.editor.repeat_scratch.push(code)
+    }
+    if s.editor.buffer.edit_epoch != before_epoch {
+        s.editor.repeat_changed = true
+    }
+    if after_mode is .Normal && !editor_has_pending(s.editor) {
+        if s.editor.repeat_changed && s.editor.repeat_scratch.len() > 0u64 {
+            s.editor.last_change = s.editor.repeat_scratch.clone()
+        }
+        repeat_clear(mut s.editor)
+    }
+}
+
 /// Handles a key while the Editor panel is active (all Vim modes), then autosaves settled edits.
 pub fn on_editor_key(mut s: State, code: u32, mods: u8) -> tui.Action needs { std.sys.Fs, TreeSitterSys } {
+    let before_mode: VimMode = s.editor.vim_mode
+    let before_epoch: u64 = s.editor.buffer.edit_epoch
     let action: tui.Action = handle_editor_key(mut s, code, mods)
+    record_editor_key(mut s, code, mods, before_mode, before_epoch)
     let _ = s.ast_sync()
     autosave_editor(mut s)
     sync_diff(mut s.editor)
@@ -776,6 +829,23 @@ fn handle_editor_key(mut s: State, code: u32, mods: u8) -> tui.Action needs { st
     if ctrl && (code == 'r' || code == 'R') {
         Buffer.redo(mut s.editor.buffer)
         Buffer.clamp_normal(mut s.editor.buffer)
+        return .Redraw
+    }
+    if code == '.' {
+        if s.editor.last_change.len() == 0u64 {
+            s.editor.message = "no change to repeat"
+            s.editor.reset_pending()
+            return .Redraw
+        }
+        let keys: Vec<u32> = s.editor.last_change.clone()
+        let times: u64 = count_or_one(s.editor.count)
+        s.editor.reset_pending()
+        for _ in 0..times {
+            for i in 0..keys.len() {
+                let _ = handle_editor_key(mut s, keys[i], 0u8)
+            }
+        }
+        s.editor.reset_pending()
         return .Redraw
     }
     if s.editor.awaiting_space {
@@ -992,6 +1062,7 @@ fn handle_editor_key(mut s: State, code: u32, mods: u8) -> tui.Action needs { st
         let line: str = s.editor.buffer.lines[s.editor.buffer.cursor_row]
         s.editor.buffer.cursor_col = line.len()
         Buffer.insert_str(mut s.editor.buffer, "\n")
+        s.auto_indent_new_line()
         enter_insert(mut s.editor)
         return .Redraw
     }
@@ -1002,6 +1073,7 @@ fn handle_editor_key(mut s: State, code: u32, mods: u8) -> tui.Action needs { st
         Buffer.insert_str(mut s.editor.buffer, "\n")
         s.editor.buffer.cursor_row = row
         s.editor.buffer.cursor_col = 0u64
+        s.auto_indent_new_line()
         enter_insert(mut s.editor)
         return .Redraw
     }

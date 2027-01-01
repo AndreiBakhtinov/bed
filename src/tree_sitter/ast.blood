@@ -1375,6 +1375,122 @@ pub fn State.ast_jump_sibling(mut s: State, forward: bool) -> bool needs { TreeS
     true
 }
 
+fn ts_indent_columns(line: str) -> u64 {
+    let cols: u64 = 0u64
+    for i in 0..line.len() {
+        let b: u8 = line.byte(i)
+        if b == ' ' {
+            cols += 1u64
+        } else if b == '\t' {
+            cols += 4u64
+        } else {
+            break
+        }
+    }
+    cols
+}
+
+fn ts_trim_end_len(line: str) -> u64 {
+    let end: u64 = line.len()
+    while end > 0u64 {
+        let b: u8 = line.byte(end - 1u64)
+        if b == ' ' || b == '\t' || b == '\r' {
+            end -= 1u64
+        } else {
+            break
+        }
+    }
+    end
+}
+
+fn ts_prev_line_opens_block(
+    mut s: State, prev_row: u64, prev_line: str, last_char_start: u64,
+) -> bool needs { TreeSitterSys } {
+    if !s.editor.ts.valid {
+        return false
+    }
+    let prev_line_start: u64 = ts_buffer_byte_offset(s.editor.buffer, prev_row, 0u64)
+    let prev_line_end: u64 = prev_line_start + prev_line.len()
+    let cursor_byte: u64 = ts_buffer_byte_offset(
+        s.editor.buffer, s.editor.buffer.cursor_row, s.editor.buffer.cursor_col,
+    )
+    let prev_byte: u64 = prev_line_start + last_char_start
+    if prev_byte >= prev_line_end {
+        return false
+    }
+    let node: TsNode = TsNode { context: [0u32; 4], id: 0u64, tree: 0u64 }
+    TreeSitterSys.bed_ts_node_named_descendant_for_byte_range(
+        s.editor.ts.root, prev_byte.to_u32(), (prev_byte + 1u64).to_u32(), mut node,
+    )
+    if TreeSitterSys.bed_ts_node_is_null(node) {
+        return false
+    }
+    let cur: TsNode = node
+    let steps: u64 = 0u64
+    while steps < 64u64 && !TreeSitterSys.bed_ts_node_is_null(cur) {
+        let kind: str = ts_node_kind(cur)
+        if std.text.contains(kind, "comment") || std.text.contains(kind, "string") {
+            return false
+        }
+        let sb: u64 = TreeSitterSys.bed_ts_node_start_byte(cur).to_u64()
+        let eb: u64 = TreeSitterSys.bed_ts_node_end_byte(cur).to_u64()
+        if sb >= prev_line_start && sb <= prev_line_end {
+            if eb > cursor_byte {
+                return true
+            }
+            let sym: u16 = TreeSitterSys.bed_ts_node_grammar_symbol(cur)
+            if eb >= prev_line_end && ts_symbol_in(s.editor.ts.fold_syms.view_of(), sym) {
+                return true
+            }
+        }
+        let parent: TsNode = TsNode { context: [0u32; 4], id: 0u64, tree: 0u64 }
+        TreeSitterSys.bed_ts_node_parent(cur, mut parent)
+        if TreeSitterSys.bed_ts_node_is_null(parent) {
+            break
+        }
+        cur = parent
+        steps += 1u64
+    }
+    false
+}
+
+/// Computes and inserts the indentation for a newly opened empty line at the cursor, using the
+/// previous line's indentation plus one level when Tree-sitter reports an open multi-line node
+/// (falling back to the last-character brace heuristic when no grammar is available).
+pub fn State.auto_indent_new_line(mut s: State) needs { TreeSitterSys } {
+    if !s.editor.loaded || s.editor.buffer.lines.len() == 0u64 {
+        return
+    }
+    let row: u64 = s.editor.buffer.cursor_row
+    if row == 0u64 || row >= s.editor.buffer.lines.len() {
+        return
+    }
+    let prev_row: u64 = row - 1u64
+    let prev_line: str = s.editor.buffer.lines[prev_row]
+    let base: u64 = ts_indent_columns(prev_line)
+    let trim_len: u64 = ts_trim_end_len(prev_line)
+    let extra: u64 = if trim_len == 0u64 {
+        0u64
+    } else {
+        let last_start: u64 = Buffer.prev_boundary(prev_line, trim_len)
+        let lastb: u8 = prev_line.byte(last_start)
+        let lexical: bool = lastb == '{' || lastb == '(' || lastb == '['
+        let _ = s.ast_sync()
+        let tree_open: bool = ts_prev_line_opens_block(mut s, prev_row, prev_line, last_start)
+        if lexical || tree_open { 4u64 } else { 0u64 }
+    }
+    let total: u64 = base + extra
+    if total == 0u64 {
+        return
+    }
+    s.editor.buffer.cursor_col = 0u64
+    let spaces = ""
+    for _ in 0..total {
+        spaces.push(" ")
+    }
+    Buffer.insert_str(mut s.editor.buffer, spaces)
+}
+
 /// Human-readable node kind (used by `:ast` diagnostics and tests).
 pub fn ts_node_kind(node: TsNode) -> str needs { TreeSitterSys } {
     let buf: Vec<u8> = Vec.filled(128u64, 0u8)

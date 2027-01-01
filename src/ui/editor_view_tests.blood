@@ -226,3 +226,78 @@ test "lsp hover locations and completion overlays render" {
     assert app3.contains("builtin")
     assert app3.contains("Enter accept")
 }
+
+test "editor draws indent guides for leading whitespace levels" {
+    let state: State = editor_view_state(
+        "    let x = 1\n        let y = 2\nlet z = 3\n",
+        "/project/a.blood",
+    )
+    state.editor.buffer.cursor_row = 2u64
+    state.editor.buffer.cursor_col = 0u64
+    let app = editor_headless(100u16, 24u16)
+    app.draw { mut v => draw(mut state, mut v) }
+    assert app.contains("│   let x = 1")
+    assert app.contains("│   │   let y = 2")
+    assert app.contains("let z = 3")
+    assert !app.contains("│let z")
+}
+
+test "editor renders inlay hints semantic tokens signature help and lsp progress" {
+    let state: State = editor_view_state("let x = 1;\n", "/project/a.rs")
+    state.lsp.inlay_path = "/project/a.rs"
+    state.lsp.inlay_epoch = state.editor.buffer.edit_epoch
+    let hints: Vec<LspInlayHint> = [LspInlayHint {
+        line: 0u64,
+        col: 5u64,
+        label: ": i64",
+        padding_left: false,
+        padding_right: false,
+        kind: 1u8,
+    }]
+    state.lsp.inlay_hints = hints
+    let app = editor_headless(100u16, 24u16)
+    app.draw { mut v => draw(mut state, mut v) }
+    assert app.contains("x: i64 = 1;")
+
+    let sem_state: State = editor_view_state("let x = 1;\n", "/project/a.rs")
+    sem_state.lsp.semantic_path = "/project/a.rs"
+    sem_state.lsp.semantic_epoch = sem_state.editor.buffer.edit_epoch
+    let toks: Vec<LspSemanticToken> = [LspSemanticToken {
+        line: 0u64,
+        col: 4u64,
+        length: 1u64,
+        tone: syntax.Tone.StringLit,
+        modifiers: 0u32,
+    }]
+    sem_state.lsp.semantic_tokens = toks
+    let app2 = editor_headless(100u16, 24u16)
+    app2.draw { mut v => draw(mut sem_state, mut v) }
+    assert std.text.contains(app2.ansi_str(), "204;204;204")
+
+    let sig_state: State = editor_view_state("fn f(a: i32, b: i32) {}\n", "/project/a.rs")
+    sig_state.editor.vim_mode = .Insert
+    sig_state.lsp.signature_open = true
+    let signatures: Vec<LspSignatureInfo> = [LspSignatureInfo {
+        label: "fn f(a: i32, b: i32)",
+        parameters: [
+            LspParameterInfo { label: "a: i32" },
+            LspParameterInfo { label: "b: i32" },
+        ],
+    }]
+    sig_state.lsp.signature_items = signatures
+    sig_state.lsp.signature_active = 0u64
+    sig_state.lsp.signature_active_param = 1u64
+    let progress: Vec<LspProgressItem> = [LspProgressItem {
+        key: "rust|/project",
+        token: "t1",
+        title: "Indexing",
+        message: "crates",
+        percentage: .Some(42u64),
+    }]
+    sig_state.lsp.progress = progress
+    let app3 = editor_headless(120u16, 24u16)
+    app3.draw { mut v => draw(mut sig_state, mut v) }
+    assert app3.contains("fn f(a: i32, b: i32)")
+    assert app3.contains("param 2/2: b: i32")
+    assert app3.contains("Indexing: crates 42%")
+}

@@ -21,6 +21,9 @@ pub struct LspMessageInfo {
 pub struct LspSyncCaps {
     pub change_kind: u8
     pub save_include_text: bool
+    pub signature_help: bool
+    pub inlay_hints: bool
+    pub semantic_tokens: bool
 }
 
 pub struct LspInitializeOutcome {
@@ -97,6 +100,47 @@ pub struct LspCompletionItem {
 pub struct LspCompletionList {
     pub items: Vec<LspCompletionItem>
     pub is_incomplete: bool
+}
+
+pub struct LspParameterInfo {
+    pub label: str
+}
+
+pub struct LspSignatureInfo {
+    pub label: str
+    pub parameters: Vec<LspParameterInfo>
+}
+
+pub struct LspSignatureHelp {
+    pub signatures: Vec<LspSignatureInfo>
+    pub active_signature: u64
+    pub active_parameter: u64
+}
+
+pub struct LspInlayHint {
+    pub line: u64
+    pub col: u64
+    pub label: str
+    pub padding_left: bool
+    pub padding_right: bool
+    pub kind: u8
+}
+
+@derive(Copy)
+pub struct LspSemanticToken {
+    pub line: u64
+    pub col: u64
+    pub length: u64
+    pub tone: syntax.Tone
+    pub modifiers: u32
+}
+
+pub struct LspProgressValue {
+    pub token: str
+    pub kind: u8
+    pub title: str
+    pub message: str
+    pub percentage: Option<u64>
 }
 
 /// Wraps one JSON-RPC body in an LSP `Content-Length` frame.
@@ -284,7 +328,7 @@ pub fn lsp_initialize_params(root_uri: str, root_name: str) -> str {
     push_quoted(mut b, root_uri)
     b.push_str(",\"name\":")
     push_quoted(mut b, root_name)
-    b.push_str("}],\"capabilities\":{\"workspace\":{\"configuration\":true,\"workspaceFolders\":true},\"textDocument\":{\"synchronization\":{\"didSave\":true,\"willSave\":false,\"willSaveWaitUntil\":false},\"publishDiagnostics\":{\"relatedInformation\":false,\"versionSupport\":false}},\"window\":{\"workDoneProgress\":true}}}")
+    b.push_str("}],\"capabilities\":{\"workspace\":{\"configuration\":true,\"workspaceFolders\":true},\"textDocument\":{\"synchronization\":{\"didSave\":true,\"willSave\":false,\"willSaveWaitUntil\":false},\"publishDiagnostics\":{\"relatedInformation\":false,\"versionSupport\":false},\"signatureHelp\":{\"dynamicRegistration\":false,\"signatureInformation\":{\"documentationFormat\":[\"plaintext\",\"markdown\"],\"parameterInformation\":{\"labelOffsetSupport\":false}}},\"inlayHint\":{\"dynamicRegistration\":false},\"semanticTokens\":{\"dynamicRegistration\":false,\"requests\":{\"full\":true},\"tokenTypes\":[],\"tokenModifiers\":[],\"formats\":[\"relative\"],\"overlappingTokenSupport\":false,\"multilineTokenSupport\":false}},\"window\":{\"workDoneProgress\":true}}}")
     bytes_to_str(b)
 }
 
@@ -353,6 +397,40 @@ pub fn lsp_completion_params(
         b.push_str(",\"triggerCharacter\":")
         push_quoted(mut b, trigger_character)
     }
+    b.push_str("}}")
+    bytes_to_str(b)
+}
+
+pub fn lsp_signature_params(uri: str, line: u64, character: u64, trigger_kind: u64) -> str {
+    let b: std.bytes.Bytes = std.bytes.Bytes.with_capacity(180u64 + uri.len())
+    b.push_str("{\"textDocument\":{\"uri\":")
+    push_quoted(mut b, uri)
+    b.push_str("},\"position\":{\"line\":")
+    b.push_u64(line)
+    b.push_str(",\"character\":")
+    b.push_u64(character)
+    b.push_str("},\"context\":{\"triggerKind\":")
+    b.push_u64(trigger_kind)
+    b.push_str(",\"isRetrigger\":false}}")
+    bytes_to_str(b)
+}
+
+pub fn lsp_inlay_hint_params(uri: str, end_line: u64, end_col: u64) -> str {
+    let b: std.bytes.Bytes = std.bytes.Bytes.with_capacity(220u64 + uri.len())
+    b.push_str("{\"textDocument\":{\"uri\":")
+    push_quoted(mut b, uri)
+    b.push_str("},\"range\":{\"start\":{\"line\":0,\"character\":0},\"end\":{\"line\":")
+    b.push_u64(end_line)
+    b.push_str(",\"character\":")
+    b.push_u64(end_col)
+    b.push_str("}}}")
+    bytes_to_str(b)
+}
+
+pub fn lsp_semantic_tokens_params(uri: str) -> str {
+    let b: std.bytes.Bytes = std.bytes.Bytes.with_capacity(80u64 + uri.len())
+    b.push_str("{\"textDocument\":{\"uri\":")
+    push_quoted(mut b, uri)
     b.push_str("}}")
     bytes_to_str(b)
 }
@@ -487,8 +565,18 @@ pub fn lsp_inspect_message(body: str) -> LspMessageInfo {
     }
 }
 
+fn empty_sync_caps() -> LspSyncCaps {
+    LspSyncCaps {
+        change_kind: 1u8,
+        save_include_text: false,
+        signature_help: false,
+        inlay_hints: false,
+        semantic_tokens: false,
+    }
+}
+
 pub fn lsp_parse_initialize_outcome(body: str) -> LspInitializeOutcome {
-    let failed: LspSyncCaps = LspSyncCaps { change_kind: 1u8, save_include_text: false }
+    let failed: LspSyncCaps = empty_sync_caps()
     let parsed: std.json.Doc = try {
         std.json.Doc.parse(body)?
     } catch {
@@ -513,8 +601,14 @@ pub fn lsp_parse_initialize_outcome(body: str) -> LspInitializeOutcome {
     }
     let change_kind: u8 = 1u8
     let save_include: bool = false
+    let signature_help: bool = false
+    let inlay_hints: bool = false
+    let semantic_tokens: bool = false
     match result.get("capabilities") {
         .Some(caps) => {
+            signature_help = caps.get("signatureHelpProvider") is .Some
+            inlay_hints = caps.get("inlayHintProvider") is .Some
+            semantic_tokens = caps.get("semanticTokensProvider") is .Some
             match caps.get("textDocumentSync") {
                 .Some(sync) => {
                     if sync.is_number() {
@@ -550,7 +644,13 @@ pub fn lsp_parse_initialize_outcome(body: str) -> LspInitializeOutcome {
     }
     LspInitializeOutcome {
         ok: true,
-        caps: LspSyncCaps { change_kind: change_kind, save_include_text: save_include },
+        caps: LspSyncCaps {
+            change_kind: change_kind,
+            save_include_text: save_include,
+            signature_help: signature_help,
+            inlay_hints: inlay_hints,
+            semantic_tokens: semantic_tokens,
+        },
         error: "",
     }
 }
@@ -1548,4 +1648,546 @@ pub fn lsp_parse_completion_triggers(body: str) -> Vec<str> {
         .None => (),
     }
     out
+}
+
+fn append_unique_str(mut out: Vec<str>, text: str) {
+    if text.len() == 0u64 {
+        return
+    }
+    for i in 0..out.len() {
+        if out[i] == text {
+            return
+        }
+    }
+    out.push(text.clone())
+}
+
+fn parse_str_array(node: std.json.DocNode, mut out: Vec<str>, limit: u64) {
+    if !node.is_array() {
+        return
+    }
+    let it = node.elems()
+    while out.len() < limit {
+        let next: Option<std.json.DocNode> = it.next(node)
+        let .Some(item) = next else {
+            break
+        }
+        let text: str = item.as_str() ?? ""
+        append_unique_str(mut out, text)
+    }
+}
+
+/// Signature-help trigger characters advertised by the server's capabilities.
+pub fn lsp_parse_signature_triggers(body: str) -> Vec<str> {
+    let out: Vec<str> = Vec.new()
+    let parsed: std.json.Doc = try {
+        std.json.Doc.parse(body)?
+    } catch {
+        std.json.Bad { .. } => return out,
+    }
+    let root: std.json.DocNode = parsed.root()
+    let result = match root.get("result") {
+        .Some(r) => r,
+        .None => return out,
+    }
+    let caps = match result.get("capabilities") {
+        .Some(c) => c,
+        .None => return out,
+    }
+    let provider = match caps.get("signatureHelpProvider") {
+        .Some(p) => p,
+        .None => return out,
+    }
+    if provider.is_object() {
+        match provider.get("triggerCharacters") {
+            .Some(t) => parse_str_array(t, mut out, 32u64),
+            .None => (),
+        }
+        match provider.get("retriggerCharacters") {
+            .Some(t) => parse_str_array(t, mut out, 32u64),
+            .None => (),
+        }
+    }
+    if out.len() == 0u64 {
+        out.push("(")
+        out.push(",")
+    }
+    out
+}
+
+/// Semantic token type names from `semanticTokensProvider.legend.tokenTypes`.
+pub fn lsp_parse_semantic_token_types(body: str) -> Vec<str> {
+    let out: Vec<str> = Vec.new()
+    let parsed: std.json.Doc = try {
+        std.json.Doc.parse(body)?
+    } catch {
+        std.json.Bad { .. } => return out,
+    }
+    let root: std.json.DocNode = parsed.root()
+    let result = match root.get("result") {
+        .Some(r) => r,
+        .None => return out,
+    }
+    let caps = match result.get("capabilities") {
+        .Some(c) => c,
+        .None => return out,
+    }
+    let provider = match caps.get("semanticTokensProvider") {
+        .Some(p) => p,
+        .None => return out,
+    }
+    if !provider.is_object() {
+        return out
+    }
+    let legend = match provider.get("legend") {
+        .Some(l) => l,
+        .None => return out,
+    }
+    let types = match legend.get("tokenTypes") {
+        .Some(t) => t,
+        .None => return out,
+    }
+    if types.is_array() {
+        let it = types.elems()
+        while out.len() < 256u64 {
+            let next: Option<std.json.DocNode> = it.next(types)
+            let .Some(item) = next else {
+                break
+            }
+            out.push((item.as_str() ?? "").clone())
+        }
+    }
+    out
+}
+
+fn parse_parameter_info(node: std.json.DocNode, sig_label: str) -> Option<LspParameterInfo> {
+    if !node.is_object() {
+        return .None
+    }
+    let label: str = match node.get("label") {
+        .Some(l) => {
+            if l.is_str() {
+                (l.as_str() ?? "").clone()
+            } else if l.is_array() {
+                let it = l.elems()
+                let start = 0u64
+                let end = 0u64
+                let count = 0u64
+                while count < 2u64 {
+                    let next: Option<std.json.DocNode> = it.next(l)
+                    let .Some(item) = next else {
+                        break
+                    }
+                    let v: u64 = item.as_u64() ?? 0u64
+                    if count == 0u64 {
+                        start = v
+                    } else {
+                        end = v
+                    }
+                    count += 1u64
+                }
+                if count == 2u64 {
+                    let a: u64 = lsp_byte_col(sig_label, start)
+                    let b: u64 = lsp_byte_col(sig_label, end)
+                    if a <= b && b <= sig_label.len() {
+                        sig_label[a..b].clone()
+                    } else {
+                        ""
+                    }
+                } else {
+                    ""
+                }
+            } else {
+                ""
+            }
+        },
+        .None => "",
+    }
+    .Some(LspParameterInfo { label: label })
+}
+
+/// Parses `textDocument/signatureHelp` result into signatures and active indices.
+pub fn lsp_parse_signature_help(body: str) -> Option<LspSignatureHelp> {
+    let parsed: std.json.Doc = try {
+        std.json.Doc.parse(body)?
+    } catch {
+        std.json.Bad { .. } => return .None,
+    }
+    let root: std.json.DocNode = parsed.root()
+    let result = match root.get("result") {
+        .Some(r) => r,
+        .None => return .Some(LspSignatureHelp {
+            signatures: Vec.new(),
+            active_signature: 0u64,
+            active_parameter: 0u64,
+        }),
+    }
+    if result.is_null() || !result.is_object() {
+        return .Some(LspSignatureHelp {
+            signatures: Vec.new(),
+            active_signature: 0u64,
+            active_parameter: 0u64,
+        })
+    }
+    let active_signature: u64 = match result.get("activeSignature") {
+        .Some(v) => v.as_u64() ?? 0u64,
+        .None => 0u64,
+    }
+    let active_parameter: u64 = match result.get("activeParameter") {
+        .Some(v) => v.as_u64() ?? 0u64,
+        .None => 0u64,
+    }
+    let signatures: Vec<LspSignatureInfo> = Vec.new()
+    match result.get("signatures") {
+        .Some(arr) => {
+            if arr.is_array() {
+                let it = arr.elems()
+                while signatures.len() < 16u64 {
+                    let next: Option<std.json.DocNode> = it.next(arr)
+                    let .Some(item) = next else {
+                        break
+                    }
+                    if !item.is_object() {
+                        continue
+                    }
+                    let sig_label: str = match item.get("label") {
+                        .Some(v) => (v.as_str() ?? "").clone(),
+                        .None => "",
+                    }
+                    if sig_label.len() == 0u64 {
+                        continue
+                    }
+                    let params: Vec<LspParameterInfo> = Vec.new()
+                    match item.get("parameters") {
+                        .Some(plist) => {
+                            if plist.is_array() {
+                                let pit = plist.elems()
+                                while params.len() < 64u64 {
+                                    let pnext: Option<std.json.DocNode> = pit.next(plist)
+                                    let .Some(pnode) = pnext else {
+                                        break
+                                    }
+                                    match parse_parameter_info(pnode, sig_label) {
+                                        .Some(p) => params.push(p),
+                                        .None => (),
+                                    }
+                                }
+                            }
+                        },
+                        .None => (),
+                    }
+                    signatures.push(LspSignatureInfo { label: sig_label, parameters: params })
+                }
+            }
+        },
+        .None => (),
+    }
+    .Some(LspSignatureHelp {
+        signatures: signatures,
+        active_signature: active_signature,
+        active_parameter: active_parameter,
+    })
+}
+
+fn inlay_label_text(node: std.json.DocNode) -> str {
+    if node.is_str() {
+        return (node.as_str() ?? "").clone()
+    }
+    let out = ""
+    if !node.is_array() {
+        return out
+    }
+    let it = node.elems()
+    while true {
+        let next: Option<std.json.DocNode> = it.next(node)
+        let .Some(item) = next else {
+            break
+        }
+        if item.is_str() {
+            out.push(item.as_str() ?? "")
+        } else if item.is_object() {
+            match item.get("value") {
+                .Some(v) => out.push(v.as_str() ?? ""),
+                .None => (),
+            }
+        }
+    }
+    out
+}
+
+/// Parses `textDocument/inlayHint` result into sorted hints (bounded).
+pub fn lsp_parse_inlay_hints(body: str) -> Vec<LspInlayHint> {
+    let out: Vec<LspInlayHint> = Vec.new()
+    let parsed: std.json.Doc = try {
+        std.json.Doc.parse(body)?
+    } catch {
+        std.json.Bad { .. } => return out,
+    }
+    let root: std.json.DocNode = parsed.root()
+    let result = match root.get("result") {
+        .Some(r) => r,
+        .None => return out,
+    }
+    if result.is_null() || !result.is_array() {
+        return out
+    }
+    let it = result.elems()
+    while out.len() < 2000u64 {
+        let next: Option<std.json.DocNode> = it.next(result)
+        let .Some(item) = next else {
+            break
+        }
+        if !item.is_object() {
+            continue
+        }
+        let pos = match item.get("position") {
+            .Some(p) => p,
+            .None => continue,
+        }
+        let (line, col) = push_position(pos)
+        let label: str = match item.get("label") {
+            .Some(l) => inlay_label_text(l),
+            .None => "",
+        }
+        if label.len() == 0u64 {
+            continue
+        }
+        let padding_left: bool = match item.get("paddingLeft") {
+            .Some(v) => v.as_bool() ?? false,
+            .None => false,
+        }
+        let padding_right: bool = match item.get("paddingRight") {
+            .Some(v) => v.as_bool() ?? false,
+            .None => false,
+        }
+        let kind: u8 = match item.get("kind") {
+            .Some(v) => {
+                let k: u64 = v.as_u64() ?? 0u64
+                if k == 2u64 { 2u8 } else { 1u8 }
+            },
+            .None => 0u8,
+        }
+        out.push(LspInlayHint {
+            line: line,
+            col: col,
+            label: label,
+            padding_left: padding_left,
+            padding_right: padding_right,
+            kind: kind,
+        })
+    }
+    let n: u64 = out.len()
+    if n > 1u64 {
+        let order: Vec<u64> = Vec.with_capacity(n)
+        for i in 0..n {
+            order.push(i)
+        }
+        order.sort_by(|a: u64, b: u64| -> std.Ordering {
+            let ha = out[a]
+            let hb = out[b]
+            if ha.line != hb.line {
+                return if ha.line < hb.line { .Less } else { .Greater }
+            }
+            if ha.col != hb.col {
+                return if ha.col < hb.col { .Less } else { .Greater }
+            }
+            .Equal
+        })
+        let sorted: Vec<LspInlayHint> = Vec.with_capacity(n)
+        for i in 0..n {
+            let h = out[order[i]]
+            sorted.push(LspInlayHint {
+                line: h.line,
+                col: h.col,
+                label: h.label.clone(),
+                padding_left: h.padding_left,
+                padding_right: h.padding_right,
+                kind: h.kind,
+            })
+        }
+        return sorted
+    }
+    out
+}
+
+/// Maps an LSP semantic token type name to a syntax tone.
+pub fn lsp_semantic_tone(name: str) -> syntax.Tone {
+    if std.text.contains(name, "comment") {
+        return .Comment
+    }
+    if std.text.contains(name, "string") || name == "regexp" {
+        return .StringLit
+    }
+    if std.text.contains(name, "number") {
+        return .Number
+    }
+    if std.text.contains(name, "keyword") || name == "operator" {
+        return .Keyword
+    }
+    if std.text.contains(name, "type") || std.text.contains(name, "class")
+        || std.text.contains(name, "struct") || std.text.contains(name, "enum")
+        || std.text.contains(name, "interface") || std.text.contains(name, "namespace")
+        || std.text.contains(name, "typeParameter") || std.text.contains(name, "macro")
+        || std.text.contains(name, "enumMember")
+    {
+        return .Type
+    }
+    if std.text.contains(name, "function") || std.text.contains(name, "method")
+        || std.text.contains(name, "constructor")
+    {
+        return .Function
+    }
+    if std.text.contains(name, "property") || std.text.contains(name, "member")
+        || std.text.contains(name, "field") || std.text.contains(name, "key")
+    {
+        return .Property
+    }
+    if std.text.contains(name, "parameter") {
+        return .Parameter
+    }
+    if std.text.contains(name, "variable") || std.text.contains(name, "label") {
+        return .Variable
+    }
+    if std.text.contains(name, "operator") {
+        return .Operator
+    }
+    if std.text.contains(name, "punctuation") || std.text.contains(name, "delimiter") {
+        return .Punctuation
+    }
+    if std.text.contains(name, "constant") {
+        return .Constant
+    }
+    .Plain
+}
+
+/// Parses `textDocument/semanticTokens/full` relative data using the server's legend.
+pub fn lsp_parse_semantic_tokens(body: str, token_types: [str]) -> Vec<LspSemanticToken> {
+    let out: Vec<LspSemanticToken> = Vec.new()
+    let parsed: std.json.Doc = try {
+        std.json.Doc.parse(body)?
+    } catch {
+        std.json.Bad { .. } => return out,
+    }
+    let root: std.json.DocNode = parsed.root()
+    let result = match root.get("result") {
+        .Some(r) => r,
+        .None => return out,
+    }
+    let data: Option<std.json.DocNode> = if result.is_array() {
+        .Some(result)
+    } else if result.is_object() {
+        result.get("data")
+    } else {
+        .None
+    }
+    let .Some(arr) = data else {
+        return out
+    }
+    if !arr.is_array() {
+        return out
+    }
+    let nums: Vec<u64> = Vec.with_capacity(512u64)
+    let it = arr.elems()
+    while nums.len() < 400_000u64 {
+        let next: Option<std.json.DocNode> = it.next(arr)
+        let .Some(item) = next else {
+            break
+        }
+        nums.push(item.as_u64() ?? 0u64)
+    }
+    let mut_line: u64 = 0u64
+    let mut_col: u64 = 0u64
+    let i: u64 = 0u64
+    while i + 4u64 < nums.len() && out.len() < 80_000u64 {
+        let delta_line: u64 = nums[i]
+        let delta_start: u64 = nums[i + 1u64]
+        let length: u64 = nums[i + 2u64]
+        let type_idx: u64 = nums[i + 3u64]
+        let modifiers: u32 = (nums[i + 4u64] & 0xFFFFFFFFu64).to_u32()
+        if delta_line > 0u64 {
+            mut_line += delta_line
+            mut_col = delta_start
+        } else {
+            mut_col += delta_start
+        }
+        if length > 0u64 {
+            let name: str = if type_idx < token_types.len() {
+                token_types[type_idx]
+            } else {
+                ""
+            }
+            out.push(LspSemanticToken {
+                line: mut_line,
+                col: mut_col,
+                length: length,
+                tone: lsp_semantic_tone(name),
+                modifiers: modifiers,
+            })
+        }
+        i += 5u64
+    }
+    out
+}
+
+/// Parses one `$/progress` notification value.
+pub fn lsp_parse_progress(body: str) -> Option<LspProgressValue> {
+    let parsed: std.json.Doc = try {
+        std.json.Doc.parse(body)?
+    } catch {
+        std.json.Bad { .. } => return .None,
+    }
+    let root: std.json.DocNode = parsed.root()
+    let params = match root.get("params") {
+        .Some(p) => p,
+        .None => return .None,
+    }
+    let token: str = match params.get("token") {
+        .Some(t) => {
+            if t.is_str() {
+                (t.as_str() ?? "").clone()
+            } else {
+                id_token(t)
+            }
+        },
+        .None => return .None,
+    }
+    let value = match params.get("value") {
+        .Some(v) => v,
+        .None => return .None,
+    }
+    if !value.is_object() {
+        return .None
+    }
+    let kind_name: str = match value.get("kind") {
+        .Some(k) => (k.as_str() ?? "").clone(),
+        .None => return .None,
+    }
+    let kind: u8 = if kind_name == "begin" {
+        1u8
+    } else if kind_name == "report" {
+        2u8
+    } else if kind_name == "end" {
+        3u8
+    } else {
+        return .None
+    }
+    let title: str = match value.get("title") {
+        .Some(v) => (v.as_str() ?? "").clone(),
+        .None => "",
+    }
+    let message: str = match value.get("message") {
+        .Some(v) => (v.as_str() ?? "").clone(),
+        .None => "",
+    }
+    let percentage: Option<u64> = match value.get("percentage") {
+        .Some(v) => v.as_u64(),
+        .None => .None,
+    }
+    .Some(LspProgressValue {
+        token: token,
+        kind: kind,
+        title: title,
+        message: message,
+        percentage: percentage,
+    })
 }

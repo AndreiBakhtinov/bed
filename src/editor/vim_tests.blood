@@ -292,3 +292,77 @@ test "open_path reports missing and binary files precisely" {
         }
     }
 }
+
+test "dot repeats last change and insert session" {
+    provide { std.sys.SystemFs, TreeSitterSys } {
+        let s: State = editor_state("abcdef", "")
+        type_keys(mut s, ['x'])
+        assert s.editor.buffer.lines[0] == "bcdef"
+        type_keys(mut s, ['.'])
+        assert s.editor.buffer.lines[0] == "cdef"
+        type_keys(mut s, ['2', '.'])
+        assert s.editor.buffer.lines[0] == "ef"
+
+        let s2: State = editor_state("one two three", "")
+        type_keys(mut s2, ['d', 'w'])
+        assert s2.editor.buffer.lines[0] == "two three"
+        type_keys(mut s2, ['.'])
+        assert s2.editor.buffer.lines[0] == "three"
+
+        let s3: State = editor_state("a\nb\nc\n", "")
+        type_keys(mut s3, ['d', 'd'])
+        assert s3.editor.buffer.lines.len() == 2u64
+        type_keys(mut s3, ['.'])
+        assert s3.editor.buffer.lines.len() == 1u64
+        assert s3.editor.buffer.lines[0] == "c"
+
+        let s4: State = editor_state("ab", "")
+        type_keys(mut s4, ['i', 'X', terminal.KEY_ESCAPE])
+        assert s4.editor.buffer.lines[0] == "Xab"
+        type_keys(mut s4, ['.'])
+        assert s4.editor.buffer.lines[0] == "XXab"
+
+        let s5: State = editor_state("", "")
+        type_keys(mut s5, ['o', 'h', 'i', terminal.KEY_ESCAPE])
+        assert s5.editor.buffer.lines.len() == 2u64
+        assert s5.editor.buffer.lines[1] == "hi"
+        type_keys(mut s5, ['.'])
+        assert s5.editor.buffer.lines.len() == 3u64
+        assert s5.editor.buffer.lines[2] == "hi"
+
+        // Undo does not overwrite the repeated change.
+        let s6: State = editor_state("abc", "")
+        type_keys(mut s6, ['x'])
+        assert s6.editor.buffer.lines[0] == "bc"
+        type_keys(mut s6, ['u'])
+        assert s6.editor.buffer.lines[0] == "abc"
+        type_keys(mut s6, ['.'])
+        assert s6.editor.buffer.lines[0] == "bc"
+
+        // A literal '.' typed in Insert mode is part of the session, not dot-repeat.
+        let s7: State = editor_state("", "")
+        type_keys(mut s7, ['i', 'a', '.', 'b', terminal.KEY_ESCAPE])
+        assert s7.editor.buffer.lines[0] == "a.b"
+        assert s7.editor.last_change.len() == 5u64
+        type_keys(mut s7, ['.'])
+        assert s7.editor.buffer.lines[0] == "a.a.bb"
+    }
+}
+
+test "enter and o use auto-indent in insert flow" {
+    provide { std.sys.SystemFs, TreeSitterSys } {
+        let s: State = editor_state("fn main() {", "")
+        s.editor.vim_mode = .Insert
+        s.editor.buffer.cursor_row = 0u64
+        s.editor.buffer.cursor_col = s.editor.buffer.lines[0].len()
+        type_keys(mut s, [terminal.KEY_ENTER])
+        assert s.editor.buffer.lines.len() == 2u64
+        assert s.editor.buffer.lines[1] == "    "
+        assert s.editor.buffer.cursor_col == 4u64
+
+        let s2: State = editor_state("fn main() {", "")
+        type_keys(mut s2, ['o', 'x', terminal.KEY_ESCAPE])
+        assert s2.editor.buffer.lines.len() == 2u64
+        assert s2.editor.buffer.lines[1] == "    x"
+    }
+}

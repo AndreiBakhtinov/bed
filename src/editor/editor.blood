@@ -49,6 +49,9 @@ pub struct EditorState {
     pub awaiting_space: bool,
     pub awaiting_textobj: u8,
     pub awaiting_z: bool,
+    pub repeat_scratch: Vec<u32>,
+    pub last_change: Vec<u32>,
+    pub repeat_changed: bool,
     pub ts: TsAst,
 }
 
@@ -84,6 +87,9 @@ pub fn EditorState.new() -> EditorState {
         awaiting_space: false,
         awaiting_textobj: 0u8,
         awaiting_z: false,
+        repeat_scratch: Vec.new(),
+        last_change: Vec.new(),
+        repeat_changed: false,
         ts: TsAst.new(),
     }
 }
@@ -141,6 +147,9 @@ fn apply_buffer(mut e: EditorState, move b: Buffer, path: str, preview: bool) {
     e.awaiting_space = false
     e.awaiting_textobj = 0u8
     e.awaiting_z = false
+    e.repeat_scratch.clear()
+    e.last_change.clear()
+    e.repeat_changed = false
     ts_invalidate_display(mut e.ts)
 }
 
@@ -242,6 +251,9 @@ pub fn EditorState.close(mut e: EditorState) {
     e.awaiting_space = false
     e.awaiting_textobj = 0u8
     e.awaiting_z = false
+    e.repeat_scratch.clear()
+    e.last_change.clear()
+    e.repeat_changed = false
     ts_invalidate_display(mut e.ts)
 }
 

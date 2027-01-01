@@ -97,7 +97,7 @@ fn mark_severity_at(marks: [DiagMark], at: u64) -> Option<u8> {
 
 fn emit_code_span<Msg>(
     mut v: tui.View<Msg>, line: str, a: u64, b: u64, fg: ui.tokens.PackedColor, attrs: u16, th: tui.Theme,
-    pr: PaintRange, marks: [DiagMark],
+    pr: PaintRange, marks: [DiagMark], guides: [u64],
 ) {
     let p: u64 = a
     while p < b {
@@ -123,6 +123,22 @@ fn emit_code_span<Msg>(
                 nxt = m.end
             }
         }
+        for i in 0..guides.len() {
+            let g: u64 = guides[i]
+            if g > p && g < nxt {
+                nxt = g
+            }
+        }
+        let guide_here: bool = for i in 0..guides.len() {
+            if guides[i] == p {
+                break true
+            }
+        } else {
+            false
+        }
+        if guide_here && nxt > p + 1u64 {
+            nxt = p + 1u64
+        }
         let in_cur: bool = pr.cur_active && p >= pr.cur_a && p < pr.cur_b
         let in_sel: bool = pr.sel_active && p >= pr.sel_a && p < pr.sel_b
         let diag_sev: Option<u8> = mark_severity_at(marks, p)
@@ -134,7 +150,12 @@ fn emit_code_span<Msg>(
             .Some(_) => attrs | ui.tokens.ATTR_UNDERLINE,
             .None => attrs,
         }
-        let piece: str = line[p..nxt]
+        let piece: str = if guide_here { "│" } else { line[p..nxt] }
+        let style_fg: ui.tokens.PackedColor = if guide_here && diag_sev is .None {
+            th.faint.foreground
+        } else {
+            out_fg
+        }
         if in_cur {
             v.span(piece, tui.Style {
                 foreground: th.base,
@@ -142,9 +163,9 @@ fn emit_code_span<Msg>(
                 attributes: 0u16,
             })
         } else if in_sel {
-            v.span(piece, tui.Style { foreground: out_fg, background: th.selected, attributes: out_attrs })
+            v.span(piece, tui.Style { foreground: style_fg, background: th.selected, attributes: out_attrs })
         } else {
-            v.span(piece, tui.Style { foreground: out_fg, attributes: out_attrs })
+            v.span(piece, tui.Style { foreground: style_fg, attributes: out_attrs })
         }
         p = nxt
     }
@@ -214,6 +235,113 @@ pub fn editor_wrap_cols(cols: u16, total_lines: u64) -> u64 {
     let content: u64 = if e1 > 4u64 { e1 - 4u64 } else { 1u64 }
     let gutter: u64 = number_width(total_lines) + 4u64
     if content > gutter { content - gutter } else { 1u64 }
+}
+
+fn append_base_clip(mut out: Vec<HiSpan>, base: [HiSpan], from: u64, to: u64) {
+    if to <= from {
+        return
+    }
+    for i in 0..base.len() {
+        let sp: HiSpan = base[i]
+        let a: u64 = if sp.start > from { sp.start } else { from }
+        let b: u64 = if sp.end < to { sp.end } else { to }
+        if a < b {
+            push_hi(mut out, a, b, sp.fg, sp.attrs)
+        }
+    }
+}
+
+fn semantic_overlay_line(s: State, row: u64, line: str, base: [HiSpan]) -> Vec<HiSpan> {
+    let out: Vec<HiSpan> = Vec.new()
+    if !(s.lsp.semantic_path == s.editor.buffer.path
+        && s.lsp.semantic_epoch == s.editor.buffer.edit_epoch)
+    {
+        return out
+    }
+    let sem: Vec<HiSpan> = Vec.new()
+    for i in 0..s.lsp.semantic_tokens.len() {
+        let t: LspSemanticToken = s.lsp.semantic_tokens[i]
+        if t.line != row {
+            continue
+        }
+        let a: u64 = lsp_byte_col(line, t.col)
+        let b: u64 = lsp_byte_col(line, t.col + t.length)
+        if b > a {
+            sem.push(HiSpan {
+                start: a,
+                end: b,
+                fg: ui.tokens.PackedColor.hex(tone_rgb(t.tone)),
+                attrs: 0u16,
+            })
+        }
+    }
+    if sem.len() == 0u64 {
+        return out
+    }
+    let cursor: u64 = 0u64
+    for i in 0..sem.len() {
+        let t: HiSpan = sem[i]
+        let a: u64 = if t.start > line.len() { line.len() } else { t.start }
+        let b: u64 = if t.end > line.len() { line.len() } else { t.end }
+        if b <= a {
+            continue
+        }
+        if a > cursor {
+            append_base_clip(mut out, base, cursor, a)
+        }
+        let a2: u64 = if a < cursor { cursor } else { a }
+        if b > a2 {
+            push_hi(mut out, a2, b, t.fg, t.attrs)
+            cursor = b
+        }
+    }
+    if cursor < line.len() {
+        append_base_clip(mut out, base, cursor, line.len())
+    }
+    out
+}
+
+fn draw_code_slice<Msg>(
+    mut v: tui.View<Msg>, line: str, a: u64, b: u64, spans: [HiSpan], th: tui.Theme,
+    paint: PaintRange, marks: [DiagMark], guides: [u64],
+) {
+    if b <= a {
+        return
+    }
+    if spans.len() == 0u64 {
+        emit_code_span(mut v, line, a, b, th.text.foreground, 0u16, th, paint, marks, guides)
+        return
+    }
+    for i in 0..spans.len() {
+        let sp: HiSpan = spans[i]
+        let a0: u64 = if sp.start > a { sp.start } else { a }
+        let b0: u64 = if sp.end < b { sp.end } else { b }
+        if a0 < b0 {
+            emit_code_span(mut v, line, a0, b0, sp.fg, sp.attrs, th, paint, marks, guides)
+        }
+    }
+}
+
+fn indent_guides(line: str) -> Vec<u64> {
+    let out: Vec<u64> = Vec.new()
+    let col: u64 = 0u64
+    for i in 0..line.len() {
+        let b: u8 = line.byte(i)
+        if b == ' ' {
+            if col % 4u64 == 0u64 {
+                out.push(i)
+            }
+            col += 1u64
+        } else if b == '\t' {
+            if col % 4u64 == 0u64 {
+                out.push(i)
+            }
+            col += 4u64
+        } else {
+            break
+        }
+    }
+    out
 }
 
 fn draw_editor_row<Msg>(
@@ -311,12 +439,19 @@ fn draw_editor_row<Msg>(
     }
     let sign_bold: bool = mark != DIFF_NONE || diag_sev is .Some
     let idx: u64 = row - s.editor.scroll_row
-    let spans: [HiSpan] = if idx < s.editor.view_spans.len() {
+    let base_spans: [HiSpan] = if idx < s.editor.view_spans.len() {
         s.editor.view_spans[idx].view_of()
     } else {
         []
     }
+    let sem_spans: Vec<HiSpan> = semantic_overlay_line(s, row, line, base_spans)
+    let spans: [HiSpan] = if sem_spans.len() > 0u64 {
+        sem_spans.view_of()
+    } else {
+        base_spans
+    }
     let blank: str = if vr.first { "" } else { blank_gutter(num_w) }
+    let guides: Vec<u64> = indent_guides(line)
     v.rich(width: .Fill, height: .fixed(1), background: row_bg) { mut v =>
         if vr.first {
             v.span(sign, tui.Style {
@@ -331,18 +466,43 @@ fn draw_editor_row<Msg>(
         } else {
             v.span(blank, tui.Style { foreground: comet, attributes: 0u16 })
         }
-        if spans.len() == 0u64 && line.len() > 0u64 {
-            if vr.start < vr.end {
-                emit_code_span(mut v, line, vr.start, vr.end, th.text.foreground, 0u16, th, paint, marks.view_of())
+        let inlay_active: bool = s.lsp.inlay_path == s.editor.buffer.path
+            && s.lsp.inlay_epoch == s.editor.buffer.edit_epoch
+        let pos: u64 = vr.start
+        if inlay_active {
+            for hi in 0..s.lsp.inlay_hints.len() {
+                let h: LspInlayHint = s.lsp.inlay_hints[hi]
+                if h.line != row {
+                    continue
+                }
+                let hcol: u64 = lsp_byte_col(line, h.col)
+                let in_range: bool = (hcol >= vr.start && hcol < vr.end)
+                    || (hcol == line.len() && vr.end == line.len() && hcol >= vr.start)
+                if !in_range || hcol < pos {
+                    continue
+                }
+                draw_code_slice(
+                    mut v, line, pos, hcol, spans, th, paint, marks.view_of(), guides.view_of(),
+                )
+                let txt = ""
+                if h.padding_left {
+                    txt.push(" ")
+                }
+                txt.push(h.label)
+                if h.padding_right {
+                    txt.push(" ")
+                }
+                v.span(txt, tui.Style {
+                    foreground: th.quiet.foreground,
+                    background: row_bg,
+                    attributes: 0u16,
+                })
+                pos = hcol
             }
         }
-        for sp in spans {
-            let a0: u64 = if sp.start > vr.start { sp.start } else { vr.start }
-            let b0: u64 = if sp.end < vr.end { sp.end } else { vr.end }
-            if a0 < b0 {
-                emit_code_span(mut v, line, a0, b0, sp.fg, sp.attrs, th, paint, marks.view_of())
-            }
-        }
+        draw_code_slice(
+            mut v, line, pos, vr.end, spans, th, paint, marks.view_of(), guides.view_of(),
+        )
         if vr.end == line.len() && s.editor.ts.valid
             && s.editor.ts.path == s.editor.buffer.path
             && s.editor.ts.epoch == s.editor.buffer.edit_epoch

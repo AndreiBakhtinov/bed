@@ -215,6 +215,115 @@ pub fn State.lsp_maybe_trigger_completion(mut s: State, ch: str) -> bool {
     false
 }
 
+pub fn State.lsp_maybe_trigger_signature(mut s: State, ch: str) -> bool {
+    let ix_opt: Option<u64> = active_ready_session(s)
+    let .Some(ix) = ix_opt else {
+        return false
+    }
+    if !s.lsp.sessions[ix].signature_help {
+        return false
+    }
+    let triggers: [str] = s.lsp.sessions[ix].signature_triggers.view_of()
+    let matched: bool = for i in 0..triggers.len() {
+        if triggers[i] == ch {
+            break true
+        }
+    } else {
+        false
+    }
+    if !matched {
+        return false
+    }
+    let (line, col) = cursor_utf16_position(s.editor.buffer)
+    let params: str = lsp_signature_params(s.lsp.active_uri, line, col, 2u64)
+    emit_feature_request(mut s, .SignatureHelp, "textDocument/signatureHelp", params)
+}
+
+pub fn State.lsp_signature_close(mut s: State) {
+    s.lsp.signature_open = false
+    s.lsp.signature_items.clear()
+    s.lsp.signature_active = 0u64
+    s.lsp.signature_active_param = 0u64
+}
+
+pub fn lsp_signature_line(lsp: LspState) -> str {
+    if !lsp.signature_open || lsp.signature_items.len() == 0u64 {
+        return ""
+    }
+    let idx: u64 = if lsp.signature_active < lsp.signature_items.len() {
+        lsp.signature_active
+    } else {
+        0u64
+    }
+    let sig = lsp.signature_items[idx]
+    let out: str = sig.label.clone()
+    if sig.parameters.len() > 0u64 {
+        let pi: u64 = if lsp.signature_active_param < sig.parameters.len() {
+            lsp.signature_active_param
+        } else {
+            0u64
+        }
+        out.push(" · param ${pi + 1u64}/${sig.parameters.len()}")
+        if sig.parameters[pi].label.len() > 0u64 {
+            out.push(": ")
+            out.push(sig.parameters[pi].label)
+        }
+    }
+    out
+}
+
+pub fn State.lsp_request_inlay_hints(mut s: State) -> bool {
+    if active_ready_session(s) is .None {
+        return false
+    }
+    let last_line_idx: u64 = if s.editor.buffer.lines.len() > 0u64 {
+        s.editor.buffer.lines.len() - 1u64
+    } else {
+        0u64
+    }
+    let last_line: str = if last_line_idx < s.editor.buffer.lines.len() {
+        s.editor.buffer.lines[last_line_idx]
+    } else {
+        ""
+    }
+    let end_col: u64 = lsp_utf16_col(last_line, last_line.len())
+    let params: str = lsp_inlay_hint_params(s.lsp.active_uri, last_line_idx, end_col)
+    emit_feature_request(mut s, .InlayHints, "textDocument/inlayHint", params)
+}
+
+pub fn State.lsp_request_semantic_tokens(mut s: State) -> bool {
+    if active_ready_session(s) is .None {
+        return false
+    }
+    let params: str = lsp_semantic_tokens_params(s.lsp.active_uri)
+    emit_feature_request(mut s, .SemanticTokens, "textDocument/semanticTokens/full", params)
+}
+
+/// Sends inlay-hint and semantic-token requests once per document version when supported.
+pub fn State.lsp_request_auxiliary(mut s: State) -> bool {
+    let ix_opt: Option<u64> = active_ready_session(s)
+    let .Some(ix) = ix_opt else {
+        return false
+    }
+    let version: u64 = s.lsp.active_version
+    let want_semantic: bool = s.lsp.sessions[ix].semantic_tokens
+    let want_inlay: bool = s.lsp.sessions[ix].inlay_hints
+    let sent: bool = false
+    if want_semantic && s.lsp.semantic_requested_version != version {
+        if s.lsp_request_semantic_tokens() {
+            s.lsp.semantic_requested_version = version
+            sent = true
+        }
+    }
+    if want_inlay && s.lsp.inlay_requested_version != version {
+        if s.lsp_request_inlay_hints() {
+            s.lsp.inlay_requested_version = version
+            sent = true
+        }
+    }
+    sent
+}
+
 fn completion_filter_lower(lsp: LspState) -> str {
     std.text.ascii_lower_str(lsp.comp_query)
 }
@@ -637,6 +746,10 @@ pub fn lsp_handle_pending_response(
                 lsp.comp_open = false
                 lsp.comp_response_pending = false
             }
+            if req.kind is .SignatureHelp {
+                lsp.signature_open = false
+                lsp.signature_items.clear()
+            }
             return true
         },
         .None => (),
@@ -718,6 +831,50 @@ pub fn lsp_handle_pending_response(
                     false
                 },
             }
+        },
+        .SignatureHelp => {
+            match lsp_parse_signature_help(body) {
+                .Some(help) => {
+                    if help.signatures.len() == 0u64 {
+                        lsp.signature_open = false
+                        lsp.signature_items.clear()
+                    } else {
+                        let n: u64 = help.signatures.len()
+                        let ai: u64 = if help.active_signature < n { help.active_signature } else { 0u64 }
+                        let pcount: u64 = help.signatures[ai].parameters.len()
+                        let ap: u64 = if pcount > 0u64 && help.active_parameter < pcount {
+                            help.active_parameter
+                        } else {
+                            0u64
+                        }
+                        lsp.signature_items = help.signatures
+                        lsp.signature_active = ai
+                        lsp.signature_active_param = ap
+                        lsp.signature_open = true
+                    }
+                },
+                .None => {
+                    lsp.signature_open = false
+                    lsp.signature_items.clear()
+                },
+            }
+            true
+        },
+        .InlayHints => {
+            lsp.inlay_hints = lsp_parse_inlay_hints(body)
+            lsp.inlay_path = lsp_path_from_uri(req.uri)
+            lsp.inlay_epoch = lsp.active_epoch
+            true
+        },
+        .SemanticTokens => {
+            let types: Vec<str> = match lsp_session_index(lsp, req.key) {
+                .Some(ix) => lsp.sessions[ix].semantic_token_types.clone(),
+                .None => Vec.new(),
+            }
+            lsp.semantic_tokens = lsp_parse_semantic_tokens(body, types.view_of())
+            lsp.semantic_path = lsp_path_from_uri(req.uri)
+            lsp.semantic_epoch = lsp.active_epoch
+            true
         },
     }
 }

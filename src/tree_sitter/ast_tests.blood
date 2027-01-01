@@ -212,3 +212,50 @@ test "AST keybindings navigate, fold and apply text objects through the editor" 
         assert s.editor.buffer.lines[0] == "fn alpha() {}"
     }
 }
+
+test "auto indent uses tree-sitter and brace fallback" {
+    provide { TreeSitterSys } {
+        let s: State = ast_test_state("fn main() {", "/tmp/bed_ai.rs")
+        s.editor.buffer.cursor_row = 0u64
+        s.editor.buffer.cursor_col = s.editor.buffer.lines[0].len()
+        Buffer.insert_str(mut s.editor.buffer, "\n")
+        s.auto_indent_new_line()
+        assert s.editor.buffer.lines.len() == 2u64
+        assert s.editor.buffer.lines[1] == "    "
+        assert s.editor.buffer.cursor_col == 4u64
+
+        let s2: State = ast_test_state("fn main() {\n    if x {", "/tmp/bed_ai2.rs")
+        s2.editor.buffer.cursor_row = 1u64
+        s2.editor.buffer.cursor_col = s2.editor.buffer.lines[1].len()
+        Buffer.insert_str(mut s2.editor.buffer, "\n")
+        s2.auto_indent_new_line()
+        assert s2.editor.buffer.lines[2] == "        "
+
+        let s3: State = ast_test_state("fn main() {\n    let x = 1;", "/tmp/bed_ai3.rs")
+        s3.editor.buffer.cursor_row = 1u64
+        s3.editor.buffer.cursor_col = s3.editor.buffer.lines[1].len()
+        Buffer.insert_str(mut s3.editor.buffer, "\n")
+        s3.auto_indent_new_line()
+        assert s3.editor.buffer.lines[2] == "    "
+
+        // No grammar: brace heuristic still works.
+        let s4: State = ast_test_state("unsigned f() {", "/tmp/bed_ai4.unknown")
+        s4.editor.buffer.cursor_row = 0u64
+        s4.editor.buffer.cursor_col = s4.editor.buffer.lines[0].len()
+        Buffer.insert_str(mut s4.editor.buffer, "\n")
+        s4.auto_indent_new_line()
+        assert s4.editor.buffer.lines[1] == "    "
+
+        // Python block: no brace, indentation comes from Tree-sitter structure.
+        let s5: State = ast_test_state("def foo():", "/tmp/bed_ai5.py")
+        if !s5.ast_sync() {
+            assert s5.editor.ts.grammar_missing
+            return
+        }
+        s5.editor.buffer.cursor_row = 0u64
+        s5.editor.buffer.cursor_col = s5.editor.buffer.lines[0].len()
+        Buffer.insert_str(mut s5.editor.buffer, "\n")
+        s5.auto_indent_new_line()
+        assert s5.editor.buffer.lines[1] == "    "
+    }
+}

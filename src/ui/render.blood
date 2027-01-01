@@ -425,6 +425,11 @@ fn draw_status<Msg>(mut v: tui.View<Msg>, s: State, th: tui.Theme) {
                 v.span(s.lsp.status, tui.Style { foreground: th.warn.foreground, attributes: th.warn.attributes })
                 v.span("  ")
             }
+            let progress: str = lsp_progress_summary(s.lsp)
+            if progress.len() > 0u64 {
+                v.span(progress, tui.Style { foreground: th.accent.foreground, attributes: th.accent.attributes })
+                v.span("  ")
+            }
             if s.git.available {
                 v.span(s.git.branch, tui.Style { foreground: th.accent.foreground, attributes: th.accent.attributes })
                 v.span("  ")
@@ -497,10 +502,17 @@ fn draw_hints<Msg>(mut v: tui.View<Msg>, s: State, th: tui.Theme) {
         } else if in_editor {
             match s.editor.vim_mode {
                 .Insert => {
-                    draw_hint(mut v, "Esc", "normal", th)
-                    draw_hint(mut v, "Enter", "newline", th)
-                    draw_hint(mut v, "Bksp", "delete", th)
-                    draw_hint(mut v, "Tab", "4 spaces", th)
+                    if s.lsp.signature_open {
+                        let sig_line: str = lsp_signature_line(s.lsp)
+                        if sig_line.len() > 0u64 {
+                            v.text(sig_line, foreground: th.accent.foreground, attributes: th.accent.attributes)
+                        }
+                    } else {
+                        draw_hint(mut v, "Esc", "normal", th)
+                        draw_hint(mut v, "Enter", "newline", th)
+                        draw_hint(mut v, "Bksp", "delete", th)
+                        draw_hint(mut v, "Tab", "4 spaces", th)
+                    }
                 },
                 .Visual | .VisualLine => {
                     draw_hint(mut v, "Esc", "cancel", th)
@@ -582,7 +594,7 @@ fn draw_help<Msg>(mut v: tui.View<Msg>) {
         v.text("i a I A o O insert   Esc normal   Tab 4 spaces", foreground: fg)
         v.text("h j k l w b e 0 ^ $ motions (counts work)", foreground: fg)
         v.text("d c y + motion, dd/cc/yy, x X D C, p P", foreground: fg)
-        v.text("u undo   Ctrl-r redo   v / V visual", foreground: fg)
+        v.text("u undo   Ctrl-r redo   . repeat change   v / V visual", foreground: fg)
         v.text("] c / [ c next / prev git diff hunk", foreground: fg)
         v.text("] d / [ d next / prev diagnostic   :diagnostics list", foreground: fg)
         v.text("K hover  g d definition  g r references  Space r rename", foreground: fg)

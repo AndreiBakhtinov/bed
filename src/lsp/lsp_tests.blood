@@ -561,7 +561,7 @@ test "lsp normal and insert keybindings issue requests" {
         let key: str = "rust|/project"
         let init_id: u64 = s.lsp.sessions[0].init_id
         let _ = s.lsp.take_outbox()
-        let init_resp: str = "{\"jsonrpc\":\"2.0\",\"id\":${init_id},\"result\":{\"capabilities\":{\"textDocumentSync\":1,\"completionProvider\":{\"triggerCharacters\":[\".\"]}}}}"
+        let init_resp: str = "{\"jsonrpc\":\"2.0\",\"id\":${init_id},\"result\":{\"capabilities\":{\"textDocumentSync\":1,\"completionProvider\":{\"triggerCharacters\":[\".\"]},\"signatureHelpProvider\":{\"triggerCharacters\":[\"(\"]}}}}"
         let _ = s.lsp.handle_message(key, init_resp)
         let _ = s.lsp_tick(0u64)
         let _ = s.lsp.take_outbox()
@@ -615,6 +615,14 @@ test "lsp normal and insert keybindings issue requests" {
         assert auto_out.len() == 1u64
         assert std.text.contains(auto_out[0].body, "textDocument/completion")
         assert std.text.contains(auto_out[0].body, "\"triggerCharacter\":\".\"")
+
+        let _ = on_event(mut s, lsp_key_mods('(', 0u8))
+        let sig_out: Vec<LspOutMessage> = s.lsp.take_outbox()
+        assert sig_out.len() == 1u64
+        assert std.text.contains(sig_out[0].body, "textDocument/signatureHelp")
+        s.lsp.signature_open = true
+        let _ = on_event(mut s, lsp_key_mods(terminal.KEY_ESCAPE, 0u8));
+        assert !s.lsp.signature_open
     }
 }
 
@@ -626,4 +634,158 @@ test "buffer replace range applies single and multiline edits" {
     assert b.lines[1] == "Yhi"
     assert Buffer.render_text(b) == "aX\nYhi\n"
     assert b.save_epoch == 0u64
+}
+
+test "lsp parse signature inlay semantic and progress payloads" {
+    let sig_opt = lsp_parse_signature_help(
+        "{\"result\":{\"signatures\":[{\"label\":\"abcdefgh\",\"parameters\":[{\"label\":\"a: i32\"},{\"label\":[2,4]}]}],\"activeSignature\":0,\"activeParameter\":1}}",
+    )
+    let .Some(sig) = sig_opt else {
+        assert false
+        return ()
+    }
+    assert sig.signatures.len() == 1u64
+    assert sig.signatures[0].label == "abcdefgh"
+    assert sig.signatures[0].parameters.len() == 2u64
+    assert sig.signatures[0].parameters[0].label == "a: i32"
+    assert sig.signatures[0].parameters[1].label == "cd"
+    assert sig.active_parameter == 1u64
+
+    let hints: Vec<LspInlayHint> = lsp_parse_inlay_hints(
+        "{\"result\":[{\"position\":{\"line\":1,\"character\":4},\"label\":\": i32\",\"paddingLeft\":true,\"kind\":1},{\"position\":{\"line\":0,\"character\":2},\"label\":[{\"value\":\": \"},{\"value\":\"usize\"}]}]}",
+    )
+    assert hints.len() == 2u64
+    assert hints[0].line == 0u64
+    assert hints[0].col == 2u64
+    assert hints[0].label == ": usize"
+    assert hints[1].line == 1u64
+    assert hints[1].padding_left
+    assert hints[1].kind == 1u8
+
+    let legend: str = "{\"result\":{\"capabilities\":{\"signatureHelpProvider\":{\"triggerCharacters\":[\"(\",\",\"]},\"inlayHintProvider\":true,\"semanticTokensProvider\":{\"legend\":{\"tokenTypes\":[\"function\",\"variable\"],\"tokenModifiers\":[]}}}}}"
+    let triggers: Vec<str> = lsp_parse_signature_triggers(legend)
+    assert triggers.len() == 2u64
+    assert triggers[0] == "("
+    let types: Vec<str> = lsp_parse_semantic_token_types(legend)
+    assert types.len() == 2u64
+    assert types[0] == "function"
+    assert types[1] == "variable"
+    let outcome: LspInitializeOutcome = lsp_parse_initialize_outcome(legend)
+    assert outcome.ok
+    assert outcome.caps.signature_help
+    assert outcome.caps.inlay_hints
+    assert outcome.caps.semantic_tokens
+
+    let toks: Vec<LspSemanticToken> = lsp_parse_semantic_tokens(
+        "{\"result\":{\"data\":[0,0,3,0,0,1,2,4,1,0,0,5,2,1,0]}}",
+        types.view_of(),
+    )
+    assert toks.len() == 3u64
+    assert toks[0].line == 0u64 && toks[0].col == 0u64 && toks[0].length == 3u64
+    assert toks[0].tone is syntax.Tone.Function
+    assert toks[1].line == 1u64 && toks[1].col == 2u64 && toks[1].length == 4u64
+    assert toks[1].tone is syntax.Tone.Variable
+    assert toks[2].line == 1u64 && toks[2].col == 7u64
+    assert toks[2].modifiers == 0u32
+
+    let begin_opt = lsp_parse_progress(
+        "{\"method\":\"$/progress\",\"params\":{\"token\":\"t1\",\"value\":{\"kind\":\"begin\",\"title\":\"Indexing\",\"percentage\":10}}}",
+    )
+    let .Some(begin) = begin_opt else {
+        assert false
+        return ()
+    }
+    assert begin.kind == 1u8
+    assert begin.title == "Indexing"
+    assert begin.percentage == .Some(10u64)
+    let report_opt = lsp_parse_progress(
+        "{\"method\":\"$/progress\",\"params\":{\"token\":\"t1\",\"value\":{\"kind\":\"report\",\"message\":\"crates\",\"percentage\":42}}}",
+    )
+    assert report_opt is .Some
+}
+
+test "lsp signature inlay semantic requests and progress state" {
+    provide { std.sys.SystemFs, TreeSitterSys } {
+        let s: State = lsp_test_state("fn f() {}\n", "/project/src/main.rs")
+        s.lsp_configure([rust_spec()].to_vec(), "", "")
+        let _ = s.lsp_tick(0u64)
+        let key: str = "rust|/project"
+        let init_id: u64 = s.lsp.sessions[0].init_id
+        let _ = s.lsp.take_outbox()
+        let init_resp: str = "{\"jsonrpc\":\"2.0\",\"id\":${init_id},\"result\":{\"capabilities\":{\"textDocumentSync\":{\"change\":2},\"signatureHelpProvider\":{\"triggerCharacters\":[\"(\"]},\"inlayHintProvider\":true,\"semanticTokensProvider\":{\"legend\":{\"tokenTypes\":[\"function\",\"variable\"],\"tokenModifiers\":[]}}}}}"
+        assert s.lsp.handle_message(key, init_resp)
+        let _ = s.lsp_tick(0u64)
+        let _ = s.lsp.take_outbox()
+        assert s.lsp.active_opened
+        assert s.lsp.sessions[0].signature_help
+        assert s.lsp.sessions[0].inlay_hints
+        assert s.lsp.sessions[0].semantic_tokens
+
+        // Signature request on the advertised trigger.
+        assert s.lsp_maybe_trigger_signature("(")
+        let sig_out: Vec<LspOutMessage> = s.lsp.take_outbox()
+        assert sig_out.len() == 1u64
+        assert std.text.contains(sig_out[0].body, "textDocument/signatureHelp")
+        let sig_id: u64 = s.lsp.pending_requests[0].id
+        let sig_resp: str = "{\"jsonrpc\":\"2.0\",\"id\":${sig_id},\"result\":{\"signatures\":[{\"label\":\"fn f()\",\"parameters\":[]}],\"activeSignature\":0,\"activeParameter\":0}}"
+        assert s.lsp.handle_message(key, sig_resp)
+        assert s.lsp.signature_open
+        assert lsp_signature_line(s.lsp) == "fn f()"
+        s.lsp_signature_close()
+        assert !s.lsp.signature_open
+
+        // Auxiliary requests for inlay hints and semantic tokens once per version.
+        assert s.lsp_request_auxiliary()
+        assert !s.lsp_request_auxiliary()
+        let aux: Vec<LspOutMessage> = s.lsp.take_outbox()
+        assert aux.len() == 2u64
+        let mut_inlay_id: u64 = 0u64
+        let mut_sem_id: u64 = 0u64
+        for i in 0..s.lsp.pending_requests.len() {
+            let p = s.lsp.pending_requests[i]
+            if p.kind is .InlayHints {
+                mut_inlay_id = p.id
+            } else if p.kind is .SemanticTokens {
+                mut_sem_id = p.id
+            }
+        }
+        assert mut_inlay_id != 0u64 && mut_sem_id != 0u64
+        let inlay_resp: str = "{\"jsonrpc\":\"2.0\",\"id\":${mut_inlay_id},\"result\":[{\"position\":{\"line\":0,\"character\":5},\"label\":\": ()   \"}]}"
+        assert s.lsp.handle_message(key, inlay_resp)
+        assert s.lsp.inlay_hints.len() == 1u64
+        assert s.lsp.inlay_path == "/project/src/main.rs"
+        assert s.lsp.inlay_epoch == s.editor.buffer.edit_epoch
+        let sem_resp: str = "{\"jsonrpc\":\"2.0\",\"id\":${mut_sem_id},\"result\":{\"data\":[0,0,2,0,0]}}"
+        assert s.lsp.handle_message(key, sem_resp)
+        assert s.lsp.semantic_tokens.len() == 1u64
+        assert s.lsp.semantic_path == "/project/src/main.rs"
+
+        // Work-done progress begin/report/end.
+        assert s.lsp.handle_message(key, "{\"jsonrpc\":\"2.0\",\"method\":\"$/progress\",\"params\":{\"token\":\"t1\",\"value\":{\"kind\":\"begin\",\"title\":\"Indexing\",\"percentage\":10}}}")
+        assert s.lsp.progress.len() == 1u64
+        assert std.text.contains(lsp_progress_summary(s.lsp), "Indexing")
+        assert s.lsp.handle_message(key, "{\"jsonrpc\":\"2.0\",\"method\":\"$/progress\",\"params\":{\"token\":\"t1\",\"value\":{\"kind\":\"report\",\"message\":\"crates\",\"percentage\":42}}}")
+        assert std.text.contains(lsp_progress_summary(s.lsp), "42%")
+        assert s.lsp.handle_message(key, "{\"jsonrpc\":\"2.0\",\"method\":\"$/progress\",\"params\":{\"token\":\"t1\",\"value\":{\"kind\":\"end\"}}}")
+        assert s.lsp.progress.len() == 0u64
+    }
+}
+
+test "lsp progress summary truncates on utf8 boundaries" {
+    let lsp: LspState = LspState.new()
+    let long = ""
+    for _ in 0..20u64 {
+        long.push("проект ")
+    }
+    let items: Vec<LspProgressItem> = [LspProgressItem {
+        key: "rust|/project",
+        token: "t1",
+        title: long.clone(),
+        message: long.clone(),
+        percentage: .Some(42u64),
+    }]
+    lsp.progress = items
+    let summary: str = lsp_progress_summary(lsp)
+    assert summary.len() > 0u64
+    assert summary.len() <= 80u64
 }

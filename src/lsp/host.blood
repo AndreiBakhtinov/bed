@@ -258,6 +258,9 @@ pub fn lsp_manage(
     if s.lsp_tick(now_ns) {
         changed = true
     }
+    if s.lsp_request_auxiliary() {
+        changed = true
+    }
     if flush_outbox(mut h, mut s) {
         changed = true
     }
@@ -265,6 +268,9 @@ pub fn lsp_manage(
         changed = true
     }
     if s.lsp_tick(now_ns) {
+        changed = true
+    }
+    if s.lsp_request_auxiliary() {
         changed = true
     }
     if flush_outbox(mut h, mut s) {

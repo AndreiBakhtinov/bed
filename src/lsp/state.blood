@@ -26,6 +26,11 @@ pub struct LspSession {
     pub error: str
     pub shutdown_sent: bool
     pub completion_triggers: Vec<str>
+    pub signature_help: bool
+    pub signature_triggers: Vec<str>
+    pub inlay_hints: bool
+    pub semantic_tokens: bool
+    pub semantic_token_types: Vec<str>
 }
 
 pub struct LspOutMessage {
@@ -37,6 +42,14 @@ pub struct LspDiagDoc {
     pub uri: str
     pub path: str
     pub items: Vec<LspDiagnostic>
+}
+
+pub struct LspProgressItem {
+    pub key: str
+    pub token: str
+    pub title: str
+    pub message: str
+    pub percentage: Option<u64>
 }
 
 pub struct LspSpawnSpec {
@@ -52,6 +65,9 @@ pub enum LspPendingKind {
     References
     Rename
     Completion
+    SignatureHelp
+    InlayHints
+    SemanticTokens
 }
 
 pub struct LspPendingRequest {
@@ -112,6 +128,19 @@ pub struct LspState {
     pub comp_query: str
     pub comp_uri: str
     pub comp_response_pending: bool
+    pub signature_open: bool
+    pub signature_items: Vec<LspSignatureInfo>
+    pub signature_active: u64
+    pub signature_active_param: u64
+    pub inlay_hints: Vec<LspInlayHint>
+    pub inlay_path: str
+    pub inlay_epoch: u64
+    pub inlay_requested_version: u64
+    pub semantic_tokens: Vec<LspSemanticToken>
+    pub semantic_path: str
+    pub semantic_epoch: u64
+    pub semantic_requested_version: u64
+    pub progress: Vec<LspProgressItem>
 }
 
 pub fn LspState.new() -> LspState {
@@ -166,6 +195,19 @@ pub fn LspState.new() -> LspState {
         comp_query: "",
         comp_uri: "",
         comp_response_pending: false,
+        signature_open: false,
+        signature_items: Vec.new(),
+        signature_active: 0u64,
+        signature_active_param: 0u64,
+        inlay_hints: Vec.new(),
+        inlay_path: "",
+        inlay_epoch: 0u64,
+        inlay_requested_version: 0u64,
+        semantic_tokens: Vec.new(),
+        semantic_path: "",
+        semantic_epoch: 0u64,
+        semantic_requested_version: 0u64,
+        progress: Vec.new(),
     }
 }
 
@@ -260,6 +302,11 @@ fn ensure_session(mut lsp: LspState, spec: LspServerSpec, root: str) -> (u64, bo
                 error: "",
                 shutdown_sent: false,
                 completion_triggers: Vec.new(),
+                signature_help: false,
+                signature_triggers: Vec.new(),
+                inlay_hints: false,
+                semantic_tokens: false,
+                semantic_token_types: Vec.new(),
             }
             lsp.sessions.push(sess)
             let root_uri: str = lsp_uri_for_path(root)
@@ -356,6 +403,19 @@ fn emit_close_active(mut lsp: LspState) {
     lsp.comp_items.clear()
     lsp.comp_query = ""
     lsp.comp_response_pending = false
+    lsp.signature_open = false
+    lsp.signature_items.clear()
+    lsp.signature_active = 0u64
+    lsp.signature_active_param = 0u64
+    lsp.inlay_hints.clear()
+    lsp.inlay_path = ""
+    lsp.inlay_epoch = 0u64
+    lsp.inlay_requested_version = 0u64
+    lsp.semantic_tokens.clear()
+    lsp.semantic_path = ""
+    lsp.semantic_epoch = 0u64
+    lsp.semantic_requested_version = 0u64
+    lsp.progress.clear()
 }
 
 fn emit_open_active(mut lsp: LspState, text: str, edit_epoch: u64, save_epoch: u64) {
@@ -564,6 +624,77 @@ fn set_diagnostics(mut lsp: LspState, move pub_diag: LspPublishDiagnostics) {
     }
 }
 
+fn lsp_apply_progress(mut lsp: LspState, key: str, move upd: LspProgressValue) -> bool {
+    if upd.kind == 3u8 {
+        for i in 0..lsp.progress.len() {
+            if lsp.progress[i].key == key && lsp.progress[i].token == upd.token {
+                let _removed = lsp.progress.try_remove(i)
+                return true
+            }
+        }
+        return false
+    }
+    for i in 0..lsp.progress.len() {
+        if lsp.progress[i].key == key && lsp.progress[i].token == upd.token {
+            if upd.title.len() > 0u64 {
+                lsp.progress[i].title = upd.title.clone()
+            }
+            if upd.message.len() > 0u64 {
+                lsp.progress[i].message = upd.message.clone()
+            }
+            if upd.percentage is .Some {
+                lsp.progress[i].percentage = upd.percentage
+            }
+            return true
+        }
+    }
+    if upd.kind == 1u8 {
+        if lsp.progress.len() < 8u64 {
+            lsp.progress.push(LspProgressItem {
+                key: key.clone(),
+                token: upd.token.clone(),
+                title: upd.title.clone(),
+                message: upd.message.clone(),
+                percentage: upd.percentage,
+            })
+            return true
+        }
+    }
+    false
+}
+
+/// Compact text describing active LSP work-done progress entries for the status bar.
+pub fn lsp_progress_summary(lsp: LspState) -> str {
+    let out = ""
+    for i in 0..lsp.progress.len() {
+        let p = lsp.progress[i]
+        if out.len() > 0u64 {
+            out.push(" · ")
+        }
+        let head: str = if p.title.len() > 0u64 { p.title } else { p.message }
+        out.push(head)
+        if p.message.len() > 0u64 && p.title.len() > 0u64 && p.title != p.message {
+            out.push(": ")
+            out.push(p.message)
+        }
+        if p.percentage is .Some {
+            match p.percentage {
+                .Some(pct) => out.push(" ${pct}%"),
+                .None => (),
+            }
+        }
+        if out.len() >= 80u64 {
+            let cut: u64 = if std.text.is_char_boundary(out, 80u64) {
+                80u64
+            } else {
+                std.text.floor_char_boundary(out, 80u64)
+            }
+            return out[0u64..cut].clone()
+        }
+    }
+    out
+}
+
 /// Applies one server JSON-RPC message. Returns `true` when UI state or outbox changed.
 pub fn LspState.handle_message(mut lsp: LspState, key: str, body: str) -> bool {
     let info: LspMessageInfo = lsp_inspect_message(body)
@@ -578,6 +709,11 @@ pub fn LspState.handle_message(mut lsp: LspState, key: str, body: str) -> bool {
                         let now_has: bool = lsp.docs.len() > 0u64
                         return had || now_has
                     },
+                    .None => false,
+                }
+            } else if info.method == "$/progress" {
+                match lsp_parse_progress(body) {
+                    .Some(upd) => lsp_apply_progress(mut lsp, key, move upd),
                     .None => false,
                 }
             } else {
@@ -642,6 +778,11 @@ pub fn LspState.handle_message(mut lsp: LspState, key: str, body: str) -> bool {
             lsp.sessions[ix].sync_kind = outcome.caps.change_kind
             lsp.sessions[ix].save_include_text = outcome.caps.save_include_text
             lsp.sessions[ix].completion_triggers = lsp_parse_completion_triggers(body)
+            lsp.sessions[ix].signature_help = outcome.caps.signature_help
+            lsp.sessions[ix].signature_triggers = lsp_parse_signature_triggers(body)
+            lsp.sessions[ix].inlay_hints = outcome.caps.inlay_hints
+            lsp.sessions[ix].semantic_tokens = outcome.caps.semantic_tokens
+            lsp.sessions[ix].semantic_token_types = lsp_parse_semantic_token_types(body)
             if lsp.status == "" || std.text.starts_with(lsp.status, "lsp:") {
                 lsp.status = ""
             }
