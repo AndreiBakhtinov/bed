@@ -434,6 +434,11 @@ pub fn on_event(mut s: State, ev: terminal.Event) -> tui.Action needs { std.sys.
         s.select_git_section(.History)
         return .Redraw
     }
+    if s.focus is .Explorer && (code == 'z' || code == 'Z') {
+        s.set_all_folder_folds(code == 'z')
+        s.sync_preview()
+        return .Redraw
+    }
     if code == 'g' {
         s.pending_g = true
         return .None

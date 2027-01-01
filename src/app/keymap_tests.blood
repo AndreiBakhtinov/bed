@@ -723,3 +723,34 @@ test "explorer slash searches file names and opens the selected file" {
         assert s2.selected_path() == "README.md"
     }
 }
+
+test "explorer z collapses all folders and Z expands all" {
+    provide { std.sys.SystemFs } {
+        let s: State = sample_state()
+        s.nodes = [
+            Node { path: "src", name: "src", depth: 0u64, is_dir: true },
+            Node { path: "src/ui", name: "ui", depth: 1u64, is_dir: true },
+            Node { path: "src/ui/render.blood", name: "render.blood", depth: 2u64, is_dir: false },
+            Node { path: "src/main.blood", name: "main.blood", depth: 1u64, is_dir: false },
+            Node { path: "README.md", name: "README.md", depth: 0u64, is_dir: false },
+        ]
+        s.visible = rebuild_visible(s.nodes, s.collapsed)
+        s.mode = .Panel
+        s.focus = .Explorer
+        s.list_h = 20u64
+        s.tree_sel = 2u64
+        assert s.selected_path() == "src/ui/render.blood"
+
+        let _ = on_event(mut s, key_event('z'))
+        assert s.collapsed.contains_str("src")
+        assert s.collapsed.contains_str("src/ui")
+        assert s.visible.len() == 2u64
+        assert s.selected_path() == "src"
+
+        let _ = on_event(mut s, key_event('Z'))
+        assert !s.collapsed.contains_str("src")
+        assert !s.collapsed.contains_str("src/ui")
+        assert s.visible.len() == 5u64
+        assert s.selected_path() == "src"
+    }
+}

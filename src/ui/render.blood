@@ -504,6 +504,7 @@ fn draw_hints<Msg>(mut v: tui.View<Msg>, s: State, th: tui.Theme) {
                 draw_hint(mut v, "Enter", "commit", th)
             } else {
                 draw_hint(mut v, "h/l", "fold", th)
+                draw_hint(mut v, "z/Z", "fold all", th)
                 draw_hint(mut v, "/", "search", th)
             }
             draw_hint(mut v, "gg/G", "top/end", th)
@@ -537,7 +538,7 @@ fn draw_help<Msg>(mut v: tui.View<Msg>) {
         v.text("~ terminal · Ctrl-P profiles · Alt+1..9 switch", foreground: fg)
         v.text("Alt+F fuzzy file finder", foreground: fg)
         v.text("PANEL", foreground: fg, bold: true)
-        v.text("Esc panes   j k move   h l fold   / search", foreground: fg)
+        v.text("Esc panes   j k move   h l fold   z/Z all   / search", foreground: fg)
         v.text("Git: c/h section  Tab toggle  / search  Enter commit", foreground: fg)
         v.text("g g / G top/end   r refresh   ? help", foreground: fg)
         v.text("EDITOR (Vim)", foreground: fg, bold: true)
