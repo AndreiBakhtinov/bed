@@ -28,3 +28,59 @@ test "syntax cache classifies blood tokens and invalidates from edited row" {
     assert spans.len() > 0u64
     assert spans[0].fg != ui.tokens.PackedColor.hex(0x697c81u32)
 }
+
+fn hi_bold_at(spans: [HiSpan], start: u64, end: u64, rgb: u32) -> bool {
+    for sp in spans {
+        if sp.start == start && sp.end == end && sp.fg == ui.tokens.PackedColor.hex(rgb)
+            && (sp.attrs & ui.tokens.ATTR_BOLD) != 0u16
+        {
+            return true
+        }
+    }
+    false
+}
+
+fn hi_all_plain_comment(spans: [HiSpan]) -> bool {
+    for sp in spans {
+        if sp.fg != ui.tokens.PackedColor.hex(0x697c81u32) || sp.attrs != 0u16 {
+            return false
+        }
+    }
+    true
+}
+
+test "comment todo tags highlight by severity only with delimiter" {
+    let b: Buffer = Buffer.from_text(
+        "/tmp/a.blood",
+        "// TODO: fix\n// FIXME(bob): bug\n// HACK: hot\n// STUB: stub\n// NOTE no colon\n// todo: lower\n// MYTODO: nope\n// TO-DO: later\n// BUG: broken\n",
+    )
+    let hl: HighlightState = HighlightState.new("a.blood")
+    let spans: Vec<HiSpan> = Vec.new()
+
+    HighlightState.collect_line(mut hl, b, 0u64, mut spans)
+    assert hi_bold_at(spans.view_of(), 3u64, 7u64, HELIX_ACCENT)
+
+    HighlightState.collect_line(mut hl, b, 1u64, mut spans)
+    assert hi_bold_at(spans.view_of(), 3u64, 8u64, HELIX_DANGER)
+
+    HighlightState.collect_line(mut hl, b, 2u64, mut spans)
+    assert hi_bold_at(spans.view_of(), 3u64, 7u64, HELIX_WARN)
+
+    HighlightState.collect_line(mut hl, b, 3u64, mut spans)
+    assert hi_bold_at(spans.view_of(), 3u64, 7u64, HELIX_FAINT)
+
+    HighlightState.collect_line(mut hl, b, 4u64, mut spans)
+    assert hi_all_plain_comment(spans.view_of())
+
+    HighlightState.collect_line(mut hl, b, 5u64, mut spans)
+    assert hi_all_plain_comment(spans.view_of())
+
+    HighlightState.collect_line(mut hl, b, 6u64, mut spans)
+    assert hi_all_plain_comment(spans.view_of())
+
+    HighlightState.collect_line(mut hl, b, 7u64, mut spans)
+    assert hi_bold_at(spans.view_of(), 3u64, 8u64, HELIX_ACCENT)
+
+    HighlightState.collect_line(mut hl, b, 8u64, mut spans)
+    assert hi_bold_at(spans.view_of(), 3u64, 6u64, HELIX_DANGER)
+}

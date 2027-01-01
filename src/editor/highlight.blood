@@ -156,7 +156,11 @@ pub fn HighlightState.collect_line(
             if sp.start > mut_cur {
                 push_hi(mut out, mut_cur, sp.start, ui.tokens.PackedColor.hex(tone_rgb(.Plain)), 0u16)
             }
-            push_hi(mut out, sp.start, sp.end, ui.tokens.PackedColor.hex(tone_rgb(sp.tone)), 0u16)
+            if sp.tone is .Comment {
+                push_comment_span(mut out, line, sp.start, sp.end)
+            } else {
+                push_hi(mut out, sp.start, sp.end, ui.tokens.PackedColor.hex(tone_rgb(sp.tone)), 0u16)
+            }
             mut_cur = sp.end
         }
         if mut_cur < line.len() {
@@ -176,6 +180,66 @@ pub fn push_hi(mut out: Vec<HiSpan>, start: u64, end: u64, fg: ui.tokens.PackedC
     } else {
         out.push(HiSpan { start: start, end: end, fg: fg, attrs: attrs })
     }
+}
+
+fn todo_ident_byte(b: u8) -> bool {
+    (b >= 'a' && b <= 'z')
+        || (b >= 'A' && b <= 'Z')
+        || (b >= '0' && b <= '9')
+        || b == '_'
+        || b == '-'
+}
+
+fn todo_word_color(word: str) -> Option<u32> {
+    if word == "FIXME" || word == "FIX" || word == "BUG" {
+        .Some(HELIX_DANGER)
+    } else if word == "HACK" || word == "WARN" || word == "WARNING" || word == "TEMP" {
+        .Some(HELIX_WARN)
+    } else if word == "TODO" || word == "TO-DO" || word == "NOTE" || word == "INFO"
+        || word == "PERF" || word == "OPTIMIZE"
+    {
+        .Some(HELIX_ACCENT)
+    } else if word == "HINT" || word == "TIP" || word == "MARK" || word == "STUB" || word == "MOCK" {
+        .Some(HELIX_FAINT)
+    } else {
+        .None
+    }
+}
+
+/// Emits a comment span, highlighting uppercase TODO-style tags in bold when followed by `:` or `(`.
+pub fn push_comment_span(mut out: Vec<HiSpan>, line: str, from: u64, to: u64) {
+    if to <= from || from >= line.len() {
+        return
+    }
+    let end: u64 = if to > line.len() { line.len() } else { to }
+    let base: ui.tokens.PackedColor = ui.tokens.PackedColor.hex(tone_rgb(.Comment))
+    let i: u64 = from
+    let plain: u64 = from
+    while i < end {
+        let b: u8 = line.byte(i)
+        let prev_ident: bool = i > from && todo_ident_byte(line.byte(i - 1u64))
+        if b >= 'A' && b <= 'Z' && !prev_ident {
+            let j: u64 = i + 1u64
+            while j < end && todo_ident_byte(line.byte(j)) {
+                j += 1u64
+            }
+            let delim: bool = j < end && (line.byte(j) == ':' || line.byte(j) == '(')
+            if delim {
+                match todo_word_color(line[i..j]) {
+                    .Some(rgb) => {
+                        push_hi(mut out, plain, i, base, 0u16)
+                        push_hi(mut out, i, j, ui.tokens.PackedColor.hex(rgb), ui.tokens.ATTR_BOLD)
+                        plain = j
+                    },
+                    .None => (),
+                }
+            }
+            i = j
+        } else {
+            i += 1u64
+        }
+    }
+    push_hi(mut out, plain, end, base, 0u16)
 }
 
 /// Mapping from syntax tone to Helix default theme colors.

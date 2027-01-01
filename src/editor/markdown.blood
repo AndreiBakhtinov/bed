@@ -50,7 +50,11 @@ fn md_append_syntax(mut out: Vec<HiSpan>, line: str, lexer_in: syntax.Lexer, mut
         if sp.start > cur {
             md_push(mut out, cur, sp.start, MD_TEXT, 0u16)
         }
-        md_push(mut out, sp.start, sp.end, tone_rgb(sp.tone), 0u16)
+        if sp.tone is .Comment {
+            push_comment_span(mut out, line, sp.start, sp.end)
+        } else {
+            md_push(mut out, sp.start, sp.end, tone_rgb(sp.tone), 0u16)
+        }
         cur = sp.end
     }
     if cur < line.len() {

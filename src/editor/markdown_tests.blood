@@ -111,6 +111,25 @@ test "markdown fenced code uses embedded syntax and resumes text after close" {
     assert spans[0].fg == ui.tokens.PackedColor.hex(0xdbbfefu32)
 }
 
+test "markdown fenced code highlights todo tags in comments" {
+    let text: str = "```blood\n// TODO: fix\n```\n"
+    let b: Buffer = Buffer.from_text("/project/a.md", text)
+    let hl: HighlightState = HighlightState.new("README.md")
+    let spans: Vec<HiSpan> = Vec.new()
+    HighlightState.collect_line(mut hl, b, 0u64, mut spans)
+    HighlightState.collect_line(mut hl, b, 1u64, mut spans)
+    md_verify_cov("// TODO: fix", spans.view_of())
+    let found: bool = false
+    for sp in spans {
+        if sp.start == 3u64 && sp.end == 7u64 && sp.fg == ui.tokens.PackedColor.hex(HELIX_ACCENT)
+            && (sp.attrs & ui.tokens.ATTR_BOLD) != 0u16
+        {
+            found = true
+        }
+    }
+    assert found
+}
+
 test "markdown frontmatter is highlighted then closed" {
     let text: str = "---\ntitle: Hello\n---\n# Heading\n"
     let b: Buffer = Buffer.from_text("/project/a.md", text)
