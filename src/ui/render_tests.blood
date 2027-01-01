@@ -51,8 +51,8 @@ test "draw renders explorer, editor and git panels" {
     let state = render_state()
     let app = headless(100u16, 24u16)
     app.draw { mut v => draw(mut state, mut v) }
-    assert app.contains("Explorer")
-    assert app.contains("Explorer · project")
+    assert app.contains("│ project")
+    assert !app.contains("Explorer · project")
     assert app.contains("src")
     assert app.contains("main.blood")
     assert app.contains("Editor")
@@ -949,7 +949,7 @@ test "panel toggles hide side panels and give their width weight to editor" {
     assert wrap_none > wrap_no_git
     let app = headless(120u16, 24u16)
     app.draw { mut v => draw(mut state, mut v) }
-    assert app.contains("Explorer · project")
+    assert app.contains("│ project")
     assert app.contains("Git · main")
     assert app.contains("Editor")
 
@@ -958,7 +958,7 @@ test "panel toggles hide side panels and give their width weight to editor" {
     assert ew1 == 0u16 && edw1 == 87u16 && gw1 == 33u16
     let app2 = headless(120u16, 24u16)
     app2.draw { mut v => draw(mut state, mut v) }
-    assert !app2.contains("Explorer · project")
+    assert !app2.contains("│ project")
     assert app2.contains("Git · main")
     assert app2.contains("Editor")
 
@@ -968,7 +968,7 @@ test "panel toggles hide side panels and give their width weight to editor" {
     assert ew2 == 28u16 && edw2 == 92u16 && gw2 == 0u16
     let app3 = headless(120u16, 24u16)
     app3.draw { mut v => draw(mut state, mut v) }
-    assert app3.contains("Explorer · project")
+    assert app3.contains("│ project")
     assert !app3.contains("Git · main")
     assert app3.contains("Editor")
 
@@ -978,7 +978,7 @@ test "panel toggles hide side panels and give their width weight to editor" {
     assert ew3 == 0u16 && edw3 == 120u16 && gw3 == 0u16
     let app4 = headless(120u16, 24u16)
     app4.draw { mut v => draw(mut state, mut v) }
-    assert !app4.contains("Explorer · project")
+    assert !app4.contains("│ project")
     assert !app4.contains("Git · main")
     assert app4.contains("Editor")
 }

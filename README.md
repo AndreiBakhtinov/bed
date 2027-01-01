@@ -457,7 +457,7 @@ cursorline, cursor cell, AST fold markers (`▾` open, `…` collapsed) and visu
 `Enter`, Normal `o` and `O` auto-indent new lines from Tree-sitter structure (falling back to
 `{`/`(`/`[` heuristics). Long lines word-wrap at whitespace by default (oversized words
 hard-wrap at character boundaries), and the viewport scrolls by wrapped segment. The Explorer
-panel title includes the root directory name (`Explorer · <dir>`).
+panel title is the root directory name (`<dir>`).
 
 ### Inline blame
 

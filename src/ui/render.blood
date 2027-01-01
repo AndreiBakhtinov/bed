@@ -241,8 +241,11 @@ fn draw_explorer<Msg>(mut v: tui.View<Msg>, s: State, th: tui.Theme, width: u16)
     let active: bool = s.focus is .Explorer
     let border = if active { th.border_focus } else { th.border }
     let dir_name: str = root_dir_name(s.root)
-    let base_title: str = if dir_name.len() > 0u64 { "Explorer · ${dir_name}" } else { "Explorer" }
-    let title: str = if s.truncated { "${base_title} · truncated" } else { base_title }
+    let title: str = if s.truncated {
+        if dir_name.len() > 0u64 { "${dir_name} · truncated" } else { "truncated" }
+    } else {
+        dir_name
+    }
     tui.kit.panel(
         mut v,
         "explorer",
