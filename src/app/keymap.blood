@@ -382,6 +382,11 @@ pub fn on_event(mut s: State, ev: terminal.Event) -> tui.Action needs { std.sys.
             s.toggle_git_section()
             return .Redraw
         }
+        if (code == 'z' || code == 'Z') && s.focus is .Explorer {
+            s.toggle_all_folder_folds()
+            s.sync_preview()
+            return .Redraw
+        }
         if code == terminal.KEY_ENTER || code == 'j' || code == terminal.KEY_DOWN {
             if s.focus is .Git {
                 s.refresh_git()

@@ -54,7 +54,7 @@ bottom bar. In the Editor, the line-number/diff gutter is excluded from the copi
 | `j` / `k`, `↓` / `↑` | Move selection in the focused panel |
 | `h` / `←` | Collapse directory, or jump to parent directory (Explorer) |
 | `l` / `→` | Expand directory, or move to first child (Explorer) |
-| `z` | Toggle collapse/expand all folders (Explorer; `Z` works too) |
+| `z` | Toggle collapse/expand all folders (Explorer; works in PANES too, `Z` as well) |
 | `Enter`, `Space` | Toggle directory, or pin/open selected file in Editor (Explorer) |
 | `Enter` | In Git History, open centered commit-details overlay |
 | `g g` / `G` | Jump to top / bottom |

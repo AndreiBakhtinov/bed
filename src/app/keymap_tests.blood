@@ -778,3 +778,19 @@ test "git panel Tab toggles sections in PANES mode without activation" {
         assert s.git_section is .Changes
     }
 }
+
+test "explorer z toggles all folders in PANES mode without activation" {
+    provide { std.sys.SystemFs } {
+        let s: State = sample_state()
+        s.mode = .Panes
+        s.focus = .Explorer
+        let _ = on_event(mut s, key_event('z'))
+        assert s.mode is .Panes
+        assert s.collapsed.contains_str("src")
+        assert s.visible.len() == 2u64
+        let _ = on_event(mut s, key_event('z'))
+        assert s.mode is .Panes
+        assert !s.collapsed.contains_str("src")
+        assert s.visible.len() == 4u64
+    }
+}

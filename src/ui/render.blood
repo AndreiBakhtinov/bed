@@ -506,6 +506,9 @@ fn draw_hints<Msg>(mut v: tui.View<Msg>, s: State, th: tui.Theme) {
             if s.focus is .Git {
                 draw_hint(mut v, "Tab", "changes/history", th)
             }
+            if s.focus is .Explorer {
+                draw_hint(mut v, "z", "fold all", th)
+            }
             draw_hint(mut v, "Alt-F", "find", th)
             draw_hint(mut v, "~", "terminal", th)
             draw_hint(mut v, "?", "help", th)
