@@ -30,6 +30,7 @@ pub struct GitInfo {
     pub rows: Vec<GitRow>
     pub history: Vec<GitCommit>
     pub message: str
+    pub project_version: str = ""
 }
 
 fn entry_tone(e: git.status.Entry) -> u8 {
@@ -117,7 +118,19 @@ priv fn read_git_impl(
     } else {
         Vec.new()
     }
-    GitInfo { available: true, branch: branch, rows: rows, history: history, message: "" }
+    let project_version: str = if with_history {
+        latest_project_tag(repo) ?? ""
+    } else {
+        ""
+    }
+    GitInfo {
+        available: true,
+        branch: branch,
+        rows: rows,
+        history: history,
+        message: "",
+        project_version: project_version,
+    }
 }
 
 /// Loads a status + history snapshot applying the resolved global gitignore path.

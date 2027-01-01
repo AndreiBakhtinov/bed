@@ -98,6 +98,7 @@ test "history_for_repo is empty for an unborn repository" {
         let repo: git.Repo = git.open(root)?
         let history: Vec<GitCommit> = history_for_repo(repo)?
         assert history.len() == 0u64
+        assert (latest_project_tag(repo) ?? "") == ""
     }
 }
 
@@ -537,6 +538,7 @@ test "history_for_repo attaches tags and day sections" {
 
         let repo: git.Repo = git.open(root)?
         let history: Vec<GitCommit> = history_for_repo(repo)?
+        assert (latest_project_tag(repo) ?? "") == "v2.0"
         assert history.len() == 2u64
         assert history[0].summary == "second"
         assert history[0].day == "2023-11-15"
@@ -560,6 +562,9 @@ test "history_for_repo attaches tags and day sections" {
         assert entries[3].commit_index == 1u64
         assert history_selected_display_row(history, 1u64) == 3u64
         assert history_total_display_rows(history) == 4u64
+
+        let info: GitInfo = load_git_with_global(root, .None)?
+        assert info.project_version == "v2.0"
     }
 }
 

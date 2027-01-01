@@ -461,7 +461,7 @@ cursorline, cursor cell, AST fold markers (`▾` open, `…` collapsed) and visu
 `Enter`, Normal `o` and `O` auto-indent new lines from Tree-sitter structure (falling back to
 `{`/`(`/`[` heuristics). Long lines word-wrap at whitespace by default (oversized words
 hard-wrap at character boundaries), and the viewport scrolls by wrapped segment. The Explorer
-panel title is the root directory name (`<dir>`).
+panel title is the root directory name. The Git panel title shows the project's newest Git tag in place of `Git` (`vX.Y.Z · <branch>`, falling back to `Git · <branch>` when the repository has no tags); the editor version remains in the bottom-left status bar.
 
 ### Inline blame
 

@@ -210,6 +210,40 @@ fn collect_tags_by_commit(repo: git.Repo, mut store: git.object.Store) -> std.Ma
     out
 }
 
+/// Returns the newest tag by tagged commit committer timestamp, or empty when there are no tags.
+pub fn latest_project_tag(repo: git.Repo) -> str needs { std.sys.Fs } fails { git.Error, std.sys.IoError } {
+    let refs: Vec<git.refs.Ref> = git.refs.list_tags(repo)?
+    if refs.len() == 0u64 {
+        return ""
+    }
+    let store: git.object.Store = git.object.Store.open(repo)?
+    let prefix: str = "refs/tags/"
+    let best_tag: str = ""
+    let best_time: i64 = 0i64
+    let found: bool = false
+    for r in refs {
+        if !std.text.starts_with(r.name, prefix) {
+            continue
+        }
+        let target: Option<git.Oid> = match r.target {
+            .Direct { oid } => .Some(oid),
+            .Symbolic { .. } => .None,
+        }
+        let .Some(oid) = target else { continue }
+        let (_, commit) = git.object.Store.peel_to_commit(mut store, oid)?
+        let name: str = r.name[prefix.len()..r.name.len()].clone()
+        let ts: i64 = commit.committer.timestamp
+        if !found || ts > best_time
+            || (ts == best_time && name.cmp(best_tag) is .Greater)
+        {
+            best_tag = name
+            best_time = ts
+            found = true
+        }
+    }
+    best_tag
+}
+
 /// Walks commits reachable from `HEAD` newest-first; an unborn `HEAD` yields an empty list.
 pub fn history_for_repo(repo: git.Repo) -> Vec<GitCommit> needs { std.sys.Fs } fails { git.Error, std.sys.IoError } {
     let head: Option<git.Oid> = git.refs.resolve_head(repo)?

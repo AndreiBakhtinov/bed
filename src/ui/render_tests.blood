@@ -52,6 +52,7 @@ test "draw renders explorer, editor and git panels" {
     let app = headless(100u16, 24u16)
     app.draw { mut v => draw(mut state, mut v) }
     assert app.contains("│ project")
+    assert !app.contains("│ ${VERSION} · project")
     assert !app.contains("Explorer · project")
     assert app.contains("bed ${VERSION}")
     assert app.contains("src")
@@ -69,6 +70,26 @@ test "draw renders explorer, editor and git panels" {
     assert app.contains("2 changed")
     assert app.contains("switch panel")
     assert app.contains("fold")
+}
+
+test "git panel title shows project tag instead of Git label" {
+    let state: State = State {
+        git: GitInfo {
+            available: true,
+            branch: "main",
+            rows: Vec.new(),
+            history: Vec.new(),
+            message: "",
+            project_version: "v1.2.3",
+        },
+        ..render_state()
+    }
+    let app = headless(100u16, 24u16)
+    app.draw { mut v => draw(mut state, mut v) }
+    assert app.contains("│ project")
+    assert app.contains("│ v1.2.3 · main")
+    assert !app.contains("Git · main")
+    assert app.contains("bed ${VERSION}")
 }
 
 test "focused editor renders vim mode and hints" {

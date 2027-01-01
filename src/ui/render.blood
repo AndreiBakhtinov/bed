@@ -316,7 +316,13 @@ fn draw_explorer<Msg>(mut v: tui.View<Msg>, s: State, th: tui.Theme, width: u16)
 fn draw_git<Msg>(mut v: tui.View<Msg>, s: State, th: tui.Theme, width: u16) {
     let active: bool = s.focus is .Git
     let border = if active { th.border_focus } else { th.border }
-    let title: str = if s.git.available && s.git.branch.len() > 0 {
+    let title: str = if s.git.project_version.len() > 0u64 {
+        if s.git.available && s.git.branch.len() > 0u64 {
+            "${s.git.project_version} · ${s.git.branch}"
+        } else {
+            s.git.project_version.clone()
+        }
+    } else if s.git.available && s.git.branch.len() > 0u64 {
         "Git · ${s.git.branch}"
     } else {
         "Git"
