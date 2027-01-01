@@ -65,11 +65,14 @@ The right-hand Git panel is split in half: the top section lists working-tree **
 commits reachable from `HEAD` (newest first, up to 200 commits; an unborn branch shows
 `no commits`). Press `c` for Changes or `h` for History (`Tab` still toggles); `j`/`k`, `g g`/`G`
 and scrolling apply to the selected section. History navigation never changes the editor preview.
-Pressing `Enter` on a History row opens a centered commit-details window with the full hash,
-author/committer identity and dates, parents, the complete commit message, and changed files with
-their unified diff (`+`/`-` colored, hunk headers, binary/large-file and truncation limits). The
-diff is loaded only when the window opens, bounded by file/blob/line caps. Scroll it with `j`/`k`,
-`PageUp`/`PageDown`, `Ctrl-u`/`Ctrl-d`, `g`/`G`, and close with `Esc`, `Enter` or `q`.
+Pressing `Enter` on a History row opens a large centered commit-details window (4/5 of the screen
+by default, like the terminal overlay; `z` toggles maximized). It shows the full hash,
+author/committer identity and dates, parents, the complete commit message, then a **Files changed**
+summary (`status path (+N -M)` for every file, with totals), then a separate **Diffs** section with
+each file's colored unified patch (`+`/`-`, hunk headers, binary/large-file and truncation limits).
+The diff is loaded only when the window opens, bounded by file/blob/line caps. Scroll it with
+`j`/`k`, `PageUp`/`PageDown`, `Ctrl-u`/`Ctrl-d`, `g`/`G`; `z` resizes; close with `Esc`, `Enter`
+or `q`.
 The snapshot (changes, history and the editor diff baseline) refreshes automatically when
 closing the terminal overlay, when the app regains terminal focus, when entering the Git panel,
 and whenever `Tab` switches sections. The event loop also polls a cheap Git metadata fingerprint

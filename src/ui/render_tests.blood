@@ -190,14 +190,20 @@ test "commit details overlay renders metadata, message and scrolls" {
     assert state.commit_scroll == state.commit_total_h - state.commit_viewport_h
 }
 
-test "commit overlay size never underflows on tiny screens" {
-    let (w, h) = commit_overlay_size(1u16, 1u16)
-    assert w >= 1u16 && h >= 1u16
-    let (w2, h2) = commit_overlay_size(10u16, 10u16)
+test "commit overlay size is large by default, expands on zoom and never underflows" {
+    let (w, h) = commit_overlay_size(100u16, 24u16, false)
+    assert w == 80u16 && h == 19u16
+    let (wz, hz) = commit_overlay_size(100u16, 24u16, true)
+    assert wz == 98u16 && hz == 22u16
+    let (w1, h1) = commit_overlay_size(1u16, 1u16, false)
+    assert w1 >= 1u16 && h1 >= 1u16
+    let (w2, h2) = commit_overlay_size(10u16, 10u16, false)
     assert w2 >= 1u16 && h2 >= 1u16
+    let (w3, h3) = commit_overlay_size(1u16, 1u16, true)
+    assert w3 >= 1u16 && h3 >= 1u16
 }
 
-test "commit details overlay renders changed files and colored diff" {
+test "commit details overlay renders file summary first then colored diffs" {
     let files: Vec<GitCommitFile> = [
         GitCommitFile {
             path: "src/a.blood",
@@ -206,10 +212,17 @@ test "commit details overlay renders changed files and colored diff" {
             deleted: 1u64,
             patch: "@@ -1 +1,2 @@\n-old\n+new\n+more\n",
         },
+        GitCommitFile {
+            path: "src/b.blood",
+            status: "A",
+            added: 1u64,
+            deleted: 0u64,
+            patch: "@@ -0,0 +1 @@\n+added\n",
+        },
     ]
     let content: GitCommitContent = GitCommitContent {
         files: files,
-        added: 2u64,
+        added: 3u64,
         deleted: 1u64,
     }
     let detail: GitCommit = GitCommit {
@@ -225,12 +238,24 @@ test "commit details overlay renders changed files and colored diff" {
     }
     let app = headless(100u16, 24u16)
     app.draw { mut v => draw(mut state, mut v) }
-    assert app.contains("Changes · 1 files  +2 -1")
+    assert app.contains("Files changed · 2 files  +3 -1")
+    assert app.contains("Diffs · 2 files")
     assert app.contains("M src/a.blood (+2 -1)")
-    assert app.contains("@@ -1 +1,2 @@")
-    assert app.contains("+new")
-    assert app.contains("-old")
-    let ansi: str = app.ansi_str()
+    assert app.contains("A src/b.blood (+1 -0)")
+    let screen_text: str = app.text()
+    let summary_pos: u64 = std.text.find(screen_text, "Files changed · 2 files")?
+    let diff_pos: u64 = std.text.find(screen_text, "Diffs · 2 files")?
+    assert summary_pos < diff_pos
+    state.commit_scroll = std.u64.MAX
+    let app2 = headless(100u16, 24u16)
+    app2.draw { mut v => draw(mut state, mut v) }
+    assert app2.contains("── M src/a.blood (+2 -1)")
+    assert app2.contains("── A src/b.blood (+1 -0)")
+    assert app2.contains("@@ -1 +1,2 @@")
+    assert app2.contains("+new")
+    assert app2.contains("-old")
+    assert app2.contains("+added")
+    let ansi: str = app2.ansi_str()
     assert std.text.contains(ansi, "53;191;134")
     assert std.text.contains(ansi, "242;44;134")
 }

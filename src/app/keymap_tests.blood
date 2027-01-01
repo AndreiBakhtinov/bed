@@ -264,6 +264,11 @@ test "commit overlay opens on history Enter and scrolls without moving selection
         assert s.commit_detail.hash == "bbbbbbb"
         assert s.git_history_sel == 1u64
         assert s.mode is .Panel
+        assert !s.commit_zoom
+        let _ = on_event(mut s, key_event('z'))
+        assert s.commit_zoom
+        let _ = on_event(mut s, key_event('Z'))
+        assert !s.commit_zoom
 
         s.commit_total_h = 20u64
         s.commit_viewport_h = 5u64

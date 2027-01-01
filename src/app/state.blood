@@ -56,6 +56,7 @@ pub struct State {
     pub commit_viewport_h: u64 = 0u64
     pub commit_total_h: u64 = 0u64
     pub commit_content: GitCommitContent = GitCommitContent {}
+    pub commit_zoom: bool = false
     pub editor: EditorState
     pub terminal: TerminalPane
 }
@@ -350,11 +351,21 @@ pub fn State.open_commit_view(mut s: State) needs { std.sys.Fs } {
     s.commit_scroll = 0u64
     s.commit_viewport_h = 0u64
     s.commit_total_h = 0u64
+    s.commit_zoom = false
 }
 
 pub fn State.close_commit_view(mut s: State) {
     s.commit_open = false
     s.commit_scroll = 0u64
+    s.commit_zoom = false
+}
+
+/// Toggles the commit-details window between its large default and maximized size.
+pub fn State.toggle_commit_zoom(mut s: State) {
+    if !s.commit_open {
+        return
+    }
+    s.commit_zoom = !s.commit_zoom
 }
 
 /// Scrolls the commit overlay by `amount` rows up or down, clamped to its height.

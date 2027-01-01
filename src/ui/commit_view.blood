@@ -8,6 +8,7 @@ const COMMIT_ROW_FILE: u8 = 3u8
 const COMMIT_ROW_ADD: u8 = 4u8
 const COMMIT_ROW_DEL: u8 = 5u8
 const COMMIT_ROW_HUNK: u8 = 6u8
+const COMMIT_ROW_SECTION: u8 = 7u8
 const COMMIT_PLUS_RGB: u32 = 0x35bf86u32
 const COMMIT_MINUS_RGB: u32 = 0xf22c86u32
 
@@ -16,17 +17,22 @@ struct CommitRow {
     kind: u8
 }
 
-pub fn commit_overlay_size(cols: u16, rows: u16) -> (u16, u16) {
+pub fn commit_overlay_size(cols: u16, rows: u16, zoomed: bool) -> (u16, u16) {
     let c: u64 = cols.to_u64()
     let r: u64 = rows.to_u64()
-    let max_w: u64 = if c > 4u64 { c - 4u64 } else { c }
-    let max_h: u64 = if r > 4u64 { r - 4u64 } else { r }
+    let max_w: u64 = if c > 2u64 { c - 2u64 } else { c }
+    let max_h: u64 = if r > 2u64 { r - 2u64 } else { r }
+    if zoomed {
+        let zw: u64 = if max_w < 1u64 { 1u64 } else { max_w }
+        let zh: u64 = if max_h < 1u64 { 1u64 } else { max_h }
+        return (zw.to_u16(), zh.to_u16())
+    }
     let want_w: u64 = (c * 4u64) / 5u64
-    let want_h: u64 = (r * 3u64) / 4u64
+    let want_h: u64 = (r * 4u64) / 5u64
     let w0: u64 = if want_w > max_w {
         max_w
-    } else if want_w < 32u64 && max_w >= 32u64 {
-        32u64
+    } else if want_w < 40u64 && max_w >= 40u64 {
+        40u64
     } else {
         want_w
     }
@@ -37,8 +43,8 @@ pub fn commit_overlay_size(cols: u16, rows: u16) -> (u16, u16) {
     } else {
         want_h
     }
-    let w: u64 = if w0 < 1u64 { 1u64 } else if w0 > 80u64 { 80u64 } else { w0 }
-    let h: u64 = if h0 < 1u64 { 1u64 } else if h0 > 22u64 { 22u64 } else { h0 }
+    let w: u64 = if w0 < 1u64 { 1u64 } else { w0 }
+    let h: u64 = if h0 < 1u64 { 1u64 } else { h0 }
     (w.to_u16(), h.to_u16())
 }
 
@@ -140,9 +146,11 @@ fn build_commit_rows(detail: GitCommit, content: GitCommitContent, width: u64) -
     } else if content.files.len() == 0u64 {
         push_commit_row(mut rows, "No file changes", width, COMMIT_ROW_META)
     } else {
-        let heading: str = "Changes · ${content.files.len()} files  +${content.added} -${content.deleted}"
-        push_commit_row(mut rows, heading, width, COMMIT_ROW_HASH)
-        for i in 0..content.files.len() {
+        let n_files: u64 = content.files.len()
+        let word: str = if n_files == 1u64 { "file" } else { "files" }
+        let summary_heading: str = "Files changed · ${n_files} ${word}  +${content.added} -${content.deleted}"
+        push_commit_row(mut rows, summary_heading, width, COMMIT_ROW_SECTION)
+        for i in 0..n_files {
             let f: GitCommitFile = content.files[i]
             let stats: str = if f.added > 0u64 || f.deleted > 0u64 {
                 " (+${f.added} -${f.deleted})"
@@ -150,6 +158,19 @@ fn build_commit_rows(detail: GitCommit, content: GitCommitContent, width: u64) -
                 ""
             }
             push_commit_row(mut rows, "${f.status} ${f.path}${stats}", width, COMMIT_ROW_FILE)
+        }
+        rows.push(CommitRow { text: "", kind: COMMIT_ROW_MESSAGE })
+        let diff_heading: str = "Diffs · ${n_files} ${word}"
+        push_commit_row(mut rows, diff_heading, width, COMMIT_ROW_SECTION)
+        for i in 0..n_files {
+            let f: GitCommitFile = content.files[i]
+            let stats: str = if f.added > 0u64 || f.deleted > 0u64 {
+                " (+${f.added} -${f.deleted})"
+            } else {
+                ""
+            }
+            let file_title: str = "── ${f.status} ${f.path}${stats}"
+            push_commit_row(mut rows, file_title, width, COMMIT_ROW_FILE)
             if f.patch.len() > 0u64 {
                 let plines: Vec<str> = std.text.lines(f.patch)
                 for line in plines {
@@ -171,8 +192,10 @@ fn build_commit_rows(detail: GitCommit, content: GitCommitContent, width: u64) -
                     }
                     push_commit_row(mut rows, line, width, kind)
                 }
-                rows.push(CommitRow { text: "", kind: COMMIT_ROW_MESSAGE })
+            } else {
+                push_commit_row(mut rows, "(no textual diff)", width, COMMIT_ROW_META)
             }
+            rows.push(CommitRow { text: "", kind: COMMIT_ROW_MESSAGE })
         }
         if content.truncated {
             push_commit_row(mut rows, "(diff truncated)", width, COMMIT_ROW_META)
@@ -185,7 +208,7 @@ pub fn draw_commit_overlay<Msg>(mut v: tui.View<Msg>, mut s: State, th: tui.Them
     if !s.commit_open {
         return
     }
-    let (ow, oh) = commit_overlay_size(v.width(), v.height())
+    let (ow, oh) = commit_overlay_size(v.width(), v.height(), s.commit_zoom)
     let inner_w: u64 = if ow.to_u64() > 4u64 { ow.to_u64() - 4u64 } else { 1u64 }
     let inner_h: u64 = if oh.to_u64() > 4u64 { oh.to_u64() - 4u64 } else { 0u64 }
     let body_h: u64 = if inner_h > 2u64 { inner_h - 2u64 } else { 0u64 }
@@ -205,6 +228,13 @@ pub fn draw_commit_overlay<Msg>(mut v: tui.View<Msg>, mut s: State, th: tui.Them
         "commit"
     }
     let title: str = "Commit · ${short}"
+    let end_line: u64 = if scroll + body_h < rows.len() { scroll + body_h } else { rows.len() }
+    let progress: str = if rows.len() > body_h {
+        "${scroll + 1u64}-${end_line}/${rows.len()}"
+    } else {
+        "${rows.len()} lines"
+    }
+    let hint: str = "${progress} · Esc close · z resize · j/k scroll"
     v.overlay(
         "commit-details",
         tui.Overlay {
@@ -222,7 +252,7 @@ pub fn draw_commit_overlay<Msg>(mut v: tui.View<Msg>, mut s: State, th: tui.Them
             v.row_keyed("commit-head", width: .Fill, height: .fixed(1), background: th.raised) { mut v =>
                 v.text(title, foreground: th.title.foreground, attributes: th.title.attributes, bold: true)
                 v.spacer(.Fill, .fixed(1))
-                v.text("Esc close · j/k scroll", foreground: th.quiet.foreground, attributes: th.quiet.attributes)
+                v.text(hint, foreground: th.quiet.foreground, attributes: th.quiet.attributes)
             }
         }
         if inner_h > 1u64 {
@@ -236,6 +266,7 @@ pub fn draw_commit_overlay<Msg>(mut v: tui.View<Msg>, mut s: State, th: tui.Them
             let row: CommitRow = rows[idx]
             let fg: ui.tokens.PackedColor = match row.kind {
                 COMMIT_ROW_HASH => th.title.foreground,
+                COMMIT_ROW_SECTION => th.ok.foreground,
                 COMMIT_ROW_META => th.quiet.foreground,
                 COMMIT_ROW_FILE => th.accent.foreground,
                 COMMIT_ROW_ADD => ui.tokens.PackedColor.hex(COMMIT_PLUS_RGB),
@@ -244,7 +275,7 @@ pub fn draw_commit_overlay<Msg>(mut v: tui.View<Msg>, mut s: State, th: tui.Them
                 _ => th.text.foreground,
             }
             let attrs: u16 = match row.kind {
-                COMMIT_ROW_HASH | COMMIT_ROW_FILE | COMMIT_ROW_HUNK => th.title.attributes,
+                COMMIT_ROW_HASH | COMMIT_ROW_SECTION | COMMIT_ROW_FILE | COMMIT_ROW_HUNK => th.title.attributes,
                 COMMIT_ROW_META => th.quiet.attributes,
                 _ => th.text.attributes,
             }

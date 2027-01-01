@@ -56,6 +56,8 @@ pub fn on_event(mut s: State, ev: terminal.Event) -> tui.Action needs { std.sys.
             s.scroll_commit_view(false, std.u64.MAX)
         } else if code == 'G' || code == terminal.KEY_END {
             s.scroll_commit_view(true, std.u64.MAX)
+        } else if code == 'z' || code == 'Z' {
+            s.toggle_commit_zoom()
         } else if code == terminal.KEY_PAGE_DOWN
             || ((mods & terminal.MOD_CTRL) != 0 && (code == 'd' || code == 'D'))
         {
