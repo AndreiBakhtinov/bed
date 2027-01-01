@@ -82,6 +82,13 @@ fn clear_diff(mut e: EditorState) {
     e.diff_epoch = 0u64
 }
 
+/// Re-reads the HEAD blob for the current buffer, discarding any cached baseline (e.g. after a
+/// commit or refresh) and recomputing gutter marks.
+pub fn reload_git_base(mut e: EditorState, root: str) needs { std.sys.Fs } {
+    clear_diff(mut e)
+    load_git_base(mut e, root)
+}
+
 /// Loads the HEAD blob for the current buffer path and recomputes gutter marks.
 pub fn load_git_base(mut e: EditorState, root: str) needs { std.sys.Fs } {
     if !e.loaded || e.buffer.path.len() == 0u64 {

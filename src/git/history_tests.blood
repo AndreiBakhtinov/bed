@@ -23,6 +23,7 @@ fn init_test_repo(root: str) -> str needs { std.sys.Fs } fails { std.sys.IoError
     std.sys.Fs.make_dir_all(std.path.join(git_dir, "objects/pack"))?
     std.sys.Fs.make_dir_all(std.path.join(git_dir, "refs/heads"))?
     std.sys.write_text(std.path.join(git_dir, "HEAD"), "ref: refs/heads/main\n")?
+    let _ = write_loose_object(git_dir, "tree", "")?
     git_dir
 }
 
@@ -85,4 +86,160 @@ test "git split rows reserve headers and divider" {
     let (c1, h1) = git_split_rows(0u64)
     assert c1 == 0u64
     assert h1 == 0u64
+}
+
+fn history_test_key(code: u32) -> terminal.Event {
+    terminal.Event.Key { code: code, mods: 0u8, kind: terminal.KEY_PRESS }
+}
+
+test "refresh_git picks up new commits and working-tree changes" {
+    provide { std.sys.SystemEnv, std.sys.SystemFs } {
+        let td: std.r#test.TempDir = std.r#test.TempDir.with_prefix("bed-refresh")?
+        defer std.r#test.TempDir.close_quiet(move td)
+        let root: str = std.r#test.TempDir.path(td)
+        let git_dir: str = init_test_repo(root)?
+        let first: str = write_test_commit(git_dir, .None, "first", 1700000000u64)?
+        std.sys.write_text(std.path.join(git_dir, "refs/heads/main"), "${first}\n")?
+
+        let s: State = State.open(root)
+        assert s.git.available
+        assert s.git.history.len() == 1u64
+        assert s.git.history[0].summary == "first"
+        assert s.git.rows.len() == 0u64
+
+        std.sys.write_text(std.path.join(root, "note.txt"), "hello\n")?
+        let second: str = write_test_commit(git_dir, .Some(first.clone()), "second", 1700000100u64)?
+        std.sys.write_text(std.path.join(git_dir, "refs/heads/main"), "${second}\n")?
+
+        s.refresh_git()
+        assert s.git.history.len() == 2u64
+        assert s.git.history[0].summary == "second"
+        assert s.git.rows.len() == 1u64
+        assert s.git.rows[0].code == "??"
+        assert s.git.rows[0].path == "note.txt"
+    }
+}
+
+test "closing terminal refreshes git changes and history" {
+    provide { std.sys.SystemEnv, std.sys.SystemFs } {
+        let td: std.r#test.TempDir = std.r#test.TempDir.with_prefix("bed-termrefresh")?
+        defer std.r#test.TempDir.close_quiet(move td)
+        let root: str = std.r#test.TempDir.path(td)
+        let git_dir: str = init_test_repo(root)?
+        let first: str = write_test_commit(git_dir, .None, "first", 1700000000u64)?
+        std.sys.write_text(std.path.join(git_dir, "refs/heads/main"), "${first}\n")?
+
+        let s: State = State.open(root)
+        s.terminal.open = true
+        s.terminal.running = true
+        std.sys.write_text(std.path.join(root, "note.txt"), "hello\n")?
+        let second: str = write_test_commit(git_dir, .Some(first.clone()), "second", 1700000100u64)?
+        std.sys.write_text(std.path.join(git_dir, "refs/heads/main"), "${second}\n")?
+
+        let _ = on_event(mut s, history_test_key(terminal.KEY_ESCAPE))
+        assert !s.terminal.open
+        assert s.git.history.len() == 2u64
+        assert s.git.history[0].summary == "second"
+        assert s.git.rows.len() == 1u64
+        assert s.git.rows[0].path == "note.txt"
+    }
+}
+
+test "terminal focus gain refreshes git after an external commit" {
+    provide { std.sys.SystemEnv, std.sys.SystemFs } {
+        let td: std.r#test.TempDir = std.r#test.TempDir.with_prefix("bed-focusrefresh")?
+        defer std.r#test.TempDir.close_quiet(move td)
+        let root: str = std.r#test.TempDir.path(td)
+        let git_dir: str = init_test_repo(root)?
+        let first: str = write_test_commit(git_dir, .None, "first", 1700000000u64)?
+        std.sys.write_text(std.path.join(git_dir, "refs/heads/main"), "${first}\n")?
+
+        let s: State = State.open(root)
+        assert s.git.history.len() == 1u64
+        std.sys.write_text(std.path.join(root, "note.txt"), "hello\n")?
+        let second: str = write_test_commit(git_dir, .Some(first.clone()), "second", 1700000100u64)?
+        std.sys.write_text(std.path.join(git_dir, "refs/heads/main"), "${second}\n")?
+
+        let _ = on_event(mut s, terminal.Event.Focus { gained: true })
+        assert s.git.history.len() == 2u64
+        assert s.git.history[0].summary == "second"
+        assert s.git.rows.len() == 1u64
+        assert s.git.rows[0].path == "note.txt"
+    }
+}
+
+test "poll_git reports and applies external worktree and history changes once" {
+    provide { std.sys.SystemEnv, std.sys.SystemFs } {
+        let td: std.r#test.TempDir = std.r#test.TempDir.with_prefix("bed-pollgit")?
+        defer std.r#test.TempDir.close_quiet(move td)
+        let root: str = std.r#test.TempDir.path(td)
+        let git_dir: str = init_test_repo(root)?
+        let first: str = write_test_commit(git_dir, .None, "first", 1700000000u64)?
+        std.sys.write_text(std.path.join(git_dir, "refs/heads/main"), "${first}\n")?
+
+        let s: State = State.open(root)
+        assert s.git.available
+        assert s.git.history.len() == 1u64
+        assert !s.poll_git()
+
+        std.sys.write_text(std.path.join(root, "note.txt"), "hello\n")?
+        assert s.poll_git()
+        assert s.git.rows.len() == 1u64
+        assert s.git.rows[0].path == "note.txt"
+        assert !s.poll_git()
+
+        let second: str = write_test_commit(git_dir, .Some(first.clone()), "second", 1700000100u64)?
+        std.sys.write_text(std.path.join(git_dir, "refs/heads/main"), "${second}\n")?
+        assert s.poll_git()
+        assert s.git.history.len() == 2u64
+        assert s.git.history[0].summary == "second"
+        assert !s.poll_git()
+    }
+}
+
+test "git_watch_signature tracks ref/index changes but ignores worktree-only edits" {
+    provide { std.sys.SystemEnv, std.sys.SystemFs } {
+        let td: std.r#test.TempDir = std.r#test.TempDir.with_prefix("bed-watchsig")?
+        defer std.r#test.TempDir.close_quiet(move td)
+        let root: str = std.r#test.TempDir.path(td)
+        let git_dir: str = init_test_repo(root)?
+        let first: str = write_test_commit(git_dir, .None, "first", 1700000000u64)?
+        std.sys.write_text(std.path.join(git_dir, "refs/heads/main"), "${first}\n")?
+        let sig1: str = git_watch_signature(root)
+
+        std.sys.write_text(std.path.join(root, "untracked.txt"), "x\n")?
+        assert git_watch_signature(root) == sig1
+
+        let second: str = write_test_commit(git_dir, .Some(first.clone()), "second", 1700000100u64)?
+        std.sys.write_text(std.path.join(git_dir, "refs/heads/main"), "${second}\n")?
+        assert git_watch_signature(root) != sig1
+    }
+}
+
+test "poll_git_worktree refreshes status without reloading commit history" {
+    provide { std.sys.SystemEnv, std.sys.SystemFs } {
+        let td: std.r#test.TempDir = std.r#test.TempDir.with_prefix("bed-pollwt")?
+        defer std.r#test.TempDir.close_quiet(move td)
+        let root: str = std.r#test.TempDir.path(td)
+        let git_dir: str = init_test_repo(root)?
+        let first: str = write_test_commit(git_dir, .None, "first", 1700000000u64)?
+        std.sys.write_text(std.path.join(git_dir, "refs/heads/main"), "${first}\n")?
+
+        let s: State = State.open(root)
+        assert s.git.history.len() == 1u64
+        assert !s.poll_git_worktree()
+
+        std.sys.write_text(std.path.join(root, "note.txt"), "hello\n")?
+        assert s.poll_git_worktree()
+        assert s.git.rows.len() == 1u64
+        assert s.git.rows[0].path == "note.txt"
+        assert s.git.history.len() == 1u64
+        assert !s.poll_git_worktree()
+
+        let second: str = write_test_commit(git_dir, .Some(first.clone()), "second", 1700000100u64)?
+        std.sys.write_text(std.path.join(git_dir, "refs/heads/main"), "${second}\n")?
+        assert s.poll_git()
+        assert s.git.history.len() == 2u64
+        assert s.git.history[0].summary == "second"
+    }
 }

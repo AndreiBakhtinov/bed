@@ -6,17 +6,29 @@ namespace bed
 /// `Panes` is the default mode: h/l select a panel and Enter activates it. `Panel` binds the
 /// focused panel's keys and Escape returns to `Panes`.
 pub fn on_event(mut s: State, ev: terminal.Event) -> tui.Action needs { std.sys.Fs } {
+    match ev {
+        .Focus { gained } => {
+            if gained {
+                s.refresh_git()
+                return .Redraw
+            }
+            return .None
+        },
+        _ => (),
+    }
     let .Key { code, mods, kind, .. } = ev else {
         return .None
     }
     if s.terminal.open {
         if kind != terminal.KEY_RELEASE && code == terminal.KEY_ESCAPE {
             s.terminal.hide()
+            s.refresh()
             return .Redraw
         }
         if !s.terminal.running || s.terminal.exited {
             if kind != terminal.KEY_RELEASE && (code == '~' || code == 'q') {
                 s.terminal.hide()
+                s.refresh()
                 return .Redraw
             }
             return .None
@@ -61,9 +73,15 @@ pub fn on_event(mut s: State, ev: terminal.Event) -> tui.Action needs { std.sys.
         }
         if code == 'l' || code == terminal.KEY_RIGHT {
             s.focus_right()
+            if s.focus is .Git {
+                s.refresh_git()
+            }
             return .Redraw
         }
         if code == terminal.KEY_ENTER || code == 'j' || code == terminal.KEY_DOWN {
+            if s.focus is .Git {
+                s.refresh_git()
+            }
             s.enter_panel()
             s.sync_preview()
             return .Redraw
@@ -85,6 +103,7 @@ pub fn on_event(mut s: State, ev: terminal.Event) -> tui.Action needs { std.sys.
         return .Redraw
     }
     if code == terminal.KEY_TAB && s.focus is .Git {
+        s.refresh_git()
         s.toggle_git_section()
         return .Redraw
     }

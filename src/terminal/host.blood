@@ -9,6 +9,11 @@ priv enum PtyRead {
     Error
 }
 
+/// Cheap Git metadata poll (HEAD/ref/index stats); no worktree scan or history walk.
+priv const GIT_META_POLL_NS: u64 = 500_000_000u64
+/// Slower fallback poll for worktree-only changes (status scan without history walk).
+priv const GIT_STATUS_POLL_NS: u64 = 5_000_000_000u64
+
 fn clamp_u16(v: u64) -> u16 {
     if v < 1u64 { 1u16 } else if v > 65535u64 { 65535u16 } else { v.to_u16() }
 }
@@ -122,6 +127,10 @@ fn run_loop_with_pty(
     let pty_buf: std.bytes.Bytes = std.bytes.Bytes.with_capacity(8192u64)
     let status: i32 = 0i32
     let quit: bool = false
+    let start_ns: u64 = terminal.Host.now(h)
+    let git_meta_sig: str = git_watch_signature(state.root)
+    let next_git_poll: u64 = start_ns + GIT_META_POLL_NS
+    let next_git_status_poll: u64 = start_ns + GIT_STATUS_POLL_NS
 
     while !quit && terminal.Host.is_tty(h) {
         // Flush pending keys/paste to the child PTY.
@@ -153,12 +162,17 @@ fn run_loop_with_pty(
 
         let dl: u64 = rt.keys.wait_deadline(0u64)
         let now_wait: u64 = terminal.Host.now(h)
-        let wait_ns: i64 = if dl == 0u64 {
-            -1i64
-        } else if dl <= now_wait {
+        let wait_until: u64 = next_git_poll
+        if next_git_status_poll < wait_until {
+            wait_until = next_git_status_poll
+        }
+        if dl != 0u64 && dl < wait_until {
+            wait_until = dl
+        }
+        let wait_ns: i64 = if wait_until <= now_wait {
             0i64
         } else {
-            let diff: u64 = dl - now_wait
+            let diff: u64 = wait_until - now_wait
             let capped: u64 = if diff > 60_000_000_000u64 { 60_000_000_000u64 } else { diff }
             capped.to_i64()
         }
@@ -241,6 +255,27 @@ fn run_loop_with_pty(
                     },
                     .None => (),
                 }
+            }
+        }
+
+        // Cheap metadata poll detects commits/checkout/staging almost immediately; a slower
+        // status-only poll catches worktree edits without walking history every time.
+        if !quit && now2 >= next_git_poll {
+            next_git_poll = now2 + GIT_META_POLL_NS
+            if !state.terminal.open {
+                let sig: str = git_watch_signature(state.root)
+                if sig != git_meta_sig {
+                    git_meta_sig = sig
+                    if state.poll_git() {
+                        rt.mark_dirty()
+                    }
+                }
+            }
+        }
+        if !quit && now2 >= next_git_status_poll {
+            next_git_status_poll = now2 + GIT_STATUS_POLL_NS
+            if !state.terminal.open && state.poll_git_worktree() {
+                rt.mark_dirty()
             }
         }
     }

@@ -1,0 +1,44 @@
+/// Cheap Git metadata fingerprint for event-loop polling (no worktree scan or commit walk).
+namespace bed
+
+fn watch_stat_key(path: str) -> str needs { std.sys.Fs } {
+    let res: Option<std.sys.Stat> = try {
+        .Some(std.sys.Fs.stat(path)?)
+    } catch {
+        std.sys.IoError { .. } => .None,
+    }
+    match res {
+        .Some(st) => "${st.modified.ns}:${st.len}",
+        .None => "0:0",
+    }
+}
+
+/// Returns a small signature that changes when HEAD, the current branch ref, packed-refs or the
+/// index change (commit, checkout, stage/reset, rebase). Worktree edits are handled separately.
+pub fn git_watch_signature(root: str) -> str needs { std.sys.Fs } {
+    let dummy: git.Repo = git.Repo { root: "", git_dir: "", common_dir: "", prefix: "" }
+    let repo: git.Repo = git.open(root) ?? dummy
+    if repo.git_dir.len() == 0u64 {
+        return "none"
+    }
+    let flavor: std.path.PathFlavor = std.path.host_flavor()
+    let head_path: str = std.path.join_in(flavor, repo.git_dir, "HEAD")
+    let head_raw: str = std.sys.Fs.read_text(head_path.clone()) ?? ""
+    let head_text: str = head_raw.trim()
+    let packed_path: str = std.path.join_in(flavor, repo.common_dir, "packed-refs")
+    let out = "H:"
+    out.push(head_text)
+    out.push("|HF:")
+    out.push(watch_stat_key(head_path))
+    out.push("|IX:")
+    out.push(watch_stat_key(repo.index_path()))
+    out.push("|PF:")
+    out.push(watch_stat_key(packed_path))
+    if std.text.starts_with(head_text, "ref: ") {
+        let target: str = head_text[5u64..head_text.len()].clone()
+        let ref_path: str = std.path.join_in(flavor, repo.common_dir, target)
+        out.push("|RF:")
+        out.push(watch_stat_key(ref_path))
+    }
+    out
+}

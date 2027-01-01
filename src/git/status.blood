@@ -63,7 +63,9 @@ pub fn unavailable() -> GitInfo {
     }
 }
 
-priv fn read_git(root: str) -> GitInfo needs { std.sys.Fs } fails { git.Error, std.sys.IoError } {
+priv fn read_git_impl(
+    root: str, with_history: bool,
+) -> GitInfo needs { std.sys.Fs } fails { git.Error, std.sys.IoError } {
     let repo: git.Repo = git.open(root)?
     if repo.bare {
         return unavailable()
@@ -77,11 +79,21 @@ priv fn read_git(root: str) -> GitInfo needs { std.sys.Fs } fails { git.Error, s
     for e in entries {
         rows.push(GitRow { code: e.xy().clone(), path: e.path.clone(), tone: entry_tone(e) })
     }
-    let history: Vec<GitCommit> = history_for_repo(repo) ?? Vec.new()
+    let history: Vec<GitCommit> = if with_history {
+        history_for_repo(repo) ?? Vec.new()
+    } else {
+        Vec.new()
+    }
     GitInfo { available: true, branch: branch, rows: rows, history: history, message: "" }
 }
 
-/// Loads a fresh status snapshot; callers provide a fallback with `??` when outside a repo.
+/// Loads a fresh status + history snapshot; callers provide a fallback with `??` outside a repo.
 pub fn load_git(root: str) -> GitInfo needs { std.sys.Fs } fails { git.Error, std.sys.IoError } {
-    read_git(root)?
+    read_git_impl(root, true)?
 }
+
+/// Loads only working-tree status (no commit walk) for cheaper background polling.
+pub fn load_git_status(root: str) -> GitInfo needs { std.sys.Fs } fails { git.Error, std.sys.IoError } {
+    read_git_impl(root, false)?
+}
+

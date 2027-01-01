@@ -198,7 +198,10 @@ pub fn State.refresh(mut s: State) needs { std.sys.Fs } {
     }
     s.tree_scroll = fit_scroll(s.tree_sel, s.tree_scroll, tn, s.list_h)
 
-    s.git = load_git(s.root) ?? unavailable()
+    s.refresh_git()
+}
+
+fn fit_git_selection(mut s: State) {
     let (changes_h, history_h) = git_split_rows(s.list_h)
     let gn = s.git.rows.len()
     if gn == 0u64 {
@@ -214,6 +217,83 @@ pub fn State.refresh(mut s: State) needs { std.sys.Fs } {
         s.git_history_sel = hn - 1u64
     }
     s.git_history_scroll = fit_scroll(s.git_history_sel, s.git_history_scroll, hn, history_h)
+}
+
+fn git_status_equal(a: GitInfo, b: GitInfo) -> bool {
+    if a.available != b.available || a.branch != b.branch || a.message != b.message {
+        return false
+    }
+    if a.rows.len() != b.rows.len() {
+        return false
+    }
+    for i in 0..a.rows.len() {
+        let ra: GitRow = a.rows[i]
+        let rb: GitRow = b.rows[i]
+        if ra.code != rb.code || ra.path != rb.path || ra.tone != rb.tone {
+            return false
+        }
+    }
+    true
+}
+
+fn git_info_equal(a: GitInfo, b: GitInfo) -> bool {
+    if !git_status_equal(a, b) || a.history.len() != b.history.len() {
+        return false
+    }
+    for i in 0..a.history.len() {
+        let ha: GitCommit = a.history[i]
+        let hb: GitCommit = b.history[i]
+        if ha.hash != hb.hash || ha.summary != hb.summary {
+            return false
+        }
+    }
+    true
+}
+
+/// Reloads only the Git status/history snapshot and refreshes the editor's diff baseline.
+/// Keeps the last good snapshot if loading fails so transient Git errors don't blank the panel.
+pub fn State.refresh_git(mut s: State) needs { std.sys.Fs } {
+    let fresh: GitInfo = load_git(s.root) ?? unavailable()
+    if fresh.available || !s.git.available {
+        s.git = fresh
+    }
+    fit_git_selection(mut s)
+    reload_git_base(mut s.editor, s.root)
+}
+
+/// Background poll after a Git metadata change: reloads status + history only when changed.
+/// Returns `true` when the panel needs a redraw.
+pub fn State.poll_git(mut s: State) -> bool needs { std.sys.Fs } {
+    let fresh: GitInfo = load_git(s.root) ?? unavailable()
+    if !fresh.available && s.git.available {
+        return false
+    }
+    if git_info_equal(s.git, fresh) {
+        return false
+    }
+    s.git = fresh
+    fit_git_selection(mut s)
+    reload_git_base(mut s.editor, s.root)
+    true
+}
+
+/// Slow background poll for worktree-only changes: reloads status without walking commit
+/// history, preserving the cached history list. Returns `true` when a redraw is needed.
+pub fn State.poll_git_worktree(mut s: State) -> bool needs { std.sys.Fs } {
+    let fresh: GitInfo = load_git_status(s.root) ?? unavailable()
+    if !fresh.available && s.git.available {
+        return false
+    }
+    if git_status_equal(s.git, fresh) {
+        return false
+    }
+    s.git.available = fresh.available
+    s.git.branch = fresh.branch
+    s.git.rows = fresh.rows
+    s.git.message = fresh.message
+    fit_git_selection(mut s)
+    reload_git_base(mut s.editor, s.root)
+    true
 }
 
 /// Switches the Git panel between its Changes and History sections.

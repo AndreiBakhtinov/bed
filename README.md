@@ -52,7 +52,7 @@ to return to panel selection.
 | `Enter`, `Space` | Toggle directory, or pin/open selected file in Editor (Explorer) |
 | `g g` / `G` | Jump to top / bottom |
 | `Tab` | In the Git panel, switch between **Changes** and **History** |
-| `r` | Reload tree and Git status/history |
+| `r` | Reload tree and Git status/history (Git also auto-refreshes on panel focus/Tab/terminal close) |
 | `?` | Toggle key help overlay |
 | `q` | Quit |
 
@@ -63,7 +63,13 @@ The right-hand Git panel is split in half: the top section lists working-tree **
 commits reachable from `HEAD` (newest first, up to 200 commits; an unborn branch shows
 `no commits`). Press `Tab` while working in the Git panel to switch the active section; `j`/`k`,
 `g g`/`G` and scrolling apply to the selected section. History navigation never changes the editor
-preview.
+preview. The snapshot (changes, history and the editor diff baseline) refreshes automatically when
+closing the terminal overlay, when the app regains terminal focus, when entering the Git panel,
+and whenever `Tab` switches sections. The event loop also polls a cheap Git metadata fingerprint
+(`HEAD`, current branch ref, `packed-refs`, `index`) every 500 ms, so external commits, checkouts
+and staging updates appear automatically; a slower 5 s poll refreshes worktree-only status without
+walking commit history. History is reloaded only when Git metadata changes, and `r` performs a full
+tree + Git reload.
 
 ### Git diff gutter (Helix-style)
 
@@ -178,7 +184,8 @@ bed/
     ├── git/
     │   ├── status.blood        # read-only Git status snapshot via pkg/git
     │   ├── history.blood       # cached HEAD commit history via git.rev walk
-    │   └── history_tests.blood
+    │   ├── history_tests.blood
+    │   └── watch.blood         # cheap HEAD/ref/index fingerprint for event-loop polling
     ├── terminal/
     │   ├── pane.blood          # TerminalPane: vt emulator, key/paste encoding, outbound buffer
     │   ├── pane_tests.blood
