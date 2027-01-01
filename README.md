@@ -45,11 +45,12 @@ Editor, Git), and keys bind directly to the focused panel with no separate activ
 | `Ctrl-E` / `Ctrl-G` | Toggle Explorer / Git panel; freed width goes to Editor (except terminal overlay) |
 | `Shift-Enter` | Open selected Explorer file or Git Changes file in centered modal editor |
 | `~` / `` ` `` | Open centered terminal overlay (works in any non-input mode) |
-| `Alt+F` | Open fuzzy file finder (works outside editor Insert/Command input) |
+| `Alt+F` | Open unified picker: Content search by default, `Tab` switches Files / Content (outside editor Insert/Command input) |
 | `Alt+D` | Open working-tree diff overlay (same as `d` on Git Changes; outside editor Insert/Command input) |
+| `Alt+C` | Open merge-conflict resolver overlay for the active editor buffer (outside editor Insert/Command input) |
 | `Alt+H` | Open centered commit-history overlay (outside editor Insert/Command input) |
 | `Alt+T` | Open project TODO list overlay (outside editor Insert/Command input) |
-| `?` | Toggle key help overlay |
+| `?` | Toggle key help overlay (in Explorer/Git; in Editor Normal mode use `:help`, while `?` starts backward search) |
 | `q` | Quit (in Explorer / Git) |
 
 ### Explorer / Git panels
@@ -119,6 +120,12 @@ The overlay title shows the current branch, uses the same file summary/diff layo
 keys, and `r` reloads the worktree diff without closing it. Both commit and working-tree diff
 overlays let you drag with the mouse to select and copy any visible text (file lists, hunks, diff
 lines), and **Files changed** status letters use the usual `A` green / `M` yellow / `D` red colors.
+Open a conflicted file and press `Alt+C` (or run `:conflicts`) to resolve merge conflicts in a
+centered overlay: it lists every conflict, shows the current `OURS`, optional `BASE` (diff3) and
+`THEIRS` sections, and lets you accept with `o` ours, `t` theirs, `b` both, `B` base, jump between
+conflicts with `n`/`p` (or `j`/`k`), scroll the preview with `PageUp`/`PageDown`, and close with
+`Esc`/`q`; resolved buffers are saved immediately. In the editor `]m`/`[m` jump between conflict
+markers and conflict marker lines get a red `!` gutter sign.
 The diff is loaded only when the window opens, bounded by file/blob/line caps. Metadata,
 message, file statistics and individual file diffs are separated by full-width horizontal rules;
 tags are rendered as bright yellow pills in the metadata and in the history list. Scroll it with `j`/`k`,
@@ -339,20 +346,28 @@ demand with `r`. Selecting a profile starts the system `ssh` binary in the PTY
 keys/ssh-agent/`~/.ssh/config` work as usual. `identity` expands a leading `~` and `options` are
 passed to `ssh` verbatim, so aliases from `~/.ssh/config` can also be used as `host`.
 
-### Fuzzy file finder
+### Unified picker: content search and files
 
-Press `Alt+F` (anywhere outside editor Insert/Command input) to open a
-centered Helix/Telescope-style file finder over the cached project tree (no filesystem walk
-while typing). It uses the pure-Blood `pkg/fuzzy` Smith-Waterman matcher with
-smart case, ranked top results (up to 200), matched-character highlighting, and `fzf`-style
+Press `Alt+F` (anywhere outside editor Insert/Command input) to open the centered unified picker in
+its default **Content** mode — a project-wide literal search with smart-case matching. Results are
+produced by a background worker, show `path:line` with highlighted matches, and the right-hand
+preview pane displays the previous/current/next lines with the match highlighted. `↑`/`↓` (or
+`Ctrl-P`/`Ctrl-N`) move, `PageUp`/`PageDown` or `Ctrl-D` page, `Enter` opens the hit at the exact
+line/column, `Ctrl-U` clears the query, and `Esc` closes the picker. Press `Tab` to switch to
+**Files** mode (and back); each mode keeps its own query and results while the picker is open.
+Both modes share the picker shell, tab switcher and preview-split geometry (`ui/picker.blood`).
+
+In Files mode the picker is a centered Helix/Telescope-style file finder over the cached project
+tree (no filesystem walk while typing). It uses the pure-Blood `pkg/fuzzy` Smith-Waterman matcher
+with smart case, ranked top results (up to 200), matched-character highlighting, and `fzf`-style
 multi-term/extended queries (`src main`, `'exact`, `^prefix`, `suffix$`, `!negate`). Searches run
 on a background worker thread with a warm matcher; stale results are discarded by query serial and
 highlighting reuses one matcher per frame, so typing stays responsive on large trees.
 
 - Type to filter; `Backspace` edits, `Ctrl-U` clears the query.
-- `↑`/`↓`, `Ctrl-P`/`Ctrl-N` or `Tab` move the selection; `PageUp`/`PageDown` or `Ctrl-D` page.
+- `↑`/`↓` or `Ctrl-P`/`Ctrl-N` move the selection; `PageUp`/`PageDown` or `Ctrl-D` page.
 - `Enter` opens the selected file in the editor and focuses it (modified buffers are saved first).
-- `Esc` closes the finder.
+- `Tab` switches Files / Content; `Esc` closes the picker.
 
 ### File preview while browsing
 
@@ -393,6 +408,11 @@ panels; `Esc` in Normal mode cancels pending input and motions.
 | `v` / `V` | Visual / Visual-line selection (`d`, `c`, `y`, `o`) |
 | `u`, `Ctrl-r` | Undo / redo |
 | `.` | Repeat the last change (insert sessions, operators, `x`, `dd`, `dw`, pastes, text objects, …; count works) |
+| `/`, `?` | In-buffer literal search forward / backward (smart-case; prompt input is plain text) |
+| `n`, `N` | Jump to next / previous search match with wrap-around |
+| `*` | Search for the whole word under the cursor and jump to its next occurrence |
+| `m s <char>`, `m d <char>`, `m r <old> <new>` | Surround add/delete/replace around the current word, enclosing pair, or Visual selection (`() [] {} <> "" '' \`\``) |
+| `] m`, `[ m` | Jump to next / previous merge-conflict marker |
 | `] c`, `[ c` | Jump to next / previous Git diff hunk |
 | `] d`, `[ d` | Jump to next / previous LSP diagnostic |
 | `] f`, `[ f` | Jump to next / previous function or method (Tree-sitter) |
@@ -406,8 +426,8 @@ panels; `Esc` in Normal mode cancels pending input and motions.
 | `v` + `a`/`i` + text object | Select the AST text object in Visual mode |
 | `z a`, `z o`, `z c` | Toggle / open / close AST fold at cursor |
 | `z R`, `z M` | Open all folds / close all folds |
-| `:` | Command line: `:12` (go to line), `:diagnostics` / `:diag`, `:ast`, `:blame`, `:blame-commit`, `:rename name`, `:hover`, `:definition` / `:def`, `:references` / `:refs`, `:w`, `:q`, `:q!`, `:wq`, `:x`, `:qa[!]`, `:e path` |
-| `?` | Toggle key help overlay |
+| `:` | Command line: `:12` (go to line), `:diagnostics` / `:diag`, `:conflicts`, `:help`, `:ast`, `:blame`, `:blame-commit`, `:rename name`, `:hover`, `:definition` / `:def`, `:references` / `:refs`, `:w`, `:q`, `:q!`, `:wq`, `:x`, `:qa[!]`, `:e path` |
+| `?` | In-buffer backward search in Normal/Visual mode; in Insert mode types `?` (`:help` opens help) |
 
 Syntax highlighting uses Tree-sitter when a matching grammar is installed (cached per-line spans
 from the incremental parse tree) and falls back to `pkg/syntax` with per-line incremental
@@ -459,6 +479,9 @@ bed/
     │   ├── buffer.blood        # lines, cursor, edits, registers, undo/redo, open/save
     │   ├── buffer_tests.blood
     │   ├── editor.blood        # EditorState, Vim modes, viewport/highlight cache
+    │   ├── search.blood        # in-buffer smart-case search and match navigation
+    │   ├── surround.blood      # add/delete/replace delimiter pairs
+    │   ├── conflicts.blood     # merge-conflict scanning, resolution and jumps
     │   ├── vim.blood           # Vim commands: motions, operators, insert, visual, :cmd
     │   ├── vim_tests.blood
     │   ├── git_diff.blood      # HEAD blob lookup + diff gutter marks/hunks (pkg/git, pkg/diff)
@@ -502,6 +525,9 @@ bed/
         ├── theme.blood         # Helix default purple palette -> tui.Theme
         ├── theme_tests.blood
         ├── render.blood        # panes, statusline, hints, overlay (pkg/tui)
+        ├── picker.blood        # shared picker sizing and preview split geometry
+        ├── grep.blood          # global content grep picker + preview
+        ├── conflict_view.blood # centered merge-conflict resolver overlay
         ├── commit_view.blood   # centered commit-details overlay with scrolling
         ├── history_view.blood  # centered commit-history overlay
         ├── diag_view.blood     # LSP diagnostics overlay list
