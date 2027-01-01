@@ -57,3 +57,29 @@ test "load_tree scans files, folders and honors gitignore" {
         assert !names.contains(".gitignore")
     }
 }
+
+test "tree search matches file names only and skips directories" {
+    let nodes: Vec<Node> = [
+        Node { path: "src", name: "src", depth: 0u64, is_dir: true },
+        Node { path: "src/main.blood", name: "main.blood", depth: 1u64, is_dir: false },
+        Node { path: "src/ui/render.blood", name: "render.blood", depth: 2u64, is_dir: false },
+        Node { path: "README.md", name: "README.md", depth: 0u64, is_dir: false },
+    ]
+    let all: Vec<u64> = tree_match_indices(nodes, "")
+    assert all.len() == 3u64
+    assert all[0] == 1u64
+    assert all[1] == 2u64
+    assert all[2] == 3u64
+    let dir_only: Vec<u64> = tree_match_indices(nodes, "src")
+    assert dir_only.len() == 0u64
+    let blood: Vec<u64> = tree_match_indices(nodes, "BLOOD")
+    assert blood.len() == 2u64
+    assert blood[0] == 1u64
+    assert blood[1] == 2u64
+    let multi: Vec<u64> = tree_match_indices(nodes, "render blood")
+    assert multi.len() == 1u64
+    assert multi[0] == 2u64
+    let readme: Vec<u64> = tree_match_indices(nodes, "read")
+    assert readme.len() == 1u64
+    assert readme[0] == 3u64
+}

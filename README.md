@@ -53,6 +53,7 @@ to return to panel selection.
 | `Enter`, `Space` | Toggle directory, or pin/open selected file in Editor (Explorer) |
 | `Enter` | In Git History, open centered commit-details overlay |
 | `g g` / `G` | Jump to top / bottom |
+| `/` | Search in Explorer (file names) or Git History (tags / commit messages) |
 | `c` / `h` | In the Git panel, switch directly to **Changes** / **History** |
 | `Tab` | In the Git panel, toggle between **Changes** and **History** |
 | `r` | Reload tree and Git status/history (Git also auto-refreshes on panel focus/Tab/terminal close) |
@@ -61,12 +62,17 @@ to return to panel selection.
 
 ### Git panel
 
-The right-hand Git panel is split in half: the top section lists working-tree **Changes**
-(`XY path`), and the bottom section shows **History** for recent commits reachable from `HEAD`
+The right-hand Git panel has working-tree **Changes** (`XY path`) on top — sized to their
+content and capped at half the panel — and **History** below fills all remaining vertical space
+for recent commits reachable from `HEAD`
 (newest first, up to 200 commits; an unborn branch shows `no commits`). History is grouped into
-date sections (`── 2026-01-01 · 3 commits`) with tags rendered as compact yellow pills next to the
+date sections (`── 2026-01-01 · 3 commits`) with a sticky current-date header while scrolling
+and tags rendered as compact yellow pills next to the
 short hash before the summary. Press `c` for Changes or `h` for History (`Tab` still toggles); `j`/`k`, `g g`/`G`
-and scrolling apply to the selected section. History navigation never changes the editor preview.
+and scrolling apply to the selected section. In the Git panel `/` opens a History search over tags
+and commit messages (case-insensitive; whitespace-separated terms must all match, across tags and
+the commit message); `↑`/`↓` move matches, `Enter` opens the selected commit, and `Esc` closes the
+search and restores the full history. History navigation never changes the editor preview.
 Pressing `Enter` on a History row opens a large centered commit-details window (4/5 of the screen
 by default, like the terminal overlay; `z` toggles maximized). It shows the full hash,
 author/committer identity and dates, parents, the complete commit message, then a **Files changed**
@@ -190,7 +196,9 @@ highlighting reuses one matcher per frame, so typing stays responsive on large t
 ### File preview while browsing
 
 Moving the Explorer selection over files (`j/k`, `gg/G`, arrows, fold moves) immediately shows the
-file in the Editor pane as **Preview · path** while focus stays in Explorer. Selecting a directory
+file in the Editor pane as **Preview · path** while focus stays in Explorer. Press `/` in the
+Explorer panel to filter all project files by filename only (case-insensitive, whitespace-separated
+terms); `↑`/`↓` move matches, `Enter` opens the selected file, and `Esc` restores the tree. Selecting a directory
 keeps the last preview. `Enter` on the previewed file pins it as the active editable buffer and
 moves focus to Editor. A modified buffer is flushed before switching preview; if saving fails the
 preview does not change and the error is shown.

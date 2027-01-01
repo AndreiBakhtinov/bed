@@ -90,6 +90,40 @@ pub fn toggle_collapsed(mut collapsed: std.Set<str>, path: str) {
     }
 }
 
+/// Case-insensitive search over file basenames only (directories are skipped).
+/// Whitespace-separated terms all have to occur in the filename.
+pub fn tree_match_indices(nodes: [Node], query: str) -> Vec<u64> {
+    let out: Vec<u64> = Vec.with_capacity(nodes.len())
+    let q: str = std.text.lower(std.text.trim(query))
+    if q.len() == 0u64 {
+        for i in 0..nodes.len() {
+            if !nodes[i].is_dir {
+                out.push(i)
+            }
+        }
+        return out
+    }
+    let terms: Vec<str> = std.text.split(q, " ")
+    for i in 0..nodes.len() {
+        let n: Node = nodes[i]
+        if n.is_dir {
+            continue
+        }
+        let name: str = std.text.lower(n.name)
+        let ok: bool = for term in terms {
+            if term.len() > 0u64 && !std.text.contains(name, term) {
+                break false
+            }
+        } else {
+            true
+        }
+        if ok {
+            out.push(i)
+        }
+    }
+    out
+}
+
 /// Keeps `sel` inside `[scroll, scroll + height)` and clamps `scroll` to the list extent.
 pub fn fit_scroll(sel: u64, scroll: u64, len: u64, height: u64) -> u64 {
     if len == 0 || height == 0 {

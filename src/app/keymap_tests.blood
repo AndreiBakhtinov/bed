@@ -611,3 +611,115 @@ test "commit overlay jumps between file sections and hunks" {
         assert s.commit_scroll == 81u64
     }
 }
+
+test "git panel slash searches history by tags and commit message" {
+    provide { std.sys.SystemFs } {
+        let s: State = sample_state()
+        s.git.history = [
+            GitCommit { hash: "aaaaaaa", summary: "fix parser", message: "fix parser bug", tags: ["v2.0"], day: "2024-01-02" },
+            GitCommit { hash: "bbbbbbb", summary: "docs update", message: "docs update", tags: ["release/v1"], day: "2024-01-01" },
+            GitCommit { hash: "ccccccc", summary: "chore", message: "initial commit", day: "2023-12-31" },
+        ]
+        s.mode = .Panel
+        s.focus = .Git
+        s.git_section = .Changes
+        s.list_h = 20u64
+
+        let _ = on_event(mut s, key_event('/'))
+        assert s.git_search_open
+        assert s.git_section is .History
+        assert s.git_search_query == ""
+
+        type_form_text(mut s, "v2")
+        assert s.git_search_query == "v2"
+        assert s.git_history_sel == 0u64
+
+        let _ = on_event(mut s, key_event(terminal.KEY_ESCAPE))
+        assert !s.git_search_open
+        assert s.git_search_query == ""
+
+        let _ = on_event(mut s, key_event('/'))
+        type_form_text(mut s, "RELEASE")
+        assert s.git_history_sel == 1u64
+        let _ = on_event(mut s, key_event(terminal.KEY_ENTER))
+        assert s.commit_open
+        assert s.commit_detail.hash == "bbbbbbb"
+        assert !s.git_search_open
+        let _ = on_event(mut s, key_event(terminal.KEY_ESCAPE))
+        assert !s.commit_open
+
+        let _ = on_event(mut s, key_event('/'))
+        assert s.git_search_query == ""
+        type_form_text(mut s, "bug")
+        assert s.git_history_sel == 0u64
+        let ctrl_u: terminal.Event = terminal.Event.Key {
+            code: 'u',
+            mods: terminal.MOD_CTRL,
+            kind: terminal.KEY_PRESS,
+        }
+        let _ = on_event(mut s, ctrl_u)
+        assert s.git_search_query == ""
+        let _ = on_event(mut s, key_event(terminal.KEY_DOWN))
+        assert s.git_history_sel == 1u64
+        let _ = on_event(mut s, key_event(terminal.KEY_UP))
+        assert s.git_history_sel == 0u64
+        type_form_text(mut s, "v2 parser")
+        assert s.git_history_sel == 0u64
+        let _ = on_event(mut s, key_event(terminal.KEY_ESCAPE))
+        assert !s.git_search_open
+    }
+}
+
+test "explorer slash searches file names and opens the selected file" {
+    provide { std.sys.SystemEnv, std.sys.SystemFs } {
+        let td: std.r#test.TempDir = std.r#test.TempDir.with_prefix("bed-tree-search")?
+        defer std.r#test.TempDir.close_quiet(move td)
+        let root: str = std.r#test.TempDir.path(td)
+        std.sys.Fs.make_dir_all(std.path.join(root, "src"))?
+        std.sys.write_text(std.path.join(root, "src/main.blood"), "main\n")?
+        std.sys.write_text(std.path.join(root, "src/ui.blood"), "ui\n")?
+        std.sys.write_text(std.path.join(root, "README.md"), "# readme\n")?
+        let tree: TreeData = load_tree(root)
+
+        let s: State = sample_state()
+        s.root = root
+        s.nodes = tree.nodes
+        s.visible = rebuild_visible(s.nodes, s.collapsed)
+        s.mode = .Panel
+        s.focus = .Explorer
+        s.list_h = 20u64
+
+        let _ = on_event(mut s, key_event('/'))
+        assert s.tree_search_open
+        assert s.tree_search_query == ""
+        assert s.tree_search_results.len() == 3u64
+
+        type_form_text(mut s, "blood")
+        assert s.tree_search_results.len() == 2u64
+        let _ = on_event(mut s, key_event(terminal.KEY_UP))
+        assert s.selected_path() == "src/main.blood"
+        let _ = on_event(mut s, key_event(terminal.KEY_DOWN))
+        assert s.selected_path() == "src/ui.blood"
+        let _ = on_event(mut s, key_event(terminal.KEY_ENTER))
+        assert !s.tree_search_open
+        assert s.editor.loaded
+        assert s.editor.buffer.path == std.path.join(s.root, "src/ui.blood")
+        assert s.focus is .Editor
+        assert s.mode is .Panel
+
+        let s2: State = sample_state()
+        s2.root = s.root.clone()
+        s2.nodes = s.nodes.clone()
+        s2.visible = rebuild_visible(s2.nodes, s2.collapsed)
+        s2.mode = .Panel
+        s2.focus = .Explorer
+        s2.list_h = 20u64
+        let _ = on_event(mut s2, key_event('/'))
+        type_form_text(mut s2, "readme")
+        assert s2.selected_path() == "README.md"
+        let _ = on_event(mut s2, key_event(terminal.KEY_ESCAPE))
+        assert !s2.tree_search_open
+        assert s2.tree_search_query == ""
+        assert s2.selected_path() == "README.md"
+    }
+}

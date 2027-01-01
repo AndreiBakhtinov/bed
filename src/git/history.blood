@@ -75,14 +75,99 @@ pub fn history_total_display_rows(history: [GitCommit]) -> u64 {
     build_history_entries(history).len()
 }
 
-pub fn history_selected_display_row(history: [GitCommit], commit_index: u64) -> u64 {
-    let rows: Vec<HistoryEntry> = build_history_entries(history)
-    for i in 0..rows.len() {
-        if rows[i].kind == HISTORY_ROW_COMMIT && rows[i].commit_index == commit_index {
+pub fn history_selected_entry_row(entries: [HistoryEntry], commit_index: u64) -> u64 {
+    for i in 0..entries.len() {
+        if entries[i].kind == HISTORY_ROW_COMMIT && entries[i].commit_index == commit_index {
             return i
         }
     }
     0u64
+}
+
+pub fn history_selected_display_row(history: [GitCommit], commit_index: u64) -> u64 {
+    let rows: Vec<HistoryEntry> = build_history_entries(history)
+    history_selected_entry_row(rows, commit_index)
+}
+
+/// Case-insensitive search over commit messages, summaries and tag names.
+/// Whitespace-separated terms all have to occur somewhere in those fields.
+pub fn history_match_indices(history: [GitCommit], query: str) -> Vec<u64> {
+    let out: Vec<u64> = Vec.with_capacity(history.len())
+    let q: str = std.text.lower(std.text.trim(query))
+    if q.len() == 0u64 {
+        for i in 0..history.len() {
+            out.push(i)
+        }
+        return out
+    }
+    for i in 0..history.len() {
+        let c: GitCommit = history[i]
+        let hay: str = std.text.lower(c.message)
+        hay.push("\n")
+        hay.push(std.text.lower(c.summary))
+        for t in c.tags {
+            hay.push("\n")
+            hay.push(std.text.lower(t))
+        }
+        let terms: Vec<str> = std.text.split(q, " ")
+        let ok: bool = for term in terms {
+            if term.len() > 0u64 && !std.text.contains(hay, term) {
+                break false
+            }
+        } else {
+            true
+        }
+        if ok {
+            out.push(i)
+        }
+    }
+    out
+}
+
+/// Builds date-sectioned display rows for the subset of commits selected by `indices`.
+pub fn build_history_entries_filtered(
+    history: [GitCommit], indices: [u64],
+) -> Vec<HistoryEntry> {
+    let out: Vec<HistoryEntry> = Vec.with_capacity(indices.len() + 8u64)
+    let i: u64 = 0u64
+    while i < indices.len() {
+        let ci: u64 = indices[i]
+        if ci >= history.len() {
+            i += 1u64
+            continue
+        }
+        let day: str = history_day_key(history[ci])
+        let start: u64 = i
+        let j: u64 = i + 1u64
+        while j < indices.len() {
+            let cj: u64 = indices[j]
+            if cj >= history.len() || history_day_key(history[cj]) != day {
+                break
+            }
+            j += 1u64
+        }
+        out.push(HistoryEntry {
+            kind: HISTORY_ROW_DATE,
+            commit_index: ci,
+            count: j - start,
+        })
+        for k in start..j {
+            out.push(HistoryEntry {
+                kind: HISTORY_ROW_COMMIT,
+                commit_index: indices[k],
+                count: 0u64,
+            })
+        }
+        i = j
+    }
+    out
+}
+
+pub fn history_entries_for_query(
+    history: [GitCommit], query: str,
+) -> Vec<HistoryEntry> {
+    let indices: Vec<u64> = history_match_indices(history, query)
+    build_history_entries_filtered(history, indices.view_of())
 }
 
 fn collect_tags_by_commit(repo: git.Repo, mut store: git.object.Store) -> std.Map<str, Vec<str>> needs { std.sys.Fs } {

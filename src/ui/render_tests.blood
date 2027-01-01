@@ -388,3 +388,83 @@ test "commit diff syntax highlights code tokens" {
     // Helix comment tone #697c81
     assert std.text.contains(ansi, "105;124;129")
 }
+
+test "git history keeps a sticky date section header while scrolling" {
+    let history: Vec<GitCommit> = [
+        GitCommit { hash: "aaaaaaa", summary: "commit six", day: "2024-01-01" },
+        GitCommit { hash: "bbbbbbb", summary: "commit five", day: "2024-01-01" },
+        GitCommit { hash: "ccccccc", summary: "commit four", day: "2024-01-01" },
+        GitCommit { hash: "ddddddd", summary: "commit three", day: "2024-01-01" },
+        GitCommit { hash: "eeeeeee", summary: "commit two", day: "2024-01-01" },
+        GitCommit { hash: "fffffff", summary: "commit one", day: "2024-01-01" },
+    ]
+    let state: State = State {
+        git: GitInfo { available: true, branch: "main", rows: Vec.new(), history: history, message: "" },
+        mode: .Panel,
+        focus: .Git,
+        git_section: .History,
+        git_history_sel: 5u64,
+        ..render_state()
+    }
+    let app = headless(100u16, 14u16)
+    app.draw { mut v => draw(mut state, mut v) }
+    assert app.contains("2024-01-01")
+    assert app.contains("fffffff commit one")
+}
+
+test "git history search shows prompt and filters tags and messages" {
+    let history: Vec<GitCommit> = [
+        GitCommit { hash: "aaaaaaa", summary: "fix parser", message: "fix parser bug", tags: ["v2.0"], day: "2024-01-02" },
+        GitCommit { hash: "bbbbbbb", summary: "docs update", message: "docs update", tags: ["release/v1"], day: "2024-01-01" },
+    ]
+    let state: State = State {
+        git: GitInfo { available: true, branch: "main", rows: Vec.new(), history: history.clone(), message: "" },
+        mode: .Panel,
+        focus: .Git,
+        git_section: .History,
+        git_search_open: true,
+        git_search_query: "v2",
+        ..render_state()
+    }
+    let app = headless(100u16, 24u16)
+    app.draw { mut v => draw(mut state, mut v) }
+    assert app.contains("/v2")
+    assert app.contains("History · 1")
+    assert app.contains("aaaaaaa")
+    assert !app.contains("bbbbbbb")
+
+    let empty: State = State {
+        git: GitInfo { available: true, branch: "main", rows: Vec.new(), history: history.clone(), message: "" },
+        mode: .Panel,
+        focus: .Git,
+        git_section: .History,
+        git_search_open: true,
+        git_search_query: "zzz",
+        ..render_state()
+    }
+    let app2 = headless(100u16, 24u16)
+    app2.draw { mut v => draw(mut empty, mut v) }
+    assert app2.contains("/zzz")
+    assert app2.contains("no matches")
+}
+
+test "explorer search shows prompt and filters file names only" {
+    let state: State = render_state()
+    state.mode = .Panel
+    state.focus = .Explorer
+    state.open_tree_search()
+    state.tree_search_push("blood")
+    let app = headless(100u16, 24u16)
+    app.draw { mut v => draw(mut state, mut v) }
+    assert app.contains("/blood")
+    assert app.contains("2 files")
+    assert app.contains("src/main.blood")
+    assert app.contains("src/ui.blood")
+    assert !app.contains("README.md")
+
+    state.tree_search_push("zzz")
+    let app2 = headless(100u16, 24u16)
+    app2.draw { mut v => draw(mut state, mut v) }
+    assert app2.contains("/bloodzzz")
+    assert app2.contains("no matches")
+}

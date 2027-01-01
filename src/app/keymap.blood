@@ -267,6 +267,78 @@ pub fn on_event(mut s: State, ev: terminal.Event) -> tui.Action needs { std.sys.
         }
         return .Redraw
     }
+    if s.git_search_open {
+        let ctrl: bool = (mods & terminal.MOD_CTRL) != 0u8
+        if code == terminal.KEY_ESCAPE {
+            s.close_git_search()
+            return .Redraw
+        }
+        if code == terminal.KEY_ENTER || code == '\n' {
+            s.git_search_accept()
+            return .Redraw
+        }
+        if code == terminal.KEY_DOWN || (ctrl && (code == 'n' || code == 'N')) {
+            s.git_search_move(true)
+            return .Redraw
+        }
+        if code == terminal.KEY_UP || (ctrl && (code == 'p' || code == 'P')) {
+            s.git_search_move(false)
+            return .Redraw
+        }
+        if ctrl && (code == 'u' || code == 'U') {
+            s.git_search_clear()
+            return .Redraw
+        }
+        if code == terminal.KEY_BACKSPACE || code == 127u32 {
+            s.git_search_backspace()
+            return .Redraw
+        }
+        let text_mods: bool = ctrl || (mods & (terminal.MOD_ALT | terminal.MOD_SUPER)) != 0u8
+        if !text_mods && is_form_text_code(code) {
+            s.git_search_push(std.text.from_scalar(code))
+            return .Redraw
+        }
+        return .None
+    }
+    if s.tree_search_open {
+        let ctrl: bool = (mods & terminal.MOD_CTRL) != 0u8
+        if code == terminal.KEY_ESCAPE {
+            s.close_tree_search()
+            s.sync_preview()
+            return .Redraw
+        }
+        if code == terminal.KEY_ENTER || code == '\n' {
+            s.tree_search_accept()
+            return .Redraw
+        }
+        if code == terminal.KEY_DOWN || (ctrl && (code == 'n' || code == 'N')) {
+            s.tree_search_move(true)
+            s.sync_preview()
+            return .Redraw
+        }
+        if code == terminal.KEY_UP || (ctrl && (code == 'p' || code == 'P')) {
+            s.tree_search_move(false)
+            s.sync_preview()
+            return .Redraw
+        }
+        if ctrl && (code == 'u' || code == 'U') {
+            s.tree_search_clear()
+            s.sync_preview()
+            return .Redraw
+        }
+        if code == terminal.KEY_BACKSPACE || code == 127u32 {
+            s.tree_search_backspace()
+            s.sync_preview()
+            return .Redraw
+        }
+        let text_mods: bool = ctrl || (mods & (terminal.MOD_ALT | terminal.MOD_SUPER)) != 0u8
+        if !text_mods && is_form_text_code(code) {
+            s.tree_search_push(std.text.from_scalar(code))
+            s.sync_preview()
+            return .Redraw
+        }
+        return .None
+    }
     let editor_input: bool = s.mode is .Panel && s.focus is .Editor
         && (s.editor.vim_mode is .Insert || s.editor.vim_mode is .Command)
     if !editor_input && (mods & terminal.MOD_ALT) != 0u8 && (code == 'f' || code == 'F') {
@@ -332,6 +404,15 @@ pub fn on_event(mut s: State, ev: terminal.Event) -> tui.Action needs { std.sys.
     if code == terminal.KEY_TAB && s.focus is .Git {
         s.refresh_git()
         s.toggle_git_section()
+        return .Redraw
+    }
+    if code == '/' && s.focus is .Git {
+        s.open_git_search()
+        return .Redraw
+    }
+    if code == '/' && s.focus is .Explorer {
+        s.open_tree_search()
+        s.sync_preview()
         return .Redraw
     }
     if s.pending_g {

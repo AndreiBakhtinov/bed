@@ -60,6 +60,43 @@ fn draw_tree_row<Msg>(mut v: tui.View<Msg>, node: Node, flags: TreeRowFlags, th:
     }
 }
 
+@derive(Copy)
+struct ExplorerSearchRowFlags {
+    selected: bool
+    modified: bool
+}
+
+fn draw_explorer_search_row<Msg>(
+    mut v: tui.View<Msg>, node: Node, flags: ExplorerSearchRowFlags, th: tui.Theme,
+) {
+    let bg: ui.tokens.PackedColor = if flags.selected {
+        th.selected
+    } else {
+        ui.tokens.PackedColor.default()
+    }
+    let fg: ui.tokens.PackedColor = if flags.modified {
+        th.warn.foreground
+    } else if flags.selected {
+        th.title.foreground
+    } else {
+        th.text.foreground
+    }
+    let attrs: u16 = if flags.modified {
+        th.warn.attributes | ui.tokens.ATTR_BOLD
+    } else if flags.selected {
+        th.title.attributes
+    } else {
+        th.text.attributes
+    }
+    v.rich(width: .Fill, height: .fixed(1), background: bg) { mut v =>
+        v.span(" ")
+        v.span(node.path, tui.Style { foreground: fg, attributes: attrs })
+        if flags.modified {
+            v.span(" ●", tui.Style { foreground: th.warn.foreground, attributes: th.warn.attributes })
+        }
+    }
+}
+
 fn draw_git_row<Msg>(mut v: tui.View<Msg>, row: GitRow, selected: bool, th: tui.Theme) {
     let bg: ui.tokens.PackedColor = if selected { th.selected } else { ui.tokens.PackedColor.default() }
     let pen: tui.InkPen = tone_pen(th, row.tone)
@@ -165,27 +202,57 @@ fn draw_explorer<Msg>(mut v: tui.View<Msg>, s: State, th: tui.Theme) {
             border_color: border,
         },
     ) { mut v =>
-        if s.visible.len() == 0u64 {
-            centered_note(mut v, "empty", th)
+        let total: u64 = if s.tree_search_open {
+            s.tree_search_results.len()
+        } else {
+            s.visible.len()
+        }
+        if total == 0u64 {
+            if s.tree_search_open {
+                centered_note(mut v, "no matches", th)
+            } else {
+                centered_note(mut v, "empty", th)
+            }
         } else if s.list_h > 0u64 {
             let modified_rel: str = if s.editor.loaded && s.editor.buffer.modified && s.editor.buffer.path.len() > 0u64 {
                 display_path(s.root, s.editor.buffer.path)
             } else {
                 ""
             }
-            let end: u64 = min_u64(s.tree_scroll + s.list_h, s.visible.len())
+            let end: u64 = min_u64(s.tree_scroll + s.list_h, total)
             for slot in s.tree_scroll..end {
-                let node: Node = s.nodes[s.visible[slot]]
-                draw_tree_row(
-                    mut v,
-                    node,
-                    TreeRowFlags {
-                        selected: slot == s.tree_sel,
-                        collapsed: s.is_collapsed(node.path),
-                        modified: modified_rel.len() > 0u64 && node.path == modified_rel,
-                    },
-                    th,
-                )
+                let node_idx: u64 = if s.tree_search_open {
+                    s.tree_search_results[slot]
+                } else {
+                    s.visible[slot]
+                }
+                if node_idx >= s.nodes.len() {
+                    continue
+                }
+                let node: Node = s.nodes[node_idx]
+                let modified: bool = modified_rel.len() > 0u64 && node.path == modified_rel
+                if s.tree_search_open {
+                    draw_explorer_search_row(
+                        mut v,
+                        node,
+                        ExplorerSearchRowFlags {
+                            selected: slot == s.tree_sel,
+                            modified: modified,
+                        },
+                        th,
+                    )
+                } else {
+                    draw_tree_row(
+                        mut v,
+                        node,
+                        TreeRowFlags {
+                            selected: slot == s.tree_sel,
+                            collapsed: s.is_collapsed(node.path),
+                            modified: modified,
+                        },
+                        th,
+                    )
+                }
             }
         }
     }
@@ -213,10 +280,16 @@ fn draw_git<Msg>(mut v: tui.View<Msg>, s: State, th: tui.Theme) {
         if !s.git.available {
             centered_note(mut v, s.git.message, th)
         } else if s.list_h >= 3u64 {
-            let (changes_h, history_h) = git_split_rows(s.list_h)
+            let (changes_h, history_h) = git_split_rows(s.list_h, s.git.rows.len())
             let git_focused: bool = s.focus is .Git
             let changes_active: bool = git_focused && s.git_section is .Changes
             let history_active: bool = git_focused && s.git_section is .History
+            let history_matches: Vec<u64> = history_match_indices(
+                s.git.history, s.git_search_query,
+            )
+            let entries: Vec<HistoryEntry> = build_history_entries_filtered(
+                s.git.history, history_matches.view_of(),
+            )
             draw_git_section_header(mut v, "Changes", s.git.rows.len(), changes_active, th)
             if s.git.rows.len() == 0u64 {
                 if changes_h > 0u64 {
@@ -232,17 +305,41 @@ fn draw_git<Msg>(mut v: tui.View<Msg>, s: State, th: tui.Theme) {
                 }
             }
             v.divider(foreground: th.border, border: .Single, axis: .Horizontal)
-            draw_git_section_header(mut v, "History", s.git.history.len(), history_active, th)
+            draw_git_section_header(mut v, "History", history_matches.len(), history_active, th)
             if s.git.history.len() == 0u64 {
                 if history_h > 0u64 {
                     v.row(width: .Fill, height: .fixed(1), align: .Center, justify: .Center) { mut v =>
                         v.text("no commits", foreground: th.faint.foreground, attributes: th.faint.attributes)
                     }
                 }
+            } else if entries.len() == 0u64 {
+                if history_h > 0u64 {
+                    v.row(width: .Fill, height: .fixed(1), align: .Center, justify: .Center) { mut v =>
+                        v.text("no matches", foreground: th.faint.foreground, attributes: th.faint.attributes)
+                    }
+                }
             } else if history_h > 0u64 {
-                let entries: Vec<HistoryEntry> = build_history_entries(s.git.history)
-                let end: u64 = min_u64(s.git_history_scroll + history_h, entries.len())
-                for slot in s.git_history_scroll..end {
+                let last: u64 = entries.len() - 1u64
+                let top: u64 = if s.git_history_scroll > last { last } else { s.git_history_scroll }
+                let content_h: u64 = history_scroll_rows(history_h)
+                let start: u64 = if history_h >= 2u64 {
+                    let header: u64 = top
+                    while header > 0u64 && entries[header].kind != HISTORY_ROW_DATE {
+                        header -= 1u64
+                    }
+                    let head_entry: HistoryEntry = entries[header]
+                    let day: str = history_day_key(s.git.history[head_entry.commit_index])
+                    draw_git_history_date(mut v, day, head_entry.count, th)
+                    if entries[top].kind == HISTORY_ROW_DATE {
+                        top + 1u64
+                    } else {
+                        top
+                    }
+                } else {
+                    top
+                }
+                let end: u64 = min_u64(start + content_h, entries.len())
+                for slot in start..end {
                     let entry: HistoryEntry = entries[slot]
                     if entry.kind == HISTORY_ROW_DATE {
                         let day: str = history_day_key(s.git.history[entry.commit_index])
@@ -350,6 +447,21 @@ fn draw_hints<Msg>(mut v: tui.View<Msg>, s: State, th: tui.Theme) {
         if in_editor && s.editor.vim_mode is .Command {
             let cmdline: str = ":${s.editor.cmd}"
             v.text(cmdline, foreground: th.text.foreground, attributes: th.text.attributes)
+        } else if s.tree_search_open {
+            v.rich { mut v =>
+                v.span("/", tui.Style { foreground: th.accent.foreground, attributes: ui.tokens.ATTR_BOLD })
+                v.span(s.tree_search_query, tui.Style { foreground: th.title.foreground, attributes: th.title.attributes })
+                v.span("▌", tui.Style { foreground: th.accent.foreground, attributes: 0u16 })
+                v.span("  ${s.tree_search_results.len()} files · Esc cancel · Enter open · ↑/↓ move", tui.Style { foreground: th.quiet.foreground, attributes: th.quiet.attributes })
+            }
+        } else if s.git_search_open {
+            let matches: Vec<u64> = history_match_indices(s.git.history, s.git_search_query)
+            v.rich { mut v =>
+                v.span("/", tui.Style { foreground: th.accent.foreground, attributes: ui.tokens.ATTR_BOLD })
+                v.span(s.git_search_query, tui.Style { foreground: th.title.foreground, attributes: th.title.attributes })
+                v.span("▌", tui.Style { foreground: th.accent.foreground, attributes: 0u16 })
+                v.span("  ${matches.len()}/${s.git.history.len()} · Esc cancel · Enter open · ↑/↓ move", tui.Style { foreground: th.quiet.foreground, attributes: th.quiet.attributes })
+            }
         } else if s.editor.message.len() > 0u64 {
             v.text(s.editor.message, foreground: th.warn.foreground, attributes: th.warn.attributes)
         } else if in_editor {
@@ -388,9 +500,11 @@ fn draw_hints<Msg>(mut v: tui.View<Msg>, s: State, th: tui.Theme) {
             draw_hint(mut v, "j/k", "move", th)
             if s.focus is .Git {
                 draw_hint(mut v, "c/h", "changes/history", th)
+                draw_hint(mut v, "/", "search", th)
                 draw_hint(mut v, "Enter", "commit", th)
             } else {
                 draw_hint(mut v, "h/l", "fold", th)
+                draw_hint(mut v, "/", "search", th)
             }
             draw_hint(mut v, "gg/G", "top/end", th)
             draw_hint(mut v, "r", "refresh", th)
@@ -423,8 +537,8 @@ fn draw_help<Msg>(mut v: tui.View<Msg>) {
         v.text("~ terminal · Ctrl-P profiles · Alt+1..9 switch", foreground: fg)
         v.text("Alt+F fuzzy file finder", foreground: fg)
         v.text("PANEL", foreground: fg, bold: true)
-        v.text("Esc panes   j k move   h l fold   Enter toggle", foreground: fg)
-        v.text("Git: c changes  h history  Tab toggle  Enter commit", foreground: fg)
+        v.text("Esc panes   j k move   h l fold   / search", foreground: fg)
+        v.text("Git: c/h section  Tab toggle  / search  Enter commit", foreground: fg)
         v.text("g g / G top/end   r refresh   ? help", foreground: fg)
         v.text("EDITOR (Vim)", foreground: fg, bold: true)
         v.text("i a I A o O insert   Esc normal   Tab 4 spaces", foreground: fg)
@@ -445,8 +559,8 @@ pub fn draw(mut s: State, mut v: tui.View<Msg>) {
     let rows: u64 = v.height().to_u64()
     let list_h: u64 = if rows > 6u64 { rows - 6u64 } else { 0u64 }
     s.list_h = list_h
-    s.tree_scroll = fit_scroll(s.tree_sel, s.tree_scroll, s.visible.len(), list_h)
-    let (git_changes_h, git_history_h) = git_split_rows(list_h)
+    s.tree_scroll = fit_scroll(s.tree_sel, s.tree_scroll, s.explorer_count(), list_h)
+    let (git_changes_h, _git_history_h) = git_split_rows(list_h, s.git.rows.len())
     s.git_scroll = fit_scroll(s.git_sel, s.git_scroll, s.git.rows.len(), git_changes_h)
     s.fit_history_scroll()
     let total_lines: u64 = if s.editor.loaded && s.editor.buffer.lines.len() > 0u64 {

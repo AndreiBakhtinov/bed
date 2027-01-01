@@ -101,17 +101,23 @@ test "history_for_repo is empty for an unborn repository" {
     }
 }
 
-test "git split rows reserve headers and divider" {
-    let (c18, h18) = git_split_rows(18u64)
-    assert c18 == 7u64
-    assert h18 == 8u64
-    let (c3, h3) = git_split_rows(3u64)
+test "git split rows reserve headers and let history fill remaining space" {
+    let (c18, h18) = git_split_rows(18u64, 2u64)
+    assert c18 == 2u64
+    assert h18 == 13u64
+    let (cc18, ch18) = git_split_rows(18u64, 0u64)
+    assert cc18 == 1u64
+    assert ch18 == 14u64
+    let (cm18, hm18) = git_split_rows(18u64, 20u64)
+    assert cm18 == 7u64
+    assert hm18 == 8u64
+    let (c3, h3) = git_split_rows(3u64, 2u64)
     assert c3 == 0u64
     assert h3 == 0u64
-    let (c2, h2) = git_split_rows(2u64)
+    let (c2, h2) = git_split_rows(2u64, 1u64)
     assert c2 == 2u64
     assert h2 == 0u64
-    let (c1, h1) = git_split_rows(0u64)
+    let (c1, h1) = git_split_rows(0u64, 0u64)
     assert c1 == 0u64
     assert h1 == 0u64
 }
@@ -356,4 +362,39 @@ test "history_for_repo attaches tags and day sections" {
         assert history_selected_display_row(history, 1u64) == 3u64
         assert history_total_display_rows(history) == 4u64
     }
+}
+
+test "history search matches tags and commit messages and groups matches by date" {
+    let history: Vec<GitCommit> = [
+        GitCommit { hash: "aaaaaaa", summary: "fix parser", message: "fix parser bug", tags: ["v2.0"], day: "2024-01-02" },
+        GitCommit { hash: "bbbbbbb", summary: "docs update", message: "docs update", tags: ["release/v1"], day: "2024-01-01" },
+        GitCommit { hash: "ccccccc", summary: "fix tests", message: "fix tests", day: "2024-01-01" },
+    ]
+    let by_tag: Vec<u64> = history_match_indices(history, "V2")
+    assert by_tag.len() == 1u64
+    assert by_tag[0] == 0u64
+    let by_msg: Vec<u64> = history_match_indices(history, "fix")
+    assert by_msg.len() == 2u64
+    assert by_msg[0] == 0u64
+    assert by_msg[1] == 2u64
+    let multi: Vec<u64> = history_match_indices(history, "v2 parser")
+    assert multi.len() == 1u64
+    assert multi[0] == 0u64
+    let none: Vec<u64> = history_match_indices(history, "no-such")
+    assert none.len() == 0u64
+    let all: Vec<u64> = history_match_indices(history, "  ")
+    assert all.len() == 3u64
+
+    let entries: Vec<HistoryEntry> = build_history_entries_filtered(history, by_msg.view_of())
+    assert entries.len() == 4u64
+    assert entries[0].kind == HISTORY_ROW_DATE
+    assert entries[0].commit_index == 0u64
+    assert entries[0].count == 1u64
+    assert entries[1].kind == HISTORY_ROW_COMMIT
+    assert entries[1].commit_index == 0u64
+    assert entries[2].kind == HISTORY_ROW_DATE
+    assert entries[2].commit_index == 2u64
+    assert entries[2].count == 1u64
+    assert entries[3].commit_index == 2u64
+    assert history_selected_entry_row(entries, 2u64) == 3u64
 }

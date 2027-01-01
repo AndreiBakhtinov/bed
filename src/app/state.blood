@@ -39,11 +39,16 @@ pub struct State {
     pub visible: Vec<u64>
     pub tree_sel: u64
     pub tree_scroll: u64
+    pub tree_search_open: bool = false
+    pub tree_search_query: str = ""
+    pub tree_search_results: Vec<u64> = Vec.new()
     pub git: GitInfo
     pub git_sel: u64
     pub git_scroll: u64
     pub git_history_sel: u64
     pub git_history_scroll: u64
+    pub git_search_open: bool = false
+    pub git_search_query: str = ""
     pub git_section: GitSection
     pub focus: Focus
     pub mode: Mode
@@ -115,13 +120,242 @@ pub fn State.open(root_arg: str) -> State needs { std.sys.Fs } {
 }
 
 /// Visible row capacities of the split Git panel: changes on top, history below.
-pub fn git_split_rows(list_h: u64) -> (u64, u64) {
+/// Changes take only the rows they need (one row for "working tree clean"), capped at half
+/// the available height; history expands to fill all remaining space.
+pub fn git_split_rows(list_h: u64, changes_count: u64) -> (u64, u64) {
     if list_h < 3u64 {
         return (list_h, 0u64)
     }
     let avail: u64 = list_h - 3u64
-    let top: u64 = avail / 2u64
-    (top, avail - top)
+    let max_changes: u64 = avail / 2u64
+    let wanted: u64 = if changes_count == 0u64 { 1u64 } else { changes_count }
+    let changes_h: u64 = if wanted > max_changes { max_changes } else { wanted }
+    (changes_h, avail - changes_h)
+}
+
+/// Scrollable content rows in the History block after reserving the sticky date header row.
+pub fn history_scroll_rows(history_h: u64) -> u64 {
+    if history_h >= 2u64 { history_h - 1u64 } else { history_h }
+}
+
+pub fn State.explorer_count(s: State) -> u64 {
+    if s.tree_search_open { s.tree_search_results.len() } else { s.visible.len() }
+}
+
+pub fn State.explorer_node_at(s: State, slot: u64) -> Option<u64> {
+    if s.tree_search_open {
+        if slot < s.tree_search_results.len() {
+            return .Some(s.tree_search_results[slot])
+        }
+    } else if slot < s.visible.len() {
+        return .Some(s.visible[slot])
+    }
+    .None
+}
+
+fn tree_node_visible_pos(s: State, node_idx: u64) -> Option<u64> {
+    for i in 0..s.visible.len() {
+        if s.visible[i] == node_idx {
+            return .Some(i)
+        }
+    }
+    if node_idx >= s.nodes.len() {
+        return .None
+    }
+    let path: str = s.nodes[node_idx].path
+    // Fall back to the nearest visible ancestor directory.
+    let end: u64 = path.len()
+    let i: u64 = end
+    while i > 0u64 {
+        i -= 1u64
+        if path.byte(i) == '/' {
+            let parent: str = path[0u64..i].clone()
+            for j in 0..s.visible.len() {
+                let n: Node = s.nodes[s.visible[j]]
+                if n.is_dir && n.path == parent {
+                    return .Some(j)
+                }
+            }
+        }
+    }
+    .None
+}
+
+fn tree_search_update(mut s: State) {
+    let prev_node: Option<u64> = if s.tree_sel < s.tree_search_results.len() {
+        .Some(s.tree_search_results[s.tree_sel])
+    } else {
+        .None
+    }
+    s.tree_search_results = tree_match_indices(s.nodes, s.tree_search_query)
+    let n: u64 = s.tree_search_results.len()
+    if n == 0u64 {
+        s.tree_sel = 0u64
+        s.tree_scroll = 0u64
+        return
+    }
+    let pos: u64 = 0u64
+    match prev_node {
+        .Some(idx) => {
+            for i in 0..n {
+                if s.tree_search_results[i] == idx {
+                    pos = i
+                    break
+                }
+            }
+        },
+        .None => (),
+    }
+    s.tree_sel = pos
+    s.tree_scroll = fit_scroll(s.tree_sel, s.tree_scroll, n, s.list_h)
+}
+
+/// Opens the Explorer filename search prompt and lists all files initially.
+pub fn State.open_tree_search(mut s: State) {
+    s.tree_search_open = true
+    s.tree_search_query = ""
+    s.pending_g = false
+    s.tree_search_results = tree_match_indices(s.nodes, "")
+    let n: u64 = s.tree_search_results.len()
+    if n == 0u64 {
+        s.tree_sel = 0u64
+        s.tree_scroll = 0u64
+        return
+    }
+    let cur: Option<u64> = if s.tree_sel < s.visible.len() {
+        .Some(s.visible[s.tree_sel])
+    } else {
+        .None
+    }
+    let pos: u64 = 0u64
+    match cur {
+        .Some(idx) => {
+            if idx < s.nodes.len() {
+                let found: bool = for i in 0..n {
+                    if s.tree_search_results[i] == idx {
+                        pos = i
+                        break true
+                    }
+                } else {
+                    false
+                }
+                if !found && s.nodes[idx].is_dir {
+                    let prefix: str = "${s.nodes[idx].path}/"
+                    for i in 0..n {
+                        let fi: u64 = s.tree_search_results[i]
+                        if fi < s.nodes.len()
+                            && std.text.starts_with(s.nodes[fi].path, prefix)
+                        {
+                            pos = i
+                            break
+                        }
+                    }
+                }
+            }
+        },
+        .None => (),
+    }
+    s.tree_sel = pos
+    s.tree_scroll = fit_scroll(s.tree_sel, 0u64, n, s.list_h)
+}
+
+/// Closes Explorer search, restoring the tree and keeping the selected node visible if possible.
+pub fn State.close_tree_search(mut s: State) {
+    if !s.tree_search_open {
+        return
+    }
+    let selected: Option<u64> = if s.tree_sel < s.tree_search_results.len() {
+        .Some(s.tree_search_results[s.tree_sel])
+    } else {
+        .None
+    }
+    s.tree_search_open = false
+    s.tree_search_query = ""
+    s.tree_search_results = Vec.new()
+    let tn: u64 = s.visible.len()
+    let pos: u64 = 0u64
+    match selected {
+        .Some(idx) => match tree_node_visible_pos(s, idx) {
+            .Some(p) => {
+                pos = p
+            },
+            .None => (),
+        },
+        .None => (),
+    }
+    s.tree_sel = pos
+    s.tree_scroll = fit_scroll(s.tree_sel, s.tree_scroll, tn, s.list_h)
+}
+
+pub fn State.tree_search_push(mut s: State, text: str) {
+    if !s.tree_search_open {
+        return
+    }
+    s.tree_search_query.push(text)
+    tree_search_update(mut s)
+}
+
+pub fn State.tree_search_backspace(mut s: State) {
+    if !s.tree_search_open {
+        return
+    }
+    let n: u64 = s.tree_search_query.len()
+    if n == 0u64 {
+        return
+    }
+    let prev: u64 = Buffer.prev_boundary(s.tree_search_query, n)
+    s.tree_search_query = s.tree_search_query[0u64..prev].clone()
+    tree_search_update(mut s)
+}
+
+pub fn State.tree_search_clear(mut s: State) {
+    if !s.tree_search_open || s.tree_search_query.len() == 0u64 {
+        return
+    }
+    s.tree_search_query = ""
+    tree_search_update(mut s)
+}
+
+pub fn State.tree_search_move(mut s: State, down: bool) {
+    if !s.tree_search_open {
+        return
+    }
+    let n: u64 = s.tree_search_results.len()
+    if n == 0u64 {
+        return
+    }
+    if down {
+        if s.tree_sel + 1u64 < n {
+            s.tree_sel += 1u64
+        }
+    } else if s.tree_sel > 0u64 {
+        s.tree_sel -= 1u64
+    }
+    s.tree_scroll = fit_scroll(s.tree_sel, s.tree_scroll, n, s.list_h)
+}
+
+pub fn State.tree_search_accept(mut s: State) needs { std.sys.Fs } {
+    if !s.tree_search_open || s.tree_sel >= s.tree_search_results.len() {
+        return
+    }
+    let node_idx: u64 = s.tree_search_results[s.tree_sel]
+    if node_idx >= s.nodes.len() {
+        return
+    }
+    let rel: str = s.nodes[node_idx].path.clone()
+    s.close_tree_search()
+    let full: str = std.path.join(s.root, rel)
+    match s.editor.open_path(full) {
+        .Some(msg) => {
+            s.editor.message = msg
+        },
+        .None => {
+            load_git_base(mut s.editor, s.root)
+            s.focus = .Editor
+            s.mode = .Panel
+            s.pending_g = false
+        },
+    }
 }
 
 /// Opens the selected Explorer/Git file in the editor, or toggles an Explorer directory.
@@ -150,10 +384,13 @@ pub fn State.activate_selected(mut s: State) needs { std.sys.Fs } {
         }
         return
     }
-    if !(s.focus is .Explorer) || s.tree_sel >= s.visible.len() {
+    if !(s.focus is .Explorer) {
         return
     }
-    let node: Node = s.nodes[s.visible[s.tree_sel]]
+    let .Some(node_idx) = s.explorer_node_at(s.tree_sel) else {
+        return
+    }
+    let node: Node = s.nodes[node_idx]
     if node.is_dir {
         s.toggle_selected()
         return
@@ -178,10 +415,10 @@ pub fn State.sync_preview(mut s: State) needs { std.sys.Fs } {
         return
     }
     if s.focus is .Explorer {
-        if s.tree_sel >= s.visible.len() {
+        let .Some(node_idx) = s.explorer_node_at(s.tree_sel) else {
             return
         }
-        let node: Node = s.nodes[s.visible[s.tree_sel]]
+        let node: Node = s.nodes[node_idx]
         if node.is_dir {
             return
         }
@@ -219,31 +456,160 @@ pub fn State.refresh(mut s: State) needs { std.sys.Fs } {
     s.nodes = tree.nodes
     s.truncated = tree.truncated
     s.visible = rebuild_visible(s.nodes, s.collapsed)
-    let tn = s.visible.len()
-    if tn == 0u64 {
-        s.tree_sel = 0u64
-    } else if s.tree_sel >= tn {
-        s.tree_sel = tn - 1u64
+    if s.tree_search_open {
+        s.tree_search_results = tree_match_indices(s.nodes, s.tree_search_query)
+        let sn: u64 = s.tree_search_results.len()
+        if sn == 0u64 {
+            s.tree_sel = 0u64
+            s.tree_scroll = 0u64
+        } else {
+            if s.tree_sel >= sn {
+                s.tree_sel = sn - 1u64
+            }
+            s.tree_scroll = fit_scroll(s.tree_sel, s.tree_scroll, sn, s.list_h)
+        }
+    } else {
+        let tn = s.visible.len()
+        if tn == 0u64 {
+            s.tree_sel = 0u64
+        } else if s.tree_sel >= tn {
+            s.tree_sel = tn - 1u64
+        }
+        s.tree_scroll = fit_scroll(s.tree_sel, s.tree_scroll, tn, s.list_h)
     }
-    s.tree_scroll = fit_scroll(s.tree_sel, s.tree_scroll, tn, s.list_h)
 
     s.refresh_git()
 }
 
 /// Keeps the selected history commit visible in the flattened date-section/commit row list.
 pub fn State.fit_history_scroll(mut s: State) {
-    let (_, history_h) = git_split_rows(s.list_h)
-    let total: u64 = history_total_display_rows(s.git.history)
-    let sel_row: u64 = if s.git.history.len() == 0u64 {
-        0u64
+    let (_, history_h) = git_split_rows(s.list_h, s.git.rows.len())
+    let content_h: u64 = history_scroll_rows(history_h)
+    let total: u64 = 0u64
+    let sel_row: u64 = 0u64
+    if std.text.trim(s.git_search_query).len() == 0u64 {
+        total = history_total_display_rows(s.git.history)
+        if s.git.history.len() > 0u64 {
+            sel_row = history_selected_display_row(s.git.history, s.git_history_sel)
+        }
     } else {
-        history_selected_display_row(s.git.history, s.git_history_sel)
+        let entries: Vec<HistoryEntry> = history_entries_for_query(
+            s.git.history, s.git_search_query,
+        )
+        total = entries.len()
+        if total > 0u64 {
+            sel_row = history_selected_entry_row(entries, s.git_history_sel)
+        }
     }
-    s.git_history_scroll = fit_scroll(sel_row, s.git_history_scroll, total, history_h)
+    s.git_history_scroll = fit_scroll(sel_row, s.git_history_scroll, total, content_h)
+}
+
+fn git_history_match_pos(matches: [u64], sel: u64) -> Option<u64> {
+    for i in 0..matches.len() {
+        if matches[i] == sel {
+            return .Some(i)
+        }
+    }
+    .None
+}
+
+fn git_search_reconcile_selection(mut s: State) {
+    let matches: Vec<u64> = history_match_indices(s.git.history, s.git_search_query)
+    if matches.len() > 0u64 && git_history_match_pos(matches.view_of(), s.git_history_sel) is .None {
+        s.git_history_sel = matches[0u64]
+        s.git_history_scroll = 0u64
+    }
+    s.fit_history_scroll()
+}
+
+/// Opens the History search prompt in the Git panel.
+pub fn State.open_git_search(mut s: State) {
+    s.git_search_open = true
+    s.git_search_query = ""
+    s.git_section = .History
+    s.pending_g = false
+    s.fit_history_scroll()
+}
+
+/// Closes the History search prompt and restores the full history list.
+pub fn State.close_git_search(mut s: State) {
+    s.git_search_open = false
+    s.git_search_query = ""
+    s.fit_history_scroll()
+}
+
+pub fn State.git_search_push(mut s: State, text: str) {
+    if !s.git_search_open {
+        return
+    }
+    s.git_search_query.push(text)
+    git_search_reconcile_selection(mut s)
+}
+
+pub fn State.git_search_backspace(mut s: State) {
+    if !s.git_search_open {
+        return
+    }
+    let n: u64 = s.git_search_query.len()
+    if n == 0u64 {
+        return
+    }
+    let prev: u64 = Buffer.prev_boundary(s.git_search_query, n)
+    s.git_search_query = s.git_search_query[0u64..prev].clone()
+    git_search_reconcile_selection(mut s)
+}
+
+pub fn State.git_search_clear(mut s: State) {
+    if !s.git_search_open || s.git_search_query.len() == 0u64 {
+        return
+    }
+    s.git_search_query = ""
+    git_search_reconcile_selection(mut s)
+}
+
+pub fn State.git_search_move(mut s: State, down: bool) {
+    if !s.git_search_open {
+        return
+    }
+    let matches: Vec<u64> = history_match_indices(s.git.history, s.git_search_query)
+    if matches.len() == 0u64 {
+        return
+    }
+    let pos: Option<u64> = git_history_match_pos(matches.view_of(), s.git_history_sel)
+    match pos {
+        .Some(p) => {
+            if down {
+                if p + 1u64 < matches.len() {
+                    s.git_history_sel = matches[p + 1u64]
+                }
+            } else if p > 0u64 {
+                s.git_history_sel = matches[p - 1u64]
+            }
+        },
+        .None => {
+            s.git_history_sel = matches[0u64]
+        },
+    }
+    s.fit_history_scroll()
+}
+
+pub fn State.git_search_accept(mut s: State) needs { std.sys.Fs } {
+    if !s.git_search_open {
+        return
+    }
+    let matches: Vec<u64> = history_match_indices(s.git.history, s.git_search_query)
+    if matches.len() == 0u64
+        || git_history_match_pos(matches.view_of(), s.git_history_sel) is .None
+    {
+        return
+    }
+    s.git_search_open = false
+    s.git_search_query = ""
+    s.open_commit_view()
 }
 
 fn fit_git_selection(mut s: State) {
-    let (changes_h, history_h) = git_split_rows(s.list_h)
+    let (changes_h, history_h) = git_split_rows(s.list_h, s.git.rows.len())
     let gn = s.git.rows.len()
     if gn == 0u64 {
         s.git_sel = 0u64
@@ -254,8 +620,17 @@ fn fit_git_selection(mut s: State) {
     let hn = s.git.history.len()
     if hn == 0u64 {
         s.git_history_sel = 0u64
-    } else if s.git_history_sel >= hn {
-        s.git_history_sel = hn - 1u64
+    } else if std.text.trim(s.git_search_query).len() == 0u64 {
+        if s.git_history_sel >= hn {
+            s.git_history_sel = hn - 1u64
+        }
+    } else {
+        let matches: Vec<u64> = history_match_indices(s.git.history, s.git_search_query)
+        if matches.len() > 0u64
+            && git_history_match_pos(matches.view_of(), s.git_history_sel) is .None
+        {
+            s.git_history_sel = matches[0u64]
+        }
     }
     s.fit_history_scroll()
 }
@@ -349,7 +724,7 @@ pub fn State.select_git_section(mut s: State, section: GitSection) {
     }
     s.git_section = section
     s.pending_g = false
-    let (changes_h, _history_h) = git_split_rows(s.list_h)
+    let (changes_h, _history_h) = git_split_rows(s.list_h, s.git.rows.len())
     if s.git_section is .History {
         s.fit_history_scroll()
     } else {
@@ -491,10 +866,9 @@ pub fn State.commit_jump_hunk(mut s: State, next: bool) {
 
 /// Path of the selected explorer node, or an empty string when the tree is empty.
 pub fn State.selected_path(s: State) -> str {
-    if s.tree_sel < s.visible.len() {
-        s.nodes[s.visible[s.tree_sel]].path.clone()
-    } else {
-        ""
+    match s.explorer_node_at(s.tree_sel) {
+        .Some(idx) => s.nodes[idx].path.clone(),
+        .None => "",
     }
 }
 
@@ -506,7 +880,7 @@ pub fn State.is_collapsed(s: State, path: str) -> bool {
 pub fn State.move_selection(mut s: State, down: bool) {
     match s.focus {
         .Explorer => {
-            let n = s.visible.len()
+            let n = s.explorer_count()
             if n == 0u64 {
                 return
             }
@@ -520,18 +894,28 @@ pub fn State.move_selection(mut s: State, down: bool) {
             s.tree_scroll = fit_scroll(s.tree_sel, s.tree_scroll, n, s.list_h)
         },
         .Git => {
-            let (changes_h, _history_h) = git_split_rows(s.list_h)
+            let (changes_h, _history_h) = git_split_rows(s.list_h, s.git.rows.len())
             if s.git_section is .History {
-                let n = s.git.history.len()
-                if n == 0u64 {
+                let matches: Vec<u64> = history_match_indices(s.git.history, s.git_search_query)
+                if matches.len() == 0u64 {
                     return
                 }
-                if down {
-                    if s.git_history_sel + 1u64 < n {
-                        s.git_history_sel += 1u64
-                    }
-                } else if s.git_history_sel > 0u64 {
-                    s.git_history_sel -= 1u64
+                let pos: Option<u64> = git_history_match_pos(
+                    matches.view_of(), s.git_history_sel,
+                )
+                match pos {
+                    .Some(p) => {
+                        if down {
+                            if p + 1u64 < matches.len() {
+                                s.git_history_sel = matches[p + 1u64]
+                            }
+                        } else if p > 0u64 {
+                            s.git_history_sel = matches[p - 1u64]
+                        }
+                    },
+                    .None => {
+                        s.git_history_sel = matches[0u64]
+                    },
                 }
                 s.fit_history_scroll()
             } else {
@@ -556,18 +940,18 @@ pub fn State.move_selection(mut s: State, down: bool) {
 pub fn State.jump_bottom(mut s: State) {
     match s.focus {
         .Explorer => {
-            let n = s.visible.len()
+            let n = s.explorer_count()
             if n > 0u64 {
                 s.tree_sel = n - 1u64
                 s.tree_scroll = fit_scroll(s.tree_sel, s.tree_scroll, n, s.list_h)
             }
         },
         .Git => {
-            let (changes_h, _history_h) = git_split_rows(s.list_h)
+            let (changes_h, _history_h) = git_split_rows(s.list_h, s.git.rows.len())
             if s.git_section is .History {
-                let n = s.git.history.len()
-                if n > 0u64 {
-                    s.git_history_sel = n - 1u64
+                let matches: Vec<u64> = history_match_indices(s.git.history, s.git_search_query)
+                if matches.len() > 0u64 {
+                    s.git_history_sel = matches[matches.len() - 1u64]
                     s.fit_history_scroll()
                 }
             } else {
@@ -590,7 +974,12 @@ pub fn State.jump_top(mut s: State) {
         },
         .Git => {
             if s.git_section is .History {
-                s.git_history_sel = 0u64
+                let matches: Vec<u64> = history_match_indices(s.git.history, s.git_search_query)
+                if matches.len() > 0u64 {
+                    s.git_history_sel = matches[0u64]
+                } else {
+                    s.git_history_sel = 0u64
+                }
                 s.fit_history_scroll()
             } else {
                 s.git_sel = 0u64
@@ -633,7 +1022,7 @@ pub fn State.leave_panel(mut s: State) {
 
 /// Applies a fold toggle to the selected directory and refreshes derived visibility.
 pub fn State.toggle_selected(mut s: State) {
-    if !(s.focus is .Explorer) || s.tree_sel >= s.visible.len() {
+    if s.tree_search_open || !(s.focus is .Explorer) || s.tree_sel >= s.visible.len() {
         return
     }
     let node: Node = s.nodes[s.visible[s.tree_sel]]
@@ -652,7 +1041,7 @@ pub fn State.toggle_selected(mut s: State) {
 }
 
 pub fn State.collapse_or_parent(mut s: State) {
-    if !(s.focus is .Explorer) || s.tree_sel >= s.visible.len() {
+    if s.tree_search_open || !(s.focus is .Explorer) || s.tree_sel >= s.visible.len() {
         return
     }
     let cur: Node = s.nodes[s.visible[s.tree_sel]]
@@ -674,7 +1063,7 @@ pub fn State.collapse_or_parent(mut s: State) {
 }
 
 pub fn State.expand_or_child(mut s: State) {
-    if !(s.focus is .Explorer) || s.tree_sel >= s.visible.len() {
+    if s.tree_search_open || !(s.focus is .Explorer) || s.tree_sel >= s.visible.len() {
         return
     }
     let cur: Node = s.nodes[s.visible[s.tree_sel]]
