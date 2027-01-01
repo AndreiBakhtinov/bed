@@ -14,6 +14,8 @@ pub const HELIX_SELECTION: u32 = 0x540099u32
 pub const HELIX_TEXT: u32 = 0xa4a0e8u32
 pub const HELIX_TITLE: u32 = 0xdbbfefu32
 pub const HELIX_FAINT: u32 = 0x697c81u32
+/// Very low-contrast tone for editor indent guides: faint blended ~35% into the base surface.
+pub const HELIX_INDENT_GUIDE: u32 = 0x4b3d62u32
 pub const HELIX_ACCENT: u32 = 0xdbbfefu32
 pub const HELIX_OK: u32 = 0x9ff28fu32
 pub const HELIX_WARN: u32 = 0xffcd1cu32

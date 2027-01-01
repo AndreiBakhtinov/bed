@@ -152,7 +152,7 @@ fn emit_code_span<Msg>(
         }
         let piece: str = if guide_here { "│" } else { line[p..nxt] }
         let style_fg: ui.tokens.PackedColor = if guide_here && diag_sev is .None {
-            th.faint.foreground
+            helix_color(HELIX_INDENT_GUIDE)
         } else {
             out_fg
         }
