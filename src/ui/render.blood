@@ -601,46 +601,123 @@ fn draw_hints<Msg>(mut v: tui.View<Msg>, s: State, th: tui.Theme) {
     }
 }
 
+const HELP_KEY_WIDTH: u16 = 18u16;
+const HELP_BODY_ROWS: u16 = 18u16;
+
+/// Sizes the cheat-sheet overlay to the terminal while keeping both key columns readable.
+pub fn help_overlay_width(cols: u16) -> u16 {
+    let c: u64 = cols.to_u64()
+    let max_w: u64 = if c > 2u64 { c - 2u64 } else { c }
+    let want_w: u64 = 92u64
+    let w: u64 = if want_w > max_w { max_w } else { want_w }
+    if w < 1u64 { 1u16 } else if w > 65535u64 { 65535u16 } else { w.to_u16() }
+}
+
+fn help_heading<Msg>(mut v: tui.View<Msg>, title: str, fg: ui.tokens.PackedColor) {
+    v.text(
+        title,
+        foreground: fg,
+        attributes: ui.tokens.ATTR_BOLD | ui.tokens.ATTR_UNDERLINE,
+        width: .Fill,
+        height: .fixed(1),
+    )
+}
+
+fn help_row<Msg>(
+    mut v: tui.View<Msg>, key: str, desc: str, fg: ui.tokens.PackedColor,
+) {
+    v.row(width: .Fill, height: .fixed(1), gap: 1) { mut v =>
+        v.text(
+            key,
+            foreground: fg,
+            attributes: ui.tokens.ATTR_BOLD,
+            width: .fixed(HELP_KEY_WIDTH),
+            height: .fixed(1),
+        )
+        v.text(desc, foreground: fg, width: .Fill, height: .fixed(1))
+    }
+}
+
+fn help_column_left<Msg>(mut v: tui.View<Msg>, fg: ui.tokens.PackedColor) {
+    v.col(width: .Fill, height: .Fill) { mut v =>
+        help_heading(mut v, "PANELS · EXPLORER · GIT", fg)
+        help_row(mut v, "Tab / Shift-Tab", "Switch panel", fg)
+        help_row(mut v, "j/k · ↑/↓", "Move selection", fg)
+        help_row(mut v, "h/l", "Fold / expand", fg)
+        help_row(mut v, "Enter, Space", "Open / toggle", fg)
+        help_row(mut v, "Shift-Enter", "Edit in modal", fg)
+        help_row(mut v, "Ctrl-E / Ctrl-G", "Toggle panels", fg)
+        help_row(mut v, "gg / G", "Jump top / bottom", fg)
+        help_row(mut v, "/", "Search / filter", fg)
+        help_row(mut v, "r / q", "Refresh / quit", fg)
+        help_row(mut v, "c / h / ↓", "Changes / History", fg)
+        help_row(mut v, "d / Enter", "Diff / open", fg)
+        help_heading(mut v, "OVERLAYS · FOLDS", fg)
+        help_row(mut v, "~ / Alt-F", "Terminal / finder", fg)
+        help_row(mut v, "Ctrl-P / Alt+1..9", "Profiles / switch", fg)
+        help_row(mut v, "? / Esc", "Help / close", fg)
+        help_row(mut v, "z a/o/c · z R/M", "Fold toggles", fg)
+    }
+}
+
+fn help_column_right<Msg>(mut v: tui.View<Msg>, fg: ui.tokens.PackedColor) {
+    v.col(width: .Fill, height: .Fill) { mut v =>
+        help_heading(mut v, "EDITOR · NORMAL / INSERT", fg)
+        help_row(mut v, "i a I A o O", "Insert mode", fg)
+        help_row(mut v, "Esc · Tab", "Normal / indent", fg)
+        help_row(mut v, "h j k l · w b e", "Motions (counts)", fg)
+        help_row(mut v, "0 ^ $ · gg / G", "Line / file jumps", fg)
+        help_row(mut v, "d c y + motion", "Operators", fg)
+        help_row(mut v, "dd/cc/yy · x X D C", "Line / char edits", fg)
+        help_row(mut v, "p P · u / Ctrl-r", "Paste, undo, redo", fg)
+        help_row(mut v, ". · v / V", "Repeat / visual", fg)
+        help_heading(mut v, "LSP · AST · COMMANDS", fg)
+        help_row(mut v, "K · g d · g r", "Hover, def, refs", fg)
+        help_row(mut v, "Space r · g b", "Rename / blame", fg)
+        help_row(mut v, "]d [d · ]c [c", "Diag / diff hunks", fg)
+        help_row(mut v, "]f [f · ]t [t", "Functions / types", fg)
+        help_row(mut v, "g p/c/s/S · af/if", "AST / textobj", fg)
+        help_row(mut v, ":w :q :wq :e", "Save, quit, edit", fg)
+        help_row(mut v, ":12 :diag :blame", "Line, diag, blame", fg)
+        help_row(mut v, ":rename name :ast", "Rename / AST info", fg)
+    }
+}
+
 fn draw_help<Msg>(mut v: tui.View<Msg>) {
     let bg: ui.tokens.PackedColor = ui.tokens.PackedColor.hex(HELIX_HELP_BG)
     let fg: ui.tokens.PackedColor = ui.tokens.PackedColor.hex(HELIX_HELP_FG)
+    let width: u16 = help_overlay_width(v.width())
     v.overlay(
         "help",
         tui.Overlay {
             anchor: .Center,
-            width: .fixed(78u16),
+            width: .fixed(width),
             height: .Hug,
             border: .Rounded,
             border_color: fg,
             background: bg,
-            padding: .all(1),
+            padding: .zero(),
             trap_focus: false,
         },
     ) { mut v =>
-        v.text("blood editor · keys", foreground: fg, bold: true)
-        v.divider(foreground: fg, border: .Single, axis: .Horizontal)
-        v.text("PANELS", foreground: fg, bold: true)
-        v.text("Tab / Shift-Tab switch   j k move   h l fold   z all   / search", foreground: fg)
-        v.text("Enter open / commit   Shift-Enter modal   r refresh   q quit", foreground: fg)
-        v.text("~ terminal · Ctrl-P profiles · Alt+1..9 switch", foreground: fg)
-        v.text("Alt+F fuzzy file finder   g g / G top/end   drag to copy   ? help", foreground: fg)
-        v.text("Shift-Enter edit in modal   Esc/q close in Normal   :w save", foreground: fg)
-        v.text("Ctrl-E toggle Explorer   Ctrl-G toggle Git   freed space goes to Editor", foreground: fg)
-        v.text("Git: c/h/↓ section  / search  d diff  Enter commit  Space open", foreground: fg)
-        v.text("EDITOR (Vim)", foreground: fg, bold: true)
-        v.text("i a I A o O insert   Esc normal   Tab 4 spaces", foreground: fg)
-        v.text("h j k l w b e 0 ^ $ motions (counts work)", foreground: fg)
-        v.text("d c y + motion, dd/cc/yy, x X D C, p P", foreground: fg)
-        v.text("u undo   Ctrl-r redo   . repeat change   v / V visual", foreground: fg)
-        v.text("] c / [ c next / prev git diff hunk", foreground: fg)
-        v.text("] d / [ d next / prev diagnostic   :diagnostics list", foreground: fg)
-        v.text("K hover  g d definition  g r references  g b blame commit  Space r rename", foreground: fg)
-        v.text("Insert: Ctrl-Space completion (auto after trigger chars)", foreground: fg)
-        v.text("AST: ]f/[f fn  ]t/[t type  g p/c/s/S parent/child/sibling", foreground: fg)
-        v.text("Alt+arrows parent/child/sibling  af/if/ac/ic/a(/i( text objects", foreground: fg)
-        v.text("Folds: za toggle  zo open  zc close  zR open all  zM close all  :ast", foreground: fg)
-        v.text(":w save   :q close   :wq save+close   :e file", foreground: fg)
-        v.text(":12 go to line 12   :rename name   :diag   :blame", foreground: fg)
+        v.row(width: .Fill, height: .fixed(1), padding: .x(1), background: fg) { mut v =>
+            v.text("bed · keyboard shortcuts", foreground: bg, bold: true)
+            v.spacer(.Fill, .fixed(1))
+            v.text("Esc / any key closes · q quits", foreground: bg)
+        }
+        v.row(
+            width: .Fill,
+            height: .fixed(HELP_BODY_ROWS),
+            padding: .x(1),
+            gap: 2,
+            align: .Start,
+        ) { mut v =>
+            help_column_left(mut v, fg)
+            help_column_right(mut v, fg)
+        }
+        v.row(width: .Fill, height: .fixed(1), padding: .x(1), background: fg, justify: .Center) { mut v =>
+            v.text("Alt+arrows AST · Drag to copy · Ctrl-Space completion", foreground: bg)
+        }
     }
 }
 

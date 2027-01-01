@@ -108,16 +108,31 @@ test "draw shows clean and non-repo git states" {
     assert app2.contains("no git")
 }
 
-test "help overlay opens with Helix help colors" {
+test "help overlay renders grouped two-column cheat sheet" {
     let state = State { show_help: true, ..render_state() }
     let app = headless(100u16, 24u16)
     app.draw { mut v => draw(mut state, mut v) }
-    assert app.contains("blood editor · keys")
-    assert app.contains("PANELS")
-    assert app.contains("Tab / Shift-Tab switch")
+    assert app.contains("bed · keyboard shortcuts")
+    assert app.contains("Esc / any key closes · q quits")
+    assert app.contains("PANELS · EXPLORER · GIT")
+    assert app.contains("EDITOR · NORMAL / INSERT")
+    assert app.contains("LSP · AST · COMMANDS")
+    assert app.contains("Tab / Shift-Tab")
+    assert app.contains("Switch panel")
+    assert app.contains("Save, quit, edit")
+    assert app.contains("Alt+arrows AST · Drag to copy · Ctrl-Space completion")
+    assert help_overlay_width(100u16) == 92u16
+    assert help_overlay_width(80u16) == 78u16
+    assert help_overlay_width(1u16) == 1u16
     let ansi: str = app.ansi_str()
     // ui.help background #7958dc -> SGR 48;2;121;88;220
     assert std.text.contains(ansi, "121;88;220")
+
+    let small = headless(80u16, 24u16)
+    small.draw { mut v => draw(mut state, mut v) }
+    assert small.contains(":rename name :ast")
+    assert small.contains("Rename / AST info")
+    assert small.contains("Esc / any key closes · q quits")
 }
 
 test "modified buffer is highlighted in the explorer tree" {
