@@ -1,0 +1,148 @@
+/// Global Git ignore support for status and working-tree diff snapshots.
+namespace bed
+
+const MAX_IGNORE_BYTES: u64 = 4_194_304u64
+
+struct IgnoreDirFrame {
+    dir: str
+    mark: (u64, u64)
+}
+
+fn read_ignore_data(path: str, nofollow: bool) -> Option<std.bytes.Bytes> needs { std.sys.Fs } {
+    let data: Option<std.bytes.Bytes> = try {
+        let raw: std.bytes.Bytes = if nofollow {
+            std.sys.Fs.read_regular_bounded_nofollow(path, MAX_IGNORE_BYTES)?
+        } else {
+            std.sys.Fs.read_regular_bounded(path, MAX_IGNORE_BYTES)?
+        }
+        .Some(raw)
+    } catch {
+        std.sys.IoError { .. } => .None,
+    }
+    data
+}
+
+fn load_ignore_file(
+    path: str, base: str, tier: walk.Tier, nofollow: bool, mut ig: walk.Ignore,
+) needs { std.sys.Fs } {
+    match read_ignore_data(path, nofollow) {
+        .Some(raw) => {
+            if raw.len() > 0u64 {
+                ig.add_bytes_tiered(base, walk.BaseKind.UnderRoot, raw.view_of(), tier)
+            }
+        },
+        .None => (),
+    }
+}
+
+/// Drops untracked status entries hidden by Git's ignore rules including the global
+/// `core.excludesFile` / `$XDG_CONFIG_HOME/git/ignore` / `~/.config/git/ignore` sources.
+///
+/// Only untracked paths are checked, with root/nested `.gitignore` files loaded lazily along
+/// their directory chain; local `!` re-inclusions keep precedence over global rules.
+pub fn filter_global_ignored_entries(
+    repo: git.Repo, move entries: Vec<git.status.Entry>, global_ignore: Option<str>,
+) -> Vec<git.status.Entry> needs { std.sys.Fs } {
+    let has_untracked: bool = for e in entries {
+        if e.worktree is git.status.WorktreeState.Untracked {
+            break true
+        }
+    } else {
+        false
+    }
+    if !has_untracked {
+        return entries
+    }
+    let ig: walk.Ignore = walk.Ignore.empty()
+    match global_ignore {
+        .Some(path) => if path.len() > 0u64 {
+            load_ignore_file(path, "", walk.Tier.Global, false, mut ig)
+        },
+        .None => (),
+    }
+    if !ig.has_any_rules() {
+        return entries
+    }
+    let flavor: std.path.PathFlavor = std.path.host_flavor()
+    let exclude_path: str = std.path.join_in(
+        flavor, std.path.join_in(flavor, repo.common_dir, "info"), "exclude",
+    )
+    load_ignore_file(exclude_path, "", walk.Tier.Exclude, false, mut ig)
+    let root_ignore: str = std.path.join_in(flavor, repo.root, ".gitignore")
+    load_ignore_file(root_ignore, "", walk.Tier.Gitignore, true, mut ig)
+
+    let out: Vec<git.status.Entry> = Vec.with_capacity(entries.len())
+    let frames: Vec<IgnoreDirFrame> = Vec.new()
+    let ignored_dirs: std.Set<str> = std.Set.new()
+    let dirs: Vec<str> = Vec.new()
+    for e in entries {
+        let keep: bool = if !(e.worktree is git.status.WorktreeState.Untracked) {
+            true
+        } else {
+            let p: str = e.path.clone()
+            let is_dir: bool = p.len() > 0u64 && p.byte(p.len() - 1u64) == '/'
+            let target: str = if is_dir { p[0u64..p.len() - 1u64].clone() } else { p }
+            if target.len() == 0u64 {
+                true
+            } else {
+                dirs.clear()
+                for j in 1u64..target.len() {
+                    if target.byte(j) == '/' {
+                        dirs.push(target[0u64..j].clone())
+                    }
+                }
+                let common: u64 = common_dir_prefix(frames.view_of(), dirs.view_of())
+                while frames.len() > common {
+                    let last: u64 = frames.len() - 1u64
+                    let mark: (u64, u64) = frames[last].mark
+                    ig.rewind(mark)
+                    frames.truncate(last)
+                }
+                let ignored: bool = false
+                let di = common
+                while di < dirs.len() {
+                    let dir: str = dirs[di]
+                    if ignored_dirs.contains_str(dir) {
+                        ignored = true
+                        break
+                    }
+                    if ig.ignored_bytes(dir, walk.EntryKind.Dir) {
+                        let _ = ignored_dirs.insert(dir.clone())
+                        ignored = true
+                        break
+                    }
+                    let mark: (u64, u64) = ig.mark()
+                    let dir_abs: str = std.path.join_in(flavor, repo.root, dir)
+                    let dir_ignore: str = std.path.join_in(flavor, dir_abs, ".gitignore")
+                    load_ignore_file(
+                        dir_ignore, dir, walk.Tier.Gitignore, true, mut ig,
+                    )
+                    frames.push(IgnoreDirFrame { dir: dir.clone(), mark: mark })
+                    di += 1u64
+                }
+                if !ignored {
+                    let kind: walk.EntryKind = if is_dir {
+                        walk.EntryKind.Dir
+                    } else {
+                        walk.EntryKind.File
+                    }
+                    ignored = ig.ignored_bytes(target, kind)
+                }
+                !ignored
+            }
+        }
+        if keep {
+            out.push(e.clone())
+        }
+    }
+    out
+}
+
+fn common_dir_prefix(frames: [IgnoreDirFrame], dirs: [str]) -> u64 {
+    let n: u64 = if frames.len() < dirs.len() { frames.len() } else { dirs.len() }
+    let i = 0u64
+    while i < n && frames[i].dir == dirs[i] {
+        i += 1u64
+    }
+    i
+}

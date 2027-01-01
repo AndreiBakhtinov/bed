@@ -46,6 +46,40 @@ fn key_event(code: u32) -> terminal.Event {
     terminal.Event.Key { code: code, mods: 0u8, kind: terminal.KEY_PRESS }
 }
 
+test "Ctrl+Q quits from editor, overlays and terminal and saves buffer" {
+    provide { std.sys.SystemEnv, std.sys.SystemFs, TreeSitterSys } {
+        let ctrl_q: terminal.Event = terminal.Event.Key {
+            code: 'q',
+            mods: terminal.MOD_CTRL,
+            kind: terminal.KEY_PRESS,
+        }
+        let td: std.r#test.TempDir = std.r#test.TempDir.with_prefix("bed-ctrl-q")?
+        defer std.r#test.TempDir.close_quiet(move td)
+        let root: str = std.r#test.TempDir.path(td)
+        let path: str = td.join("a.blood")?
+        std.sys.write_text(path, "abc\n")?
+
+        let s: State = State.open(root)
+        let _ = on_event(mut s, key_event(terminal.KEY_ENTER))
+        assert s.focus is .Editor
+        let _ = on_event(mut s, key_event('i'))
+        let _ = on_event(mut s, key_event('X'))
+        assert s.editor.buffer.modified
+        assert on_event(mut s, ctrl_q) is .Quit
+        assert std.sys.Fs.read_text(path)? == "Xabc\n"
+
+        let s2: State = sample_state()
+        s2.history_modal_open = true
+        assert on_event(mut s2, ctrl_q) is .Quit
+
+        let s3: State = sample_state()
+        s3.terminal.running = true
+        let _ = on_event(mut s3, key_event('~'))
+        assert s3.terminal.open
+        assert on_event(mut s3, ctrl_q) is .Quit
+    }
+}
+
 test "focused panel keys work directly and Tab cycles focus" {
     provide { std.sys.SystemFs, TreeSitterSys } {
         let s: State = sample_state()

@@ -83,6 +83,7 @@ pub struct State {
     pub history_modal_viewport_h: u64 = 0u64
     pub history_modal_search_open: bool = false
     pub history_modal_query: str = ""
+    pub git_global_ignore: Option<str> = .None
     pub finder_open: bool = false
     pub finder_query: str = ""
     pub finder_sel: u64 = 0u64
@@ -111,7 +112,7 @@ pub struct State {
 }
 
 /// Opens the project at `root_arg`, resolving it against the current directory.
-pub fn State.open(root_arg: str) -> State needs { std.sys.Fs } {
+pub fn State.open(root_arg: str) -> State needs { std.sys.Fs, std.sys.Env } {
     let root: str = try {
         std.path.resolve(root_arg)?
     } catch {
@@ -120,7 +121,8 @@ pub fn State.open(root_arg: str) -> State needs { std.sys.Fs } {
     let tree: TreeData = load_tree(root)
     let collapsed: std.Set<str> = all_folder_paths(tree.nodes)
     let visible: Vec<u64> = rebuild_visible(tree.nodes, collapsed)
-    let git: GitInfo = load_git(root) ?? unavailable()
+    let global_ignore: Option<str> = walk.resolve_global_ignore_env()
+    let git: GitInfo = load_git_with_global(root, global_ignore) ?? unavailable()
     if git.available {
         let no_prev: [GitRow] = []
         attach_worktree_stats(root, mut git.rows, no_prev)
@@ -143,6 +145,7 @@ pub fn State.open(root_arg: str) -> State needs { std.sys.Fs } {
         show_help: false,
         pending_g: false,
         list_h: 20u64,
+        git_global_ignore: global_ignore,
         editor: EditorState.new(),
         terminal: TerminalPane.new(),
     }
@@ -699,7 +702,7 @@ fn git_info_equal(a: GitInfo, b: GitInfo) -> bool {
 /// Reloads only the Git status/history snapshot and refreshes the editor's diff baseline.
 /// Keeps the last good snapshot if loading fails so transient Git errors don't blank the panel.
 pub fn State.refresh_git(mut s: State) needs { std.sys.Fs } {
-    let fresh: GitInfo = load_git(s.root) ?? unavailable()
+    let fresh: GitInfo = load_git_with_global(s.root, s.git_global_ignore) ?? unavailable()
     if fresh.available {
         attach_worktree_stats(s.root, mut fresh.rows, s.git.rows.view_of())
     }
@@ -713,7 +716,7 @@ pub fn State.refresh_git(mut s: State) needs { std.sys.Fs } {
 /// Background poll after a Git metadata change: reloads status + history only when changed.
 /// Returns `true` when the panel needs a redraw.
 pub fn State.poll_git(mut s: State) -> bool needs { std.sys.Fs } {
-    let fresh: GitInfo = load_git(s.root) ?? unavailable()
+    let fresh: GitInfo = load_git_with_global(s.root, s.git_global_ignore) ?? unavailable()
     if !fresh.available && s.git.available {
         return false
     }
@@ -732,7 +735,7 @@ pub fn State.poll_git(mut s: State) -> bool needs { std.sys.Fs } {
 /// Slow background poll for worktree-only changes: reloads status without walking commit
 /// history, preserving the cached history list. Returns `true` when a redraw is needed.
 pub fn State.poll_git_worktree(mut s: State) -> bool needs { std.sys.Fs } {
-    let fresh: GitInfo = load_git_status(s.root) ?? unavailable()
+    let fresh: GitInfo = load_git_status_with_global(s.root, s.git_global_ignore) ?? unavailable()
     if !fresh.available && s.git.available {
         return false
     }
@@ -1019,7 +1022,9 @@ pub fn State.open_commit_view_oid(mut s: State, oid_hex: str) needs { std.sys.Fs
 pub fn State.open_worktree_view(mut s: State) needs { std.sys.Fs } {
     s.commit_worktree = true
     s.commit_detail = GitCommit {}
-    s.commit_content = load_worktree_content(s.root) ?? GitCommitContent {
+    s.commit_content = load_worktree_content_with_global(
+        s.root, s.git_global_ignore,
+    ) ?? GitCommitContent {
         loaded: true,
         error: "cannot load working tree diff",
     }
@@ -1036,7 +1041,9 @@ pub fn State.reload_worktree_view(mut s: State) needs { std.sys.Fs } {
     if !s.commit_open || !s.commit_worktree {
         return
     }
-    s.commit_content = load_worktree_content(s.root) ?? GitCommitContent {
+    s.commit_content = load_worktree_content_with_global(
+        s.root, s.git_global_ignore,
+    ) ?? GitCommitContent {
         loaded: true,
         error: "cannot load working tree diff",
     }

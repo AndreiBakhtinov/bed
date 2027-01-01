@@ -717,7 +717,7 @@ fn draw_help<Msg>(mut v: tui.View<Msg>) {
             help_column_right(mut v, fg)
         }
         v.row(width: .Fill, height: .fixed(1), padding: .x(1), background: fg, justify: .Center) { mut v =>
-            v.text("Alt+arrows AST · Drag to copy · Ctrl-Space completion", foreground: bg)
+            v.text("Ctrl-Q quit · Alt+arrows AST · Drag to copy · Ctrl-Space completion", foreground: bg)
         }
     }
 }

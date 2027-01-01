@@ -41,6 +41,7 @@ Editor, Git), and keys bind directly to the focused panel with no separate activ
 | Keys | Action |
 |---|---|
 | `Tab` / `Shift-Tab` | Cycle keyboard focus between visible panels (Explorer, Editor, Git) |
+| `Ctrl-Q` | Quit immediately from any mode, saving the modified buffer first |
 | `Ctrl-E` / `Ctrl-G` | Toggle Explorer / Git panel; freed width goes to Editor (except terminal overlay) |
 | `Shift-Enter` | Open selected Explorer file or Git Changes file in centered modal editor |
 | `~` / `` ` `` | Open centered terminal overlay (works in any non-input mode) |
@@ -106,6 +107,11 @@ Pressing `d` on the Git **Changes** section (or `Alt+D` from anywhere outside ed
 Insert/Command input) opens the same centered diff window for
 **uncommitted changes** (working tree vs `HEAD`, including staged and unstaged edits plus
 untracked files as additions); `Enter`/`Space` still opens/pins the selected file in the editor.
+Both the Git Changes/status panel and the working-tree diff follow Git's ignore rules, including
+the global gitignore (`core.excludesFile` from `~/.gitconfig` or `$XDG_CONFIG_HOME/git/config`,
+falling back to `$XDG_CONFIG_HOME/git/ignore` / `~/.config/git/ignore`) together with local
+`.gitignore`, `.git/info/exclude` and their `!` re-inclusion precedence; globally ignored files
+are omitted instead of appearing as untracked.
 The overlay title shows the current branch, uses the same file summary/diff layout and navigation
 keys, and `r` reloads the worktree diff without closing it. Both commit and working-tree diff
 overlays let you drag with the mouse to select and copy any visible text (file lists, hunks, diff
@@ -260,9 +266,9 @@ with the current screen intact.
   modes, bracketed paste is forwarded, and the PTY is resized with the overlay.
 - Event loop: custom poll over TUI input, PTY fd, wake channel and resize signals — no per-frame
   polling and no I/O in `draw`.
-- Keys while terminal is open go to the shell (including `Ctrl-C`); `Esc` collapses the overlay
-  without killing the shell, and `~` restores the same session. When the shell exits, `Esc` or
-  `~` hides the exited overlay.
+- Keys while terminal is open go to the shell (including `Ctrl-C`), while `Ctrl-Q` still exits
+  `bed`; `Esc` collapses the overlay without killing the shell, and `~` restores the same session.
+  When the shell exits, `Esc` or `~` hides the exited overlay.
 - Rendering uses the Helix palette for default terminal foreground/background and cell colors.
 
 #### SSH profiles
@@ -409,8 +415,8 @@ not change. `g b` opens the commit-details overlay for the blamed commit under t
 
 - Normal/Visual edits are autosaved as soon as the command settles; an Insert session is saved
   when `Esc` returns to Normal (regular editors' save-on-edit-completion behavior).
-- Leaving the editor or `Ctrl-C` also flushes modified buffers; write failures stay visible in
-  the message line and keep the buffer marked modified.
+- Leaving the editor, `Ctrl-C` or `Ctrl-Q` also flushes modified buffers; write failures stay
+  visible in the message line and keep the buffer marked modified.
 - While a buffer is modified, the editor title shows `[+]`, and the edited file is highlighted
   in the Explorer tree with Helix `lightning` color and a `●` marker.
 - Manual `:w` still works and reports `written`.

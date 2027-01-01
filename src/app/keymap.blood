@@ -77,6 +77,15 @@ pub fn on_event(mut s: State, ev: terminal.Event) -> tui.Action needs { std.sys.
     let .Key { code, mods, kind, .. } = ev else {
         return .None
     }
+    if kind != terminal.KEY_RELEASE
+        && (mods & terminal.MOD_CTRL) != 0u8
+        && (code == 'q' || code == 'Q')
+    {
+        if s.editor.loaded && s.editor.buffer.modified {
+            let _ = Buffer.save(mut s.editor.buffer)
+        }
+        return .Quit
+    }
     if s.terminal.open {
         let alt_digit: bool = kind != terminal.KEY_RELEASE
             && (mods & terminal.MOD_ALT) != 0u8

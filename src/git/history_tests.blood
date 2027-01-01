@@ -315,6 +315,90 @@ test "load_commit_content returns changed files and unified diff lines" {
     }
 }
 
+test "global gitignore filters status and worktree diff with local override" {
+    provide { std.sys.SystemEnv, std.sys.SystemFs, TreeSitterSys } {
+        let td: std.r#test.TempDir = std.r#test.TempDir.with_prefix("bed-global-ignore")?
+        defer std.r#test.TempDir.close_quiet(move td)
+        let base: str = std.r#test.TempDir.path(td)
+        let root: str = std.path.join(base, "repo")
+        std.sys.Fs.make_dir_all(root)?
+        let git_dir: str = init_test_repo(root)?
+        let first: str = write_test_commit(git_dir, .None, "first", 1700000000u64)?
+        std.sys.write_text(std.path.join(git_dir, "refs/heads/main"), "${first}\n")?
+
+        let global_path: str = std.path.join(base, "global_ignore")
+        std.sys.write_text(global_path, "*.log\n*.secret\nbuild/\n")?
+        std.sys.write_text(std.path.join(root, ".gitignore"), "!keep.secret\n")?
+        std.sys.write_text(std.path.join(root, "drop.log"), "x\n")?
+        std.sys.write_text(std.path.join(root, "drop.secret"), "x\n")?
+        std.sys.write_text(std.path.join(root, "keep.secret"), "x\n")?
+        std.sys.write_text(std.path.join(root, "note.txt"), "x\n")?
+        std.sys.Fs.make_dir_all(std.path.join(root, "build"))?
+        std.sys.write_text(std.path.join(root, "build/out.o"), "x\n")?
+
+        let comments_only: str = std.path.join(base, "comments_global_ignore")
+        std.sys.write_text(comments_only, "# only comments\n")?
+        let unchanged: GitInfo = load_git_with_global(root, .Some(comments_only))?
+        let unchanged_paths: std.Set<str> = std.Set.new()
+        for r in unchanged.rows {
+            let _ = unchanged_paths.insert(r.path.clone())
+        }
+        assert unchanged_paths.contains_str("drop.log")
+
+        let plain: GitInfo = load_git_with_global(root, .None)?
+        let plain_paths: std.Set<str> = std.Set.new()
+        for r in plain.rows {
+            let _ = plain_paths.insert(r.path.clone())
+        }
+        assert plain_paths.contains_str("drop.log")
+        assert plain_paths.contains_str("drop.secret")
+        assert plain_paths.contains_str("build/out.o")
+
+        let filtered: GitInfo = load_git_with_global(root, .Some(global_path.clone()))?
+        let paths: std.Set<str> = std.Set.new()
+        for r in filtered.rows {
+            let _ = paths.insert(r.path.clone())
+        }
+        assert !paths.contains_str("drop.log")
+        assert !paths.contains_str("drop.secret")
+        assert !paths.contains_str("build/out.o")
+        assert paths.contains_str("keep.secret")
+        assert paths.contains_str("note.txt")
+        assert paths.contains_str(".gitignore")
+
+        let content: GitCommitContent = load_worktree_content_with_global(
+            root, .Some(global_path.clone()),
+        )?
+        let file_paths: std.Set<str> = std.Set.new()
+        for f in content.files {
+            let _ = file_paths.insert(f.path.clone())
+        }
+        assert !file_paths.contains_str("drop.log")
+        assert !file_paths.contains_str("drop.secret")
+        assert !file_paths.contains_str("build/out.o")
+        assert file_paths.contains_str("keep.secret")
+        assert file_paths.contains_str("note.txt")
+
+        let s: State = State.open(root)
+        s.git_global_ignore = .Some(global_path)
+        s.refresh_git()
+        let state_paths: std.Set<str> = std.Set.new()
+        for r in s.git.rows {
+            let _ = state_paths.insert(r.path.clone())
+        }
+        assert !state_paths.contains_str("drop.log")
+        assert !state_paths.contains_str("drop.secret")
+        assert state_paths.contains_str("keep.secret")
+        s.open_worktree_view()
+        let modal_paths: std.Set<str> = std.Set.new()
+        for f in s.commit_content.files {
+            let _ = modal_paths.insert(f.path.clone())
+        }
+        assert !modal_paths.contains_str("drop.log")
+        assert modal_paths.contains_str("note.txt")
+    }
+}
+
 test "load_worktree_content diffs modified, deleted and untracked files against HEAD" {
     provide { std.sys.SystemEnv, std.sys.SystemFs, TreeSitterSys } {
         let td: std.r#test.TempDir = std.r#test.TempDir.with_prefix("bed-worktree-content")?
@@ -334,7 +418,7 @@ test "load_worktree_content diffs modified, deleted and untracked files against 
         std.sys.write_text(std.path.join(root, "a.txt"), "world\n")?
         std.sys.write_text(std.path.join(root, "new.txt"), "fresh\n")?
 
-        let content: GitCommitContent = load_worktree_content(root)?
+        let content: GitCommitContent = load_worktree_content_with_global(root, .None)?
         assert content.error == ""
         assert content.files.len() == 3u64
         assert content.added == 2u64
@@ -423,7 +507,7 @@ test "load_worktree_content returns no files when worktree matches HEAD" {
         std.sys.write_text(std.path.join(git_dir, "refs/heads/main"), "${head}\n")?
         std.sys.write_text(std.path.join(root, "a.txt"), "hello\n")?
 
-        let content: GitCommitContent = load_worktree_content(root)?
+        let content: GitCommitContent = load_worktree_content_with_global(root, .None)?
         assert content.error == ""
         assert content.files.len() == 0u64
         assert content.added == 0u64

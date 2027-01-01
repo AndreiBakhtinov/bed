@@ -256,9 +256,10 @@ fn worktree_read_file(
 }
 
 /// Loads uncommitted changes as unified patches against `HEAD` (including untracked files as
-/// additions). Work is bounded by the same file, blob-byte and diff-line caps as commits.
-pub fn load_worktree_content(
-    root: str,
+/// additions), filtering untracked files hidden by Git's ignore rules including global excludes.
+/// Work is bounded by the same file, blob-byte and diff-line caps as commits.
+pub fn load_worktree_content_with_global(
+    root: str, global_ignore: Option<str>,
 ) -> GitCommitContent needs { std.sys.Fs } fails { git.Error, std.sys.IoError } {
     let out: GitCommitContent = GitCommitContent {}
     let repo: git.Repo = git.open(root)?
@@ -271,7 +272,10 @@ pub fn load_worktree_content(
         .Some(hid) => .Some(store.peel_to_tree(hid)?),
         .None => .None,
     }
-    let entries: Vec<git.status.Entry> = git.status.status(repo, git.status.Options.default())?
+    let raw_entries: Vec<git.status.Entry> = git.status.status(repo, git.status.Options.default())?
+    let entries: Vec<git.status.Entry> = filter_global_ignored_entries(
+        repo, move raw_entries, global_ignore,
+    )
     let seen: std.Set<str> = std.Set.new()
     let remaining_bytes: u64 = MAX_COMMIT_TOTAL_BYTES
     let remaining_lines: u64 = MAX_COMMIT_DIFF_LINES

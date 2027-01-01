@@ -85,7 +85,7 @@ fn worktree_row_stamp(
 }
 
 priv fn read_git_impl(
-    root: str, with_history: bool,
+    root: str, with_history: bool, global_ignore: Option<str>,
 ) -> GitInfo needs { std.sys.Fs } fails { git.Error, std.sys.IoError } {
     let repo: git.Repo = git.open(root)?
     if repo.bare {
@@ -95,7 +95,10 @@ priv fn read_git_impl(
         .Some(name) => name,
         .None => "HEAD",
     }
-    let entries: Vec<git.status.Entry> = git.status.status(repo, git.status.Options.default())?
+    let raw_entries: Vec<git.status.Entry> = git.status.status(repo, git.status.Options.default())?
+    let entries: Vec<git.status.Entry> = filter_global_ignored_entries(
+        repo, move raw_entries, global_ignore,
+    )
     let rows: Vec<GitRow> = Vec.with_capacity(entries.len())
     let flavor: std.path.PathFlavor = std.path.host_flavor()
     for e in entries {
@@ -117,14 +120,18 @@ priv fn read_git_impl(
     GitInfo { available: true, branch: branch, rows: rows, history: history, message: "" }
 }
 
-/// Loads a fresh status + history snapshot; callers provide a fallback with `??` outside a repo.
-pub fn load_git(root: str) -> GitInfo needs { std.sys.Fs } fails { git.Error, std.sys.IoError } {
-    read_git_impl(root, true)?
+/// Loads a status + history snapshot applying the resolved global gitignore path.
+pub fn load_git_with_global(
+    root: str, global_ignore: Option<str>,
+) -> GitInfo needs { std.sys.Fs } fails { git.Error, std.sys.IoError } {
+    read_git_impl(root, true, global_ignore)?
 }
 
-/// Loads only working-tree status (no commit walk) for cheaper background polling.
-pub fn load_git_status(root: str) -> GitInfo needs { std.sys.Fs } fails { git.Error, std.sys.IoError } {
-    read_git_impl(root, false)?
+/// Loads only working-tree status with the resolved global gitignore path.
+pub fn load_git_status_with_global(
+    root: str, global_ignore: Option<str>,
+) -> GitInfo needs { std.sys.Fs } fails { git.Error, std.sys.IoError } {
+    read_git_impl(root, false, global_ignore)?
 }
 
 fn same_git_row(a: GitRow, b: GitRow) -> bool {
