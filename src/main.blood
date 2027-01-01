@@ -7,7 +7,7 @@ fn run() -> u8 needs { std.sys.Fs, std.sys.Env, std.os.Libc, std.os.ExitCleanup,
     let state: State = State.open(root_arg)
     let config: tui.RunConfig = tui.RunConfig {
         title: "bed",
-        mouse: false,
+        mouse: true,
         tick_ms: 0u64,
     }
     let caps = terminal.caps_from_env()

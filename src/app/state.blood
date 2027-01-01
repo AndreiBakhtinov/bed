@@ -42,6 +42,20 @@ pub struct State {
     pub tree_search_open: bool = false
     pub tree_search_query: str = ""
     pub tree_search_results: Vec<u64> = Vec.new()
+    pub selection_active: bool = false
+    pub selection_dragging: bool = false
+    pub selection_panel: u8 = 0u8
+    pub selection_x: u64 = 0u64
+    pub selection_y: u64 = 0u64
+    pub selection_w: u64 = 0u64
+    pub selection_h: u64 = 0u64
+    pub selection_anchor_row: u64 = 0u64
+    pub selection_anchor_col: u64 = 0u64
+    pub selection_cur_row: u64 = 0u64
+    pub selection_cur_col: u64 = 0u64
+    pub clipboard_pending: str = ""
+    pub toast_text: str = ""
+    pub toast_serial: u64 = 0u64
     pub git: GitInfo
     pub git_sel: u64
     pub git_scroll: u64

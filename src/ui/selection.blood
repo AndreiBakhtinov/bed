@@ -1,0 +1,304 @@
+/// Mouse text selection across the main panels: clamped to one panel, copied to the clipboard,
+/// and briefly highlighted with reverse video.
+namespace bed
+
+pub const SELECTION_NONE: u8 = 0u8
+pub const SELECTION_EXPLORER: u8 = 1u8
+pub const SELECTION_EDITOR: u8 = 2u8
+pub const SELECTION_GIT: u8 = 3u8
+
+/// Copyable snapshot of the selection geometry used by the grid post-paint pass.
+pub struct SelectionPaint {
+    pub active: bool
+    pub x: u64
+    pub y: u64
+    pub w: u64
+    pub h: u64
+    pub anchor_row: u64
+    pub anchor_col: u64
+    pub cur_row: u64
+    pub cur_col: u64
+}
+
+pub fn selection_paint_of(s: State) -> SelectionPaint {
+    SelectionPaint {
+        active: s.selection_active,
+        x: s.selection_x,
+        y: s.selection_y,
+        w: s.selection_w,
+        h: s.selection_h,
+        anchor_row: s.selection_anchor_row,
+        anchor_col: s.selection_anchor_col,
+        cur_row: s.selection_cur_row,
+        cur_col: s.selection_cur_col,
+    }
+}
+
+pub fn State.selection_clear(mut s: State) {
+    s.selection_active = false
+    s.selection_dragging = false
+    s.selection_panel = SELECTION_NONE
+}
+
+pub fn State.selection_begin(
+    mut s: State, panel: u8, x: u64, y: u64, w: u64, h: u64, row: u64, col: u64,
+) {
+    if panel == SELECTION_NONE || w == 0u64 || h == 0u64 {
+        s.selection_clear()
+        return
+    }
+    let max_col: u64 = x + w - 1u64
+    let max_row: u64 = y + h - 1u64
+    let cr: u64 = if row < y { y } else if row > max_row { max_row } else { row }
+    let cc: u64 = if col < x { x } else if col > max_col { max_col } else { col }
+    s.selection_active = true
+    s.selection_dragging = true
+    s.selection_panel = panel
+    s.selection_x = x
+    s.selection_y = y
+    s.selection_w = w
+    s.selection_h = h
+    s.selection_anchor_row = cr
+    s.selection_anchor_col = cc
+    s.selection_cur_row = cr
+    s.selection_cur_col = cc
+}
+
+/// Starts a selection clipped to the selectable content rect of `panel` (Editor excludes gutter).
+pub fn State.selection_begin_panel(
+    mut s: State, panel: u8, area: ui.tokens.Area, row: u64, col: u64,
+) {
+    let x: u64 = area.x.to_u64()
+    let y: u64 = area.y.to_u64()
+    let w: u64 = area.w.to_u64()
+    let h: u64 = area.h.to_u64()
+    if panel == SELECTION_EDITOR && s.editor.loaded && s.editor.buffer.lines.len() > 0u64 {
+        let gutter: u64 = selection_number_width(s.editor.buffer.lines.len()) + 4u64
+        if w > gutter {
+            s.selection_begin(panel, x + gutter, y, w - gutter, h, row, col)
+            return
+        }
+        s.selection_clear()
+        return
+    }
+    s.selection_begin(panel, x, y, w, h, row, col)
+}
+
+pub fn State.selection_update(mut s: State, row: u64, col: u64) {
+    if !s.selection_dragging || s.selection_w == 0u64 || s.selection_h == 0u64 {
+        return
+    }
+    let max_col: u64 = s.selection_x + s.selection_w - 1u64
+    let max_row: u64 = s.selection_y + s.selection_h - 1u64
+    s.selection_cur_row = if row < s.selection_y {
+        s.selection_y
+    } else if row > max_row {
+        max_row
+    } else {
+        row
+    }
+    s.selection_cur_col = if col < s.selection_x {
+        s.selection_x
+    } else if col > max_col {
+        max_col
+    } else {
+        col
+    }
+}
+
+pub fn State.selection_complete(mut s: State, text: str) {
+    s.selection_dragging = false
+    s.selection_active = false
+    s.selection_panel = SELECTION_NONE
+    if text.len() == 0u64 {
+        return
+    }
+    s.clipboard_pending = text.clone()
+    s.toast_text = "скопировано"
+    s.toast_serial += 1u64
+}
+
+fn selection_ordered(p: SelectionPaint) -> (u64, u64, u64, u64) {
+    if p.anchor_row < p.cur_row
+        || (p.anchor_row == p.cur_row && p.anchor_col <= p.cur_col)
+    {
+        (p.anchor_row, p.anchor_col, p.cur_row, p.cur_col)
+    } else {
+        (p.cur_row, p.cur_col, p.anchor_row, p.anchor_col)
+    }
+}
+
+fn selection_row_span(
+    p: SelectionPaint, row: u64, top_row: u64, top_col: u64, bot_row: u64, bot_col: u64,
+) -> (u64, u64) {
+    let right: u64 = p.x + p.w - 1u64
+    let x0: u64 = if row == top_row { top_col } else { p.x }
+    let x1: u64 = if row == bot_row { bot_col } else { right }
+    let lo: u64 = if x0 < p.x { p.x } else if x0 > right { right } else { x0 }
+    let hi: u64 = if x1 < p.x { p.x } else if x1 > right { right } else { x1 }
+    if lo <= hi { (lo, hi) } else { (hi, lo) }
+}
+
+
+fn selection_number_width(total: u64) -> u64 {
+    let d: u64 = 1u64
+    let v: u64 = total
+    while v >= 10u64 {
+        v /= 10u64
+        d += 1u64
+    }
+    if d < 3u64 { 3u64 } else { d }
+}
+
+fn selection_char_width(c: std.text.Char) -> u64 {
+    if c == '\t' { 4u64 } else { std.text.char_width(c) }
+}
+
+/// Extracts an Editor selection from the buffer, excluding the gutter/line-number/diff columns.
+pub fn editor_selection_text(s: State) -> str {
+    if !s.selection_active || !s.editor.loaded || s.editor.buffer.lines.len() == 0u64 {
+        return ""
+    }
+    let p: SelectionPaint = selection_paint_of(s)
+    let (top_row, top_col, bot_row, bot_col) = selection_ordered(p)
+    let body_top: u64 = s.selection_y + 2u64
+    let body_bottom: u64 = s.selection_y + s.selection_h
+    let content_left: u64 = s.selection_x
+    let panel_right: u64 = s.selection_x + s.selection_w - 1u64
+    let out = ""
+    let started: bool = false
+    let prev_line: Option<u64> = .None
+    let r: u64 = if top_row < body_top { body_top } else { top_row }
+    let last_row: u64 = if bot_row >= body_bottom { body_bottom - 1u64 } else { bot_row }
+    while r <= last_row {
+        let vi: u64 = r - body_top
+        if vi < s.editor.view_rows.len() {
+            let (x0r, x1r) = selection_row_span(p, r, top_row, top_col, bot_row, bot_col)
+            let x0: u64 = if x0r < content_left { content_left } else { x0r }
+            let x1: u64 = if x1r > panel_right { panel_right } else { x1r }
+            if x0 <= x1 {
+                let vr: ViewRow = s.editor.view_rows[vi]
+                let line: str = s.editor.buffer.lines[vr.line]
+                let piece = ""
+                let col: u64 = content_left
+                let i: u64 = vr.start
+                while i < vr.end {
+                    let dec = std.text.decode_char_bounded(line, i, vr.end)
+                    let clen: u64 = if dec.len == 0u64 { 1u64 } else { dec.len }
+                    let next: u64 = if i + clen > vr.end { vr.end } else { i + clen }
+                    let cw: u64 = selection_char_width(dec.c)
+                    let eff: u64 = if cw == 0u64 { 1u64 } else { cw }
+                    let c_end: u64 = col + eff - 1u64
+                    if col <= x1 && c_end >= x0 {
+                        piece.push(line[i..next].clone())
+                    }
+                    col += cw
+                    i = next
+                }
+                if started {
+                    match prev_line {
+                        .Some(pl) => {
+                            if pl != vr.line {
+                                out.push("\n")
+                            }
+                        },
+                        .None => (),
+                    }
+                }
+                out.push(piece)
+                started = true
+                prev_line = .Some(vr.line)
+            }
+        }
+        if r == last_row {
+            break
+        }
+        r += 1u64
+    }
+    out
+}
+/// Extracts the selected text from the currently painted grid, trimming trailing spaces per row.
+pub fn selection_grid_text(grid: terminal.Grid, s: State) -> str {
+    if !s.selection_active || s.selection_w == 0u64 || s.selection_h == 0u64 {
+        return ""
+    }
+    let p: SelectionPaint = selection_paint_of(s)
+    let (top_row, top_col, bot_row, bot_col) = selection_ordered(p)
+    let out = ""
+    if top_row >= grid.rows || top_row > bot_row {
+        return out
+    }
+    let last_row: u64 = if bot_row >= grid.rows { grid.rows - 1u64 } else { bot_row }
+    let r: u64 = top_row
+    while r <= last_row {
+        let (x0, x1) = selection_row_span(p, r, top_row, top_col, bot_row, bot_col)
+        let line = ""
+        if x0 < grid.cols {
+            let last_col: u64 = if x1 >= grid.cols { grid.cols - 1u64 } else { x1 }
+            for c in x0..=last_col {
+                let cell: terminal.Cell = terminal.cell(grid, c, r)
+                if terminal.unpack_width(cell.a) == 0u8 {
+                    continue
+                }
+                line.push(terminal.cell_text(grid, c, r))
+            }
+        }
+        let n: u64 = line.len()
+        let trim: u64 = n
+        while trim > 0u64 && line.byte(trim - 1u64) == 32u8 {
+            trim -= 1u64
+        }
+        out.push(line[0u64..trim])
+        if r < last_row {
+            out.push("\n")
+        }
+        if r == last_row {
+            break
+        }
+        r += 1u64
+    }
+    out
+}
+
+/// Post-paint pass turning selected screen cells into reverse video inside the anchored panel.
+pub fn paint_selection_highlight(mut grid: terminal.Grid, p: SelectionPaint) {
+    if !p.active || p.w == 0u64 || p.h == 0u64 {
+        return
+    }
+    let (top_row, top_col, bot_row, bot_col) = selection_ordered(p)
+    if top_row >= grid.rows || top_row > bot_row {
+        return
+    }
+    let last_row: u64 = if bot_row >= grid.rows { grid.rows - 1u64 } else { bot_row }
+    let r: u64 = top_row
+    while r <= last_row {
+        let (x0, x1) = selection_row_span(p, r, top_row, top_col, bot_row, bot_col)
+        let changed: bool = false
+        if x0 < grid.cols {
+            let last_col: u64 = if x1 >= grid.cols { grid.cols - 1u64 } else { x1 }
+            for c in x0..=last_col {
+                let idx: u64 = r * grid.cols + c
+                let a: u64 = grid.next_a.get(idx)
+                let attr: terminal.Attr = terminal.unpack_attr(a)
+                if !terminal.attr_has(attr, terminal.ATTR_REVERSE) {
+                    let next_attr: terminal.Attr = terminal.attr_with(attr, terminal.ATTR_REVERSE)
+                    let na: u64 = terminal.pack_cell_a_flags(
+                        terminal.unpack_glyph(a),
+                        next_attr,
+                        terminal.unpack_width(a),
+                        terminal.unpack_flags(a),
+                    )
+                    grid.next_a.set(idx, na)
+                    changed = true
+                }
+            }
+        }
+        if changed {
+            terminal.mark_row_damaged(mut grid, r)
+        }
+        if r == last_row {
+            break
+        }
+        r += 1u64
+    }
+}

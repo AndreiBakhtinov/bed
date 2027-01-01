@@ -44,6 +44,10 @@ to return to panel selection.
 
 ### Inside a panel (Explorer / Git)
 
+Drag with the mouse inside a panel to select text and copy it immediately via OSC 52; the selection
+stays clamped to the panel where the drag started and a small `скопировано` badge appears in the
+bottom bar. In the Editor, the line-number/diff gutter is excluded from the copied text.
+
 | Keys | Action |
 |---|---|
 | `Esc` | Return to PANES mode |

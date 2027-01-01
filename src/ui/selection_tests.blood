@@ -1,0 +1,164 @@
+/// Mouse selection model, grid extraction and panel-clamped behavior tests.
+namespace bed
+
+test "selection extracts text and clamps to its panel bounds" {
+    let grid: terminal.Grid = terminal.new_grid(20u64, 2u64)
+    let _ = terminal.put_str(mut grid, 2u64, 0u64, "hello", terminal.default_style())
+    let _ = terminal.put_str(mut grid, 2u64, 1u64, "world", terminal.default_style())
+    let s: State = render_state()
+    s.selection_begin(SELECTION_EXPLORER, 2u64, 0u64, 10u64, 2u64, 0u64, 2u64)
+    s.selection_update(0u64, 99u64)
+    assert s.selection_cur_col == 11u64
+    let row_text: str = selection_grid_text(grid, s)
+    assert row_text == "hello"
+    s.selection_update(1u64, 6u64)
+    let multi: str = selection_grid_text(grid, s)
+    assert multi == "hello\nworld"
+
+    let flags: SelectionPaint = selection_paint_of(s)
+    paint_selection_highlight(mut grid, flags)
+    let inside: terminal.Cell = terminal.cell(grid, 2u64, 0u64)
+    assert terminal.attr_has(terminal.unpack_attr(inside.a), terminal.ATTR_REVERSE)
+    let outside: terminal.Cell = terminal.cell(grid, 12u64, 0u64)
+    assert !terminal.attr_has(terminal.unpack_attr(outside.a), terminal.ATTR_REVERSE)
+}
+
+test "mouse selection is constrained to the panel under the pointer" {
+    let s: State = render_state()
+    s.mode = .Panel
+    s.focus = .Explorer
+    let app = headless(100u16, 24u16)
+    let _ = app.draw { mut v => draw(mut s, mut v) }
+    let explorer_id: tui.Id = tui.Id.root().child("explorer")
+    let .Some(rect) = app.rt.node_inner_rect(explorer_id) else {
+        assert false
+        return
+    }
+    let x: u64 = rect.x.to_u64()
+    let y: u64 = rect.y.to_u64()
+    let row: u64 = y + 2u64
+    match selection_panel_at(app.rt, x + 2u64, row) {
+        .Some((panel, area)) => {
+            assert panel == SELECTION_EXPLORER
+            assert area.x == rect.x && area.y == rect.y
+        },
+        .None => assert false,
+    }
+    assert selection_panel_at(app.rt, 0u64, 1u64) is .None
+
+    let _ = selection_mouse_action(
+        mut app.rt, mut s, terminal.MOUSE_PRESS, 0u8, (x + 2u64).to_u32(), row.to_u32(),
+    )
+    assert s.selection_dragging
+    assert s.selection_panel == SELECTION_EXPLORER
+    let _ = selection_mouse_action(
+        mut app.rt, mut s, terminal.MOUSE_DRAG, 0u8, 99u32, row.to_u32(),
+    )
+    assert s.selection_cur_col <= x + rect.w.to_u64() - 1u64
+    let drag_snap: SelectionPaint = selection_paint_of(s)
+    let _ = app.rt.render_with_canvas(
+        0u64,
+        { mut v => draw(mut s, mut v) },
+        |_, _, mut g| {
+            paint_selection_highlight(mut g, drag_snap)
+        },
+    )
+    let styled: terminal.Style = terminal.cell_style(app.rt.grid, x + 2u64, row)
+    assert terminal.attr_has(styled.attr, terminal.ATTR_REVERSE)
+
+    let _ = selection_mouse_action(
+        mut app.rt, mut s, terminal.MOUSE_RELEASE, 0u8, (x + 4u64).to_u32(), row.to_u32(),
+    )
+    assert !s.selection_dragging
+    assert !s.selection_active
+    assert s.clipboard_pending == "src"
+    assert s.toast_text == "скопировано"
+    let clear_snap: SelectionPaint = selection_paint_of(s)
+    let _ = app.rt.render_with_canvas(
+        0u64,
+        { mut v => draw(mut s, mut v) },
+        |_, _, mut g| {
+            paint_selection_highlight(mut g, clear_snap)
+        },
+    )
+    let after: terminal.Style = terminal.cell_style(app.rt.grid, x + 2u64, row)
+    assert !terminal.attr_has(after.attr, terminal.ATTR_REVERSE)
+}
+
+test "copy toast renders compactly in the bottom bar" {
+    let s: State = render_state()
+    s.selection_begin(SELECTION_EDITOR, 0u64, 0u64, 5u64, 1u64, 0u64, 0u64)
+    s.selection_complete("abc")
+    let app = headless(100u16, 24u16)
+    let _ = app.draw { mut v => draw(mut s, mut v) }
+    assert app.contains("скопировано")
+    let ansi: str = app.ansi_str()
+    // Helix ok green #9ff28f used as the small toast background.
+    assert std.text.contains(ansi, "159;242;143")
+}
+
+test "editor mouse selection excludes the line-number gutter" {
+    let s: State = render_state()
+    s.editor = EditorState.new()
+    s.editor.buffer = Buffer.from_text("/project/src/main.blood", "let answer = 42\nsecond line\n")
+    s.editor.loaded = true
+    s.editor.vim_mode = .Normal
+    s.mode = .Panel
+    s.focus = .Editor
+    let app = headless(100u16, 24u16)
+    let _ = app.draw { mut v => draw(mut s, mut v) }
+    let editor_id: tui.Id = tui.Id.root().child("editor")
+    let .Some(rect) = app.rt.node_inner_rect(editor_id) else {
+        assert false
+        return
+    }
+    let x: u64 = rect.x.to_u64()
+    let y: u64 = rect.y.to_u64() + 2u64
+    // Start on the gutter line number and drag across the code text.
+    let _ = selection_mouse_action(
+        mut app.rt, mut s, terminal.MOUSE_PRESS, 0u8, (x + 1u64).to_u32(), y.to_u32(),
+    )
+    let _ = selection_mouse_action(
+        mut app.rt, mut s, terminal.MOUSE_RELEASE, 0u8, (x + 21u64).to_u32(), y.to_u32(),
+    )
+    assert s.clipboard_pending == "let answer = 42"
+    assert !s.selection_active
+}
+
+test "editor drag highlight excludes the line-number gutter" {
+    let s: State = render_state()
+    s.editor = EditorState.new()
+    s.editor.buffer = Buffer.from_text("/project/src/main.blood", "let answer = 42\nsecond line\n")
+    s.editor.loaded = true
+    s.editor.vim_mode = .Normal
+    s.mode = .Panel
+    s.focus = .Editor
+    let app = headless(100u16, 24u16)
+    let _ = app.draw { mut v => draw(mut s, mut v) }
+    let editor_id: tui.Id = tui.Id.root().child("editor")
+    let .Some(rect) = app.rt.node_inner_rect(editor_id) else {
+        assert false
+        return
+    }
+    let x: u64 = rect.x.to_u64()
+    let y: u64 = rect.y.to_u64() + 2u64
+    let _ = selection_mouse_action(
+        mut app.rt, mut s, terminal.MOUSE_PRESS, 0u8, (x + 1u64).to_u32(), y.to_u32(),
+    )
+    let _ = selection_mouse_action(
+        mut app.rt, mut s, terminal.MOUSE_DRAG, 0u8, (x + 21u64).to_u32(), y.to_u32(),
+    )
+    assert s.selection_x == x + 7u64
+    let snap: SelectionPaint = selection_paint_of(s)
+    let _ = app.rt.render_with_canvas(
+        0u64,
+        { mut v => draw(mut s, mut v) },
+        |_, _, mut g| {
+            paint_selection_highlight(mut g, snap)
+        },
+    )
+    let gutter_style: terminal.Style = terminal.cell_style(app.rt.grid, x + 1u64, y)
+    assert !terminal.attr_has(gutter_style.attr, terminal.ATTR_REVERSE)
+    let code_style: terminal.Style = terminal.cell_style(app.rt.grid, x + 7u64, y)
+    assert terminal.attr_has(code_style.attr, terminal.ATTR_REVERSE)
+}

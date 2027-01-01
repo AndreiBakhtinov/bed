@@ -13,6 +13,8 @@ priv enum PtyRead {
 priv const GIT_META_POLL_NS: u64 = 500_000_000u64
 /// Slower fallback poll for worktree-only changes (status scan without history walk).
 priv const GIT_STATUS_POLL_NS: u64 = 5_000_000_000u64
+/// How long the copying toast remains visible at the bottom.
+priv const COPY_TOAST_NS: u64 = 1_500_000_000u64
 
 fn clamp_u16(v: u64) -> u16 {
     if v < 1u64 { 1u16 } else if v > 65535u64 { 65535u16 } else { v.to_u16() }
@@ -554,9 +556,102 @@ fn resize_pty(mut p: pty.Pty, rows: u64, cols: u64) -> bool needs { pty.PtySys }
     }
 }
 
+pub fn selection_panel_at<Msg>(
+    rt: tui.Runtime<Msg>, col: u64, row: u64,
+) -> Option<(u8, ui.tokens.Area)> {
+    let keys: [str; 3] = ["explorer", "editor", "git"]
+    let panels: [u8; 3] = [SELECTION_EXPLORER, SELECTION_EDITOR, SELECTION_GIT]
+    for i in 0..3u64 {
+        let id: tui.Id = tui.Id.root().child(keys[i])
+        match rt.node_inner_rect(id) {
+            .Some(a) => {
+                let x: u64 = a.x.to_u64()
+                let y: u64 = a.y.to_u64()
+                let w: u64 = a.w.to_u64()
+                let h: u64 = a.h.to_u64()
+                if w > 0u64 && h > 0u64
+                    && col >= x && col < x + w
+                    && row >= y && row < y + h
+                {
+                    return .Some((panels[i], a))
+                }
+            },
+            .None => (),
+        }
+    }
+    .None
+}
+
+pub fn selection_mouse_action(
+    mut rt: tui.Runtime<Msg>, mut state: State, kind: u8, button: u8, col: u32, row: u32,
+) -> tui.Action {
+    let c: u64 = col.to_u64()
+    let r: u64 = row.to_u64()
+    if kind == terminal.MOUSE_PRESS && button == 0u8 {
+        let overlay_open: bool = state.terminal.open || state.commit_open
+            || state.finder_open || state.show_help
+        if overlay_open {
+            if state.selection_active || state.selection_dragging {
+                state.selection_clear()
+                return .Redraw
+            }
+            return .None
+        }
+        match selection_panel_at(rt, c, r) {
+            .Some((panel, area)) => {
+                state.selection_begin_panel(panel, area, r, c)
+                return .Redraw
+            },
+            .None => {
+                if state.selection_active || state.selection_dragging {
+                    state.selection_clear()
+                    return .Redraw
+                }
+                return .None
+            },
+        }
+    }
+    if state.selection_dragging
+        && (kind == terminal.MOUSE_DRAG || kind == terminal.MOUSE_MOVE)
+    {
+        state.selection_update(r, c)
+        return .Redraw
+    }
+    if kind == terminal.MOUSE_RELEASE && state.selection_dragging {
+        state.selection_update(r, c)
+        let text: str = if state.selection_panel == SELECTION_EDITOR {
+            editor_selection_text(state)
+        } else {
+            selection_grid_text(rt.grid, state)
+        }
+        state.selection_complete(text)
+        return .Redraw
+    }
+    .None
+}
+
+fn write_clipboard_text(
+    mut h: terminal.Host, mux: terminal.Mux, text: str,
+) -> bool needs { terminal.HostSys, std.os.Libc, std.os.ExitCleanup } {
+    let payload: Vec<u8> = std.bytes.of_str(text)
+    let out: std.bytes.Bytes = std.bytes.Bytes.with_capacity(payload.len() + 64u64)
+    if terminal.write_clipboard_target(mut out, .Clipboard, payload.view_of(), mux) {
+        return terminal.Host.write(mut h, out.view_of())
+    }
+    false
+}
+
 fn dispatch_terminal_event(mut rt: tui.Runtime<Msg>, mut state: State, ev: terminal.Event) -> tui.Action needs { std.sys.Fs } {
+    let clear_sel: bool = match ev {
+        terminal.Event.Key { kind, .. } => kind != terminal.KEY_RELEASE
+            && (state.selection_active || state.selection_dragging),
+        _ => false,
+    }
+    if clear_sel {
+        state.selection_clear()
+    }
     let routed: Option<u32> = rt.route_event(ev)
-    match routed {
+    let action: tui.Action = match routed {
         .Some(ix) => match rt.msg_at(ix) {
             .Some(m) => on_msg(mut state, m),
             .None => .None,
@@ -572,9 +667,13 @@ fn dispatch_terminal_event(mut rt: tui.Runtime<Msg>, mut state: State, ev: termi
                     .None
                 }
             },
+            terminal.Event.Mouse { kind, button, col, row, mods: _, sub_x: _, sub_y: _ } => {
+                selection_mouse_action(mut rt, mut state, kind, button, col, row)
+            },
             _ => on_event(mut state, ev),
         },
     }
+    if clear_sel && action is .None { .Redraw } else { action }
 }
 
 fn run_loop_with_pty(
@@ -608,6 +707,8 @@ fn run_loop_with_pty(
     let active_item: u64 = state.terminal.active_item()
     let grid_rows: u64 = state.terminal.rows
     let grid_cols: u64 = state.terminal.cols
+    let toast_until: u64 = 0u64
+    let last_toast_serial: u64 = state.toast_serial
 
     while !quit && terminal.Host.is_tty(h) {
         // Apply session switches/reconnects without disturbing other persistent PTYs.
@@ -692,9 +793,19 @@ fn run_loop_with_pty(
             state.terminal.pending_out.clear()
         }
 
+        let now_render: u64 = terminal.Host.now(h)
+        if toast_until > 0u64 && now_render >= toast_until {
+            toast_until = 0u64
+            if state.toast_text.len() > 0u64 {
+                state.toast_text = ""
+                rt.mark_dirty()
+            }
+        }
         if rt.is_dirty() {
-            let now: u64 = terminal.Host.now(h)
-            let _ = rt.render(now, { mut v => draw(mut state, mut v) })
+            let selpaint: SelectionPaint = selection_paint_of(state)
+            let _ = rt.render_with_canvas(now_render, { mut v => draw(mut state, mut v) }, |_, _, mut g| {
+                paint_selection_highlight(mut g, selpaint)
+            })
             if !rt.flush(mut h) {
                 status = 1i32
                 break
@@ -706,6 +817,9 @@ fn run_loop_with_pty(
         let wait_until: u64 = next_git_poll
         if next_git_status_poll < wait_until {
             wait_until = next_git_status_poll
+        }
+        if toast_until > 0u64 && toast_until < wait_until {
+            wait_until = toast_until
         }
         if dl != 0u64 && dl < wait_until {
             wait_until = dl
@@ -802,6 +916,15 @@ fn run_loop_with_pty(
                     },
                     .None => (),
                 }
+            }
+            if state.clipboard_pending.len() > 0u64 {
+                let clip: str = state.clipboard_pending.clone()
+                state.clipboard_pending = ""
+                let _ = write_clipboard_text(mut h, rt.caps.mux, clip)
+            }
+            if state.toast_serial != last_toast_serial {
+                last_toast_serial = state.toast_serial
+                toast_until = now2 + COPY_TOAST_NS
             }
         }
 

@@ -444,6 +444,18 @@ fn draw_hint<Msg>(mut v: tui.View<Msg>, key: str, label: str, th: tui.Theme) {
 fn draw_hints<Msg>(mut v: tui.View<Msg>, s: State, th: tui.Theme) {
     let in_editor: bool = s.mode is .Panel && s.focus is .Editor && s.editor.loaded
     v.row_keyed("hints", width: .Fill, height: .fixed(1), gap: 2, padding: .x(1), background: th.sunken) { mut v =>
+        if s.toast_text.len() > 0u64 {
+            v.rich { mut v =>
+                v.span(
+                    " ${s.toast_text} ",
+                    tui.Style {
+                        foreground: th.sunken,
+                        background: th.ok.foreground,
+                        attributes: ui.tokens.ATTR_BOLD,
+                    },
+                )
+            }
+        }
         if in_editor && s.editor.vim_mode is .Command {
             let cmdline: str = ":${s.editor.cmd}"
             v.text(cmdline, foreground: th.text.foreground, attributes: th.text.attributes)
@@ -540,7 +552,7 @@ fn draw_help<Msg>(mut v: tui.View<Msg>) {
         v.text("PANEL", foreground: fg, bold: true)
         v.text("Esc panes   j k move   h l fold   z/Z all   / search", foreground: fg)
         v.text("Git: c/h section  Tab toggle  / search  Enter commit", foreground: fg)
-        v.text("g g / G top/end   r refresh   ? help", foreground: fg)
+        v.text("g g / G top/end   r refresh   drag to copy   ? help", foreground: fg)
         v.text("EDITOR (Vim)", foreground: fg, bold: true)
         v.text("i a I A o O insert   Esc normal   Tab 4 spaces", foreground: fg)
         v.text("h j k l w b e 0 ^ $ motions (counts work)", foreground: fg)
