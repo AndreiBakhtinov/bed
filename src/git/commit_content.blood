@@ -1,10 +1,23 @@
 /// On-demand commit contents: changed files and unified diff text for the commit overlay.
 namespace bed
 
-priv const MAX_COMMIT_FILES: u64 = 200u64
+pub const MAX_COMMIT_FILES: u64 = 200u64
 priv const MAX_COMMIT_BLOB_BYTES: u64 = 1_000_000u64
 priv const MAX_COMMIT_TOTAL_BYTES: u64 = 4_000_000u64
 priv const MAX_COMMIT_DIFF_LINES: u64 = 4000u64
+
+pub const WORKTREE_STAT_NONE: u8 = 0u8
+pub const WORKTREE_STAT_TEXT: u8 = 1u8
+pub const WORKTREE_STAT_BINARY: u8 = 2u8
+pub const WORKTREE_STAT_LARGE: u8 = 3u8
+
+/// Bounded per-path working-tree line statistics.
+@derive(Copy)
+pub struct GitPathStat {
+    pub added: u64 = 0u64
+    pub deleted: u64 = 0u64
+    pub kind: u8 = WORKTREE_STAT_NONE
+}
 
 /// One changed file in a commit, with the display-ready unified diff body.
 pub struct GitCommitFile {
@@ -150,4 +163,325 @@ pub fn load_commit_content(
         })
     }
     out
+}
+
+fn worktree_head_entry(
+    mut store: git.object.Store, tree: git.Oid, rel: str,
+) -> Option<git.object.TreeEntry> needs { std.sys.Fs } fails { git.Error, std.sys.IoError } {
+    let res: Option<git.object.TreeEntry> = try {
+        .Some(store.read_tree_path(tree, rel)?)
+    } catch {
+        git.Error.PathNotFound => .None,
+        e => fail e,
+    }
+    res
+}
+
+fn worktree_read_old(
+    mut store: git.object.Store, head_tree: Option<git.Oid>, rel: str, budget: u64,
+) -> (Vec<u8>, u32, Option<git.Oid>, bool, bool)
+    needs { std.sys.Fs } fails { git.Error, std.sys.IoError }
+{
+    let old_mode: u32 = 0u32
+    let old_oid: Option<git.Oid> = .None
+    let old_data: Vec<u8> = Vec.new()
+    let old_large: bool = false
+    match head_tree {
+        .Some(tree) => match worktree_head_entry(mut store, tree, rel)? {
+            .Some(ent) => {
+                if commit_mode_is_blob(ent.mode) {
+                    old_mode = ent.mode
+                    old_oid = .Some(ent.oid)
+                    let hdr: git.object.Header = store.read_header(ent.oid)?
+                    if hdr.size > MAX_COMMIT_BLOB_BYTES || hdr.size > budget {
+                        old_large = true
+                    } else {
+                        old_data = store.read_blob(ent.oid)?
+                    }
+                }
+            },
+            .None => (),
+        },
+        .None => (),
+    }
+    (old_data, old_mode, old_oid, old_mode != 0u32, old_large)
+}
+
+fn worktree_read_file(
+    abs: str, budget: u64,
+) -> (Vec<u8>, u32, bool, bool) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let st: std.sys.Stat = try {
+        std.sys.Fs.lstat(abs)?
+    } catch {
+        std.sys.IoError { kind: std.sys.IoKind.NotFound, .. } => return (Vec.new(), 0u32, false, false),
+        std.sys.IoError { kind: std.sys.IoKind.NotDir, .. } => return (Vec.new(), 0u32, false, false),
+        std.sys.IoError { kind: std.sys.IoKind.IsDir, .. } => return (Vec.new(), 0u32, false, false),
+        e => fail e,
+    }
+    match st.kind {
+        .File => {
+            let mode: u32 = if st.mode != 0u16 {
+                let m: u32 = (st.mode.to_u32() & 0x0FFFu32) | 0x8000u32
+                if (m & 0x40u32) != 0u32 { 0x81EDu32 } else { 0x81A4u32 }
+            } else {
+                0x81A4u32
+            }
+            if st.len > MAX_COMMIT_BLOB_BYTES || st.len > budget {
+                return (Vec.new(), mode, true, true)
+            }
+            let limit: u64 = if budget < MAX_COMMIT_BLOB_BYTES {
+                budget
+            } else {
+                MAX_COMMIT_BLOB_BYTES
+            }
+            let raw: std.bytes.Bytes = try {
+                std.sys.Fs.read_regular_bounded_nofollow(abs, limit)?
+            } catch {
+                std.sys.IoError { kind: std.sys.IoKind.Invalid, .. } => {
+                    return (Vec.new(), mode, true, true)
+                },
+                e => fail e,
+            }
+            (raw.into_vec(), mode, true, false)
+        },
+        .Symlink => {
+            let target: str = std.sys.Fs.read_link(abs)?
+            if target.len() > MAX_COMMIT_BLOB_BYTES || target.len() > budget {
+                return (Vec.new(), 0xA000u32, true, true)
+            }
+            (std.bytes.of_str(target), 0xA000u32, true, false)
+        },
+        .Dir | .Other => (Vec.new(), 0u32, false, false),
+    }
+}
+
+/// Loads uncommitted changes as unified patches against `HEAD` (including untracked files as
+/// additions). Work is bounded by the same file, blob-byte and diff-line caps as commits.
+pub fn load_worktree_content(
+    root: str,
+) -> GitCommitContent needs { std.sys.Fs } fails { git.Error, std.sys.IoError } {
+    let out: GitCommitContent = GitCommitContent {}
+    let repo: git.Repo = git.open(root)?
+    if repo.bare {
+        out.error = "repository is bare"
+        return out
+    }
+    let store: git.object.Store = git.object.Store.open(repo)?
+    let head_tree: Option<git.Oid> = match git.refs.resolve_head(repo)? {
+        .Some(hid) => .Some(store.peel_to_tree(hid)?),
+        .None => .None,
+    }
+    let entries: Vec<git.status.Entry> = git.status.status(repo, git.status.Options.default())?
+    let seen: std.Set<str> = std.Set.new()
+    let remaining_bytes: u64 = MAX_COMMIT_TOTAL_BYTES
+    let remaining_lines: u64 = MAX_COMMIT_DIFF_LINES
+    let flavor: std.path.PathFlavor = std.path.host_flavor()
+    for e in entries {
+        if e.worktree is git.status.WorktreeState.Ignored {
+            continue
+        }
+        let path: str = e.path.clone()
+        if path.len() == 0u64 || path.byte(path.len() - 1u64) == '/' {
+            continue
+        }
+        if !seen.insert(path.clone()) {
+            continue
+        }
+        if out.files.len() >= MAX_COMMIT_FILES {
+            out.truncated = true
+            break
+        }
+        let (old_data, old_mode, old_oid, old_present, old_large) = worktree_read_old(
+            mut store, head_tree, path, remaining_bytes,
+        )?
+        remaining_bytes -= old_data.len()
+        let full: str = std.path.join_in(flavor, repo.root, path)
+        let (new_data, new_mode, new_present, new_large) = worktree_read_file(full, remaining_bytes)?
+        let new_len: u64 = new_data.len()
+        remaining_bytes -= if new_len > remaining_bytes { remaining_bytes } else { new_len }
+        if !old_present && !new_present {
+            continue
+        }
+        if old_present && new_present && old_mode == new_mode
+            && !old_large && !new_large
+            && std.bytes.eq(old_data.view_of(), new_data.view_of())
+        {
+            continue
+        }
+        let status: str = if !old_present {
+            "A"
+        } else if !new_present {
+            "D"
+        } else {
+            "M"
+        }
+        let patch_out: str = ""
+        let file_added: u64 = 0u64
+        let file_deleted: u64 = 0u64
+        if old_large || new_large {
+            out.truncated = true
+            patch_out.push("(binary or large file differs)")
+        } else {
+            let patch: std.bytes.Bytes = git.diff.format_file_patch(
+                path,
+                old_mode,
+                if new_present { new_mode } else { 0u32 },
+                old_oid,
+                .None,
+                old_data.view_of(),
+                new_data.view_of(),
+                3u64,
+            )
+            let patch_str: str = std.text.from_utf8_lossy(patch.view_of())
+            let lines: Vec<str> = std.text.lines(patch_str)
+            for line in lines {
+                if std.text.starts_with(line, "diff --git ")
+                    || std.text.starts_with(line, "index ")
+                    || std.text.starts_with(line, "--- ")
+                    || std.text.starts_with(line, "+++ ")
+                {
+                    continue
+                }
+                if std.text.starts_with(line, "+") {
+                    file_added += 1u64
+                } else if std.text.starts_with(line, "-") {
+                    file_deleted += 1u64
+                }
+                if remaining_lines > 0u64 {
+                    patch_out.push(line)
+                    patch_out.push("\n")
+                    remaining_lines -= 1u64
+                } else {
+                    out.truncated = true
+                }
+            }
+        }
+        out.added += file_added
+        out.deleted += file_deleted
+        out.files.push(GitCommitFile {
+            path: path,
+            status: status,
+            added: file_added,
+            deleted: file_deleted,
+            patch: patch_out,
+        })
+    }
+    out
+}
+
+fn worktree_stat_classify(
+    old_mode: u32, old_data: [u8], new_mode: u32, new_data: [u8],
+) -> GitPathStat {
+    let st: GitPathStat = GitPathStat {}
+    let old_present: bool = old_mode != 0u32
+    let new_present: bool = new_mode != 0u32
+    if !old_present && !new_present {
+        return st
+    }
+    if diff.is_binary(old_data) || diff.is_binary(new_data) {
+        st.kind = WORKTREE_STAT_BINARY
+        return st
+    }
+    st.kind = WORKTREE_STAT_TEXT
+    if !old_present {
+        st.added = diff.line_count(new_data)
+    } else if !new_present {
+        st.deleted = diff.line_count(old_data)
+    } else if !std.bytes.eq(old_data, new_data) {
+        let bd: git.diff.BlobDiff = git.diff.diff_blobs(old_data, new_data, 0u64)
+        if bd.is_binary {
+            st.kind = WORKTREE_STAT_BINARY
+            st.added = 0u64
+            st.deleted = 0u64
+        } else {
+            st.added = bd.stats.added
+            st.deleted = bd.stats.deleted
+        }
+    }
+    st
+}
+
+fn load_worktree_stats_impl(
+    root: str, paths: [str],
+) -> std.Map<str, GitPathStat> needs { std.sys.Fs } fails { git.Error, std.sys.IoError } {
+    let out: std.Map<str, GitPathStat> = std.Map.new()
+    if paths.len() == 0u64 {
+        return out
+    }
+    let repo: git.Repo = git.open(root)?
+    if repo.bare {
+        return out
+    }
+    let store: git.object.Store = git.object.Store.open(repo)?
+    let head_tree: Option<git.Oid> = match git.refs.resolve_head(repo)? {
+        .Some(hid) => .Some(store.peel_to_tree(hid)?),
+        .None => .None,
+    }
+    let flavor: std.path.PathFlavor = std.path.host_flavor()
+    let seen: std.Set<str> = std.Set.new()
+    let remaining_bytes: u64 = MAX_COMMIT_TOTAL_BYTES
+    let processed: u64 = 0u64
+    for p in paths {
+        if processed >= MAX_COMMIT_FILES {
+            break
+        }
+        let path: str = p.clone()
+        if path.len() == 0u64 || path.byte(path.len() - 1u64) == '/' {
+            continue
+        }
+        if !seen.insert(path.clone()) {
+            continue
+        }
+        processed += 1
+        let (old_data, old_mode, _old_oid, old_present, old_large) = worktree_read_old(
+            mut store, head_tree, path, remaining_bytes,
+        )?
+        remaining_bytes -= old_data.len()
+        let full: str = std.path.join_in(flavor, repo.root, path)
+        let (new_data, new_mode, new_present, new_large) = worktree_read_file(
+            full, remaining_bytes,
+        )?
+        let new_len: u64 = new_data.len()
+        remaining_bytes -= if new_len > remaining_bytes { remaining_bytes } else { new_len }
+        let st: GitPathStat = GitPathStat {}
+        if old_large || new_large {
+            st.kind = WORKTREE_STAT_LARGE
+        } else {
+            let classified: GitPathStat = worktree_stat_classify(
+                if old_present { old_mode } else { 0u32 },
+                old_data.view_of(),
+                if new_present { new_mode } else { 0u32 },
+                new_data.view_of(),
+            )
+            if classified.kind == WORKTREE_STAT_NONE {
+                continue
+            }
+            st.added = classified.added
+            st.deleted = classified.deleted
+            st.kind = classified.kind
+        }
+        out.insert(path.clone(), st)
+    }
+    out
+}
+
+/// Computes bounded line stats for `paths` against `HEAD`; failures degrade to missing stats.
+pub fn load_worktree_stats(
+    root: str, paths: [str],
+) -> std.Map<str, GitPathStat> needs { std.sys.Fs } {
+    let res: std.Map<str, GitPathStat> = try {
+        load_worktree_stats_impl(root, paths)?
+    } catch {
+        git.Error.NotARepo | git.Error.BadGitFile | git.Error.InvalidOid
+            | git.Error.ObjectNotFound | git.Error.AmbiguousPrefix
+            | git.Error.BadObject { .. } | git.Error.BadPack { .. }
+            | git.Error.BadPackIndex { .. } | git.Error.BadDelta { .. }
+            | git.Error.DeltaDepthExceeded | git.Error.DeltaCycle
+            | git.Error.ObjectTooLarge { .. } | git.Error.ChecksumMismatch
+            | git.Error.DecompressFailed | git.Error.RefNotFound | git.Error.BadRef
+            | git.Error.RefLoop | git.Error.BadRevSpec | git.Error.PathNotFound
+            | git.Error.UnsupportedFormat | git.Error.Index { .. }
+            | std.sys.IoError { .. } => std.Map.new(),
+    }
+    res
 }

@@ -10,11 +10,17 @@ pub const TONE_WARN: u8 = 2u8
 pub const TONE_DANGER: u8 = 3u8
 pub const TONE_QUIET: u8 = 4u8
 
-/// One rendered status line (`XY path`), precomputed for allocation-free drawing.
+/// One rendered status line (`XY path`), with cached bounded line stats and worktree stamp.
 pub struct GitRow {
     pub code: str
     pub path: str
     pub tone: u8
+    pub added: u64 = 0u64
+    pub deleted: u64 = 0u64
+    pub stats_kind: u8 = WORKTREE_STAT_NONE
+    /// Last observed worktree mtime/size for cheap change detection between polls.
+    pub stamp_mtime_ns: i64 = -1i64
+    pub stamp_len: u64 = 0u64
 }
 
 /// Cached working-tree snapshot; `available = false` means the root is not a Git repository.
@@ -63,6 +69,21 @@ pub fn unavailable() -> GitInfo {
     }
 }
 
+fn worktree_row_stamp(
+    root: str, flavor: std.path.PathFlavor, path: str,
+) -> (i64, u64) needs { std.sys.Fs } {
+    if path.len() == 0u64 || path.byte(path.len() - 1u64) == '/' {
+        return (-1i64, 0u64)
+    }
+    let full: str = std.path.join_in(flavor, root, path)
+    let st: std.sys.Stat = try {
+        std.sys.Fs.lstat(full)?
+    } catch {
+        std.sys.IoError { .. } => return (-1i64, 0u64),
+    }
+    (st.modified.ns, st.len)
+}
+
 priv fn read_git_impl(
     root: str, with_history: bool,
 ) -> GitInfo needs { std.sys.Fs } fails { git.Error, std.sys.IoError } {
@@ -76,8 +97,17 @@ priv fn read_git_impl(
     }
     let entries: Vec<git.status.Entry> = git.status.status(repo, git.status.Options.default())?
     let rows: Vec<GitRow> = Vec.with_capacity(entries.len())
+    let flavor: std.path.PathFlavor = std.path.host_flavor()
     for e in entries {
-        rows.push(GitRow { code: e.xy().clone(), path: e.path.clone(), tone: entry_tone(e) })
+        let path: str = e.path.clone()
+        let (mtime_ns, len) = worktree_row_stamp(repo.root, flavor, path)
+        rows.push(GitRow {
+            code: e.xy().clone(),
+            path: path,
+            tone: entry_tone(e),
+            stamp_mtime_ns: mtime_ns,
+            stamp_len: len,
+        })
     }
     let history: Vec<GitCommit> = if with_history {
         history_for_repo(repo) ?? Vec.new()
@@ -97,3 +127,62 @@ pub fn load_git_status(root: str) -> GitInfo needs { std.sys.Fs } fails { git.Er
     read_git_impl(root, false)?
 }
 
+fn same_git_row(a: GitRow, b: GitRow) -> bool {
+    a.code == b.code && a.path == b.path && a.tone == b.tone
+        && a.stamp_mtime_ns == b.stamp_mtime_ns && a.stamp_len == b.stamp_len
+}
+
+/// Attaches bounded line stats to status rows, reusing cached stats from `prev` when a row's
+/// status and worktree stamp are unchanged. Only changed/new rows trigger diff work.
+pub fn attach_worktree_stats(
+    root: str, mut rows: Vec<GitRow>, prev: [GitRow],
+) needs { std.sys.Fs } {
+    if rows.len() == 0u64 {
+        return
+    }
+    let pending: Vec<str> = Vec.with_capacity(rows.len())
+    let seen: std.Set<str> = std.Set.new()
+    for i in 0..rows.len() {
+        let reused: bool = for j in 0..prev.len() {
+            if prev[j].stats_kind != WORKTREE_STAT_NONE && same_git_row(rows[i], prev[j]) {
+                let added: u64 = prev[j].added
+                let deleted: u64 = prev[j].deleted
+                let kind: u8 = prev[j].stats_kind
+                rows[i].added = added
+                rows[i].deleted = deleted
+                rows[i].stats_kind = kind
+                break true
+            }
+        } else {
+            false
+        }
+        if !reused && rows[i].stats_kind == WORKTREE_STAT_NONE
+            && rows[i].path.len() > 0u64
+            && rows[i].path.byte(rows[i].path.len() - 1u64) != '/'
+        {
+            let path: str = rows[i].path.clone()
+            if seen.insert(path.clone()) {
+                pending.push(path)
+            }
+        }
+    }
+    if pending.len() > 0u64 {
+        let stats: std.Map<str, GitPathStat> = load_worktree_stats(root, pending.view_of())
+        for i in 0..rows.len() {
+            if rows[i].stats_kind == WORKTREE_STAT_NONE {
+                let path: str = rows[i].path.clone()
+                match stats.get_cloned(path) {
+                    .Some(st) => {
+                        let added: u64 = st.added
+                        let deleted: u64 = st.deleted
+                        let kind: u8 = st.kind
+                        rows[i].added = added
+                        rows[i].deleted = deleted
+                        rows[i].stats_kind = kind
+                    },
+                    .None => (),
+                }
+            }
+        }
+    }
+}

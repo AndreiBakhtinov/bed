@@ -1,6 +1,16 @@
 /// Vim-style key translation from terminal events to state transitions.
 namespace bed
 
+fn can_open_file_modal(s: State) -> bool {
+    if s.focus is .Explorer {
+        return true
+    }
+    if s.focus is .Git {
+        return s.git_section is .Changes
+    }
+    false
+}
+
 fn is_form_text_code(code: u32) -> bool {
     code >= 32u32 && code != 127u32 && code <= 0x10FFFFu32
         && !(code >= 0x80u32 && code <= 0x9Fu32)
@@ -262,6 +272,8 @@ pub fn on_event(mut s: State, ev: terminal.Event) -> tui.Action needs { std.sys.
             s.commit_jump_hunk(true)
         } else if code == 'p' || code == '[' {
             s.commit_jump_hunk(false)
+        } else if (code == 'r' || code == 'R') && s.commit_worktree {
+            s.reload_worktree_view()
         } else if code == terminal.KEY_PAGE_DOWN || code == ' '
             || ((mods & terminal.MOD_CTRL) != 0 && (code == 'd' || code == 'D'))
         {
@@ -504,6 +516,12 @@ pub fn on_event(mut s: State, ev: terminal.Event) -> tui.Action needs { std.sys.
             s.select_git_section(.History)
             return .Redraw
         }
+        if (mods & (terminal.MOD_CTRL | terminal.MOD_ALT | terminal.MOD_SUPER)) == 0u8
+            && (code == 'd' || code == 'D') && s.git_section is .Changes && !s.pending_g
+        {
+            s.open_worktree_view()
+            return .Redraw
+        }
         if code == terminal.KEY_DOWN {
             s.refresh_git()
             s.toggle_git_section()
@@ -559,7 +577,7 @@ pub fn on_event(mut s: State, ev: terminal.Event) -> tui.Action needs { std.sys.
             return .Redraw
         }
         if code == terminal.KEY_ENTER && (mods & terminal.MOD_SHIFT) != 0u8
-            && s.focus is .Explorer
+            && can_open_file_modal(s)
         {
             s.open_file_modal_selected()
             return .Redraw
@@ -641,7 +659,7 @@ pub fn on_event(mut s: State, ev: terminal.Event) -> tui.Action needs { std.sys.
         return .Redraw
     }
     if code == terminal.KEY_ENTER && (mods & terminal.MOD_SHIFT) != 0u8
-        && s.focus is .Explorer
+        && can_open_file_modal(s)
     {
         s.open_file_modal_selected()
         return .Redraw

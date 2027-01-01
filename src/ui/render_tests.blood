@@ -274,6 +274,176 @@ test "commit details overlay renders file summary first then colored diffs" {
     assert std.text.contains(ansi, "48;2;67;26;62")
 }
 
+test "working tree diff overlay renders uncommitted diffs without commit metadata" {
+    let files: Vec<GitCommitFile> = [
+        GitCommitFile {
+            path: "src/a.blood",
+            status: "M",
+            added: 1u64,
+            deleted: 1u64,
+            patch: "@@ -1 +1 @@\n-old\n+new\n",
+        },
+        GitCommitFile {
+            path: "notes.txt",
+            status: "A",
+            added: 1u64,
+            deleted: 0u64,
+            patch: "@@ -0,0 +1 @@\n+hello\n",
+        },
+    ]
+    let content: GitCommitContent = GitCommitContent {
+        files: files,
+        added: 2u64,
+        deleted: 1u64,
+    }
+    let state: State = State {
+        commit_open: true,
+        commit_worktree: true,
+        commit_content: content,
+        ..render_state()
+    }
+    let app = headless(100u16, 24u16)
+    app.draw { mut v => draw(mut state, mut v) }
+    assert app.contains("Working tree · main")
+    assert app.contains("Working tree diff · uncommitted changes vs HEAD")
+    assert app.contains("Files changed · 2 files  +2 -1")
+    assert app.contains("M src/a.blood (+1 -1)")
+    assert app.contains("A notes.txt (+1 -0)")
+    assert app.contains("r reload")
+    assert !app.contains("Author:")
+    assert !app.contains("Parents:")
+    assert state.commit_file_rows.len() == 2u64
+    assert state.commit_hunk_rows.len() == 2u64
+
+    state.commit_scroll = std.u64.MAX
+    let app2 = headless(100u16, 24u16)
+    app2.draw { mut v => draw(mut state, mut v) }
+    assert app2.contains("│ -old")
+    assert app2.contains("│ +new")
+    assert app2.contains("│ +hello")
+
+    let clean: State = State {
+        commit_open: true,
+        commit_worktree: true,
+        commit_content: GitCommitContent {},
+        ..render_state()
+    }
+    let app3 = headless(100u16, 24u16)
+    app3.draw { mut v => draw(mut clean, mut v) }
+    assert app3.contains("No uncommitted changes")
+}
+
+test "files changed summary tints status letters by change kind" {
+    let files: Vec<GitCommitFile> = [
+        GitCommitFile { path: "a.blood", status: "A" },
+        GitCommitFile { path: "b.blood", status: "M" },
+        GitCommitFile { path: "c.blood", status: "D" },
+    ]
+    let content: GitCommitContent = GitCommitContent { files: files }
+    let state: State = State {
+        commit_open: true,
+        commit_worktree: true,
+        commit_content: content,
+        ..render_state()
+    }
+    let app = headless(100u16, 16u16)
+    app.draw { mut v => draw(mut state, mut v) }
+    assert app.contains("A a.blood")
+    assert app.contains("M b.blood")
+    assert app.contains("D c.blood")
+    let ansi: str = app.ansi_str()
+    // A green, M warn yellow, D red status letters.
+    assert std.text.contains(ansi, "53;191;134")
+    assert std.text.contains(ansi, "255;205;28")
+    assert std.text.contains(ansi, "242;44;134")
+}
+
+test "files changed stats counters are colored green and red" {
+    let files: Vec<GitCommitFile> = [
+        GitCommitFile {
+            path: "a.blood",
+            status: "M",
+            added: 15u64,
+            deleted: 6u64,
+        },
+    ]
+    let content: GitCommitContent = GitCommitContent {
+        files: files,
+        added: 15u64,
+        deleted: 6u64,
+    }
+    let state: State = State {
+        commit_open: true,
+        commit_worktree: true,
+        commit_content: content,
+        ..render_state()
+    }
+    let app = headless(100u16, 14u16)
+    app.draw { mut v => draw(mut state, mut v) }
+    assert app.contains("Files changed · 1 file  +15 -6")
+    assert app.contains("M a.blood (+15 -6)")
+    let ansi: str = app.ansi_str()
+    assert std.text.contains(ansi, "53;191;134")
+    assert std.text.contains(ansi, "242;44;134")
+}
+
+test "git changes rows show right-aligned colored line stats" {
+    let state = render_state()
+    state.git.rows = [
+        GitRow {
+            code: " M",
+            path: "a.txt",
+            tone: TONE_WARN,
+            added: 15u64,
+            deleted: 6u64,
+            stats_kind: WORKTREE_STAT_TEXT,
+            stamp_mtime_ns: 1i64,
+            stamp_len: 6u64,
+        },
+        GitRow {
+            code: " M",
+            path: "very/long/path/name.blood",
+            tone: TONE_WARN,
+            added: 15u64,
+            deleted: 6u64,
+            stats_kind: WORKTREE_STAT_TEXT,
+            stamp_mtime_ns: 2i64,
+            stamp_len: 6u64,
+        },
+        GitRow {
+            code: "??",
+            path: "logo.png",
+            tone: TONE_OK,
+            stats_kind: WORKTREE_STAT_BINARY,
+            stamp_mtime_ns: 3i64,
+            stamp_len: 3u64,
+        },
+    ]
+    let app = headless(100u16, 24u16)
+    app.draw { mut v => draw(mut state, mut v) }
+    let git_id: tui.Id = tui.Id.root().child("git")
+    let .Some(rect) = app.rt.node_inner_rect(git_id) else {
+        assert false
+        return
+    }
+    let y: u64 = rect.y.to_u64()
+    let row_a: str = app.row(y + 3u64)
+    let row_b: str = app.row(y + 4u64)
+    let row_c: str = app.row(y + 5u64)
+    assert std.text.contains(row_a, "a.txt")
+    assert std.text.contains(row_a, "+15 -6")
+    assert std.text.contains(row_b, "+15 -6")
+    assert std.text.contains(row_c, "bin")
+    let pos_a: u64 = std.text.find(row_a, "+15")?
+    let pos_b: u64 = std.text.find(row_b, "+15")?
+    let col_a: u64 = std.text.char_count(row_a[0u64..pos_a])
+    let col_b: u64 = std.text.char_count(row_b[0u64..pos_b])
+    assert col_a == col_b
+    let ansi: str = app.ansi_str()
+    assert std.text.contains(ansi, "53;191;134")
+    assert std.text.contains(ansi, "242;44;134")
+}
+
 test "git history renders date sections and tag pills" {
     let history: Vec<GitCommit> = [
         GitCommit {

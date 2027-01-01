@@ -588,7 +588,30 @@ pub fn selection_mouse_action(
     let c: u64 = col.to_u64()
     let r: u64 = row.to_u64()
     if kind == terminal.MOUSE_PRESS && button == 0u8 {
-        let overlay_open: bool = state.terminal.open || state.commit_open
+        if state.commit_open {
+            let id: tui.Id = tui.Id.root().child("commit-details")
+            match rt.node_inner_rect(id) {
+                .Some(a) => {
+                    let x: u64 = a.x.to_u64()
+                    let y: u64 = a.y.to_u64()
+                    let w: u64 = a.w.to_u64()
+                    let h: u64 = a.h.to_u64()
+                    if w > 0u64 && h > 0u64
+                        && c >= x && c < x + w && r >= y && r < y + h
+                    {
+                        state.selection_begin(SELECTION_COMMIT, x, y, w, h, r, c)
+                        return .Redraw
+                    }
+                },
+                .None => (),
+            }
+            if state.selection_active || state.selection_dragging {
+                state.selection_clear()
+                return .Redraw
+            }
+            return .None
+        }
+        let overlay_open: bool = state.terminal.open
             || state.finder_open || state.diag_open || state.show_help
             || state.lsp.hover_open || state.lsp.loc_open || state.lsp.comp_open
         if overlay_open {
@@ -810,9 +833,12 @@ fn run_loop_with_pty(
         }
         if rt.is_dirty() {
             let selpaint: SelectionPaint = selection_paint_of(state)
-            let _ = rt.render_with_canvas(now_render, { mut v => draw(mut state, mut v) }, |_, _, mut g| {
-                paint_selection_highlight(mut g, selpaint)
+            rt.paint_with_canvas(now_render, { mut v => draw(mut state, mut v) }, |_, _, mut _g| {
+                ()
             })
+            // Paint the selection highlight after overlays so it is visible on the diff modal too.
+            paint_selection_highlight(mut rt.grid, selpaint)
+            let _ = rt.commit()
             if !rt.flush(mut h) {
                 status = 1i32
                 break

@@ -316,6 +316,122 @@ test "load_commit_content returns changed files and unified diff lines" {
     }
 }
 
+test "load_worktree_content diffs modified, deleted and untracked files against HEAD" {
+    provide { std.sys.SystemEnv, std.sys.SystemFs, TreeSitterSys } {
+        let td: std.r#test.TempDir = std.r#test.TempDir.with_prefix("bed-worktree-content")?
+        defer std.r#test.TempDir.close_quiet(move td)
+        let root: str = std.r#test.TempDir.path(td)
+        let git_dir: str = init_test_repo(root)?
+        let blob_a: str = write_loose_object(git_dir, "blob", "hello\n")?
+        let blob_gone: str = write_loose_object(git_dir, "blob", "bye\n")?
+        let payload: Vec<u8> = std.bytes.of_str("100644 a.txt\0")
+        payload.push_bytes(std.enc.hex_decode_vec(blob_a)?.view_of())
+        payload.push_bytes(std.bytes.of_str("100644 gone.txt\0").view_of())
+        payload.push_bytes(std.enc.hex_decode_vec(blob_gone)?.view_of())
+        let tree: str = write_loose_raw(git_dir, "tree", payload.view_of())?
+        let head: str = write_test_commit_tree(git_dir, tree, .None, "head", 1700000000u64)?
+        std.sys.write_text(std.path.join(git_dir, "refs/heads/main"), "${head}\n")?
+
+        std.sys.write_text(std.path.join(root, "a.txt"), "world\n")?
+        std.sys.write_text(std.path.join(root, "new.txt"), "fresh\n")?
+
+        let content: GitCommitContent = load_worktree_content(root)?
+        assert content.error == ""
+        assert content.files.len() == 3u64
+        assert content.added == 2u64
+        assert content.deleted == 2u64
+
+        assert content.files[0].path == "a.txt"
+        assert content.files[0].status == "M"
+        assert content.files[0].added == 1u64
+        assert content.files[0].deleted == 1u64
+        assert std.text.contains(content.files[0].patch, "-hello")
+        assert std.text.contains(content.files[0].patch, "+world")
+
+        assert content.files[1].path == "gone.txt"
+        assert content.files[1].status == "D"
+        assert content.files[1].deleted == 1u64
+        assert std.text.contains(content.files[1].patch, "-bye")
+
+        assert content.files[2].path == "new.txt"
+        assert content.files[2].status == "A"
+        assert content.files[2].added == 1u64
+        assert std.text.contains(content.files[2].patch, "+fresh")
+    }
+}
+
+test "status rows carry worktree stats and refresh incrementally" {
+    provide { std.sys.SystemEnv, std.sys.SystemFs, TreeSitterSys } {
+        let td: std.r#test.TempDir = std.r#test.TempDir.with_prefix("bed-row-stats")?
+        defer std.r#test.TempDir.close_quiet(move td)
+        let root: str = std.r#test.TempDir.path(td)
+        let git_dir: str = init_test_repo(root)?
+        let tree: str = write_tree_with_file(git_dir, "a.txt", "hello\n")?
+        let head: str = write_test_commit_tree(git_dir, tree, .None, "head", 1700000000u64)?
+        std.sys.write_text(std.path.join(git_dir, "refs/heads/main"), "${head}\n")?
+
+        std.sys.write_text(std.path.join(root, "a.txt"), "world\n")?
+        std.sys.write_text(std.path.join(root, "new.txt"), "one\ntwo\n")?
+        std.sys.Fs.write(std.path.join(root, "blob.bin"), [65u8, 0u8, 66u8])?
+
+        let s: State = State.open(root)
+        assert s.git.available
+        let a_seen: bool = false
+        let n_seen: bool = false
+        let b_seen: bool = false
+        for i in 0..s.git.rows.len() {
+            let r: GitRow = s.git.rows[i]
+            if r.path == "a.txt" {
+                a_seen = true
+                assert r.stats_kind == WORKTREE_STAT_TEXT
+                assert r.added == 1u64 && r.deleted == 1u64
+            } else if r.path == "new.txt" {
+                n_seen = true
+                assert r.stats_kind == WORKTREE_STAT_TEXT
+                assert r.added == 2u64 && r.deleted == 0u64
+            } else if r.path == "blob.bin" {
+                b_seen = true
+                assert r.stats_kind == WORKTREE_STAT_BINARY
+            }
+        }
+        assert a_seen && n_seen && b_seen
+
+        std.sys.write_text(std.path.join(root, "new.txt"), "one\ntwo\nthree\n")?
+        assert s.poll_git_worktree()
+        let n_added: u64 = 0u64
+        let n_kind: u8 = WORKTREE_STAT_NONE
+        for i in 0..s.git.rows.len() {
+            let r: GitRow = s.git.rows[i]
+            if r.path == "new.txt" {
+                n_added = r.added
+                n_kind = r.stats_kind
+            }
+        }
+        assert n_kind == WORKTREE_STAT_TEXT
+        assert n_added == 3u64
+        assert !s.poll_git_worktree()
+    }
+}
+
+test "load_worktree_content returns no files when worktree matches HEAD" {
+    provide { std.sys.SystemEnv, std.sys.SystemFs, TreeSitterSys } {
+        let td: std.r#test.TempDir = std.r#test.TempDir.with_prefix("bed-worktree-clean")?
+        defer std.r#test.TempDir.close_quiet(move td)
+        let root: str = std.r#test.TempDir.path(td)
+        let git_dir: str = init_test_repo(root)?
+        let tree: str = write_tree_with_file(git_dir, "a.txt", "hello\n")?
+        let head: str = write_test_commit_tree(git_dir, tree, .None, "head", 1700000000u64)?
+        std.sys.write_text(std.path.join(git_dir, "refs/heads/main"), "${head}\n")?
+        std.sys.write_text(std.path.join(root, "a.txt"), "hello\n")?
+
+        let content: GitCommitContent = load_worktree_content(root)?
+        assert content.error == ""
+        assert content.files.len() == 0u64
+        assert content.added == 0u64
+        assert content.deleted == 0u64
+    }
+}
+
 test "history_for_repo attaches tags and day sections" {
     provide { std.sys.SystemEnv, std.sys.SystemFs, TreeSitterSys } {
         let td: std.r#test.TempDir = std.r#test.TempDir.with_prefix("bed-tags")?

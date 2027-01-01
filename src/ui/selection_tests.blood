@@ -85,6 +85,90 @@ test "mouse selection is constrained to the panel under the pointer" {
     assert !terminal.attr_has(after.attr, terminal.ATTR_REVERSE)
 }
 
+test "mouse selection copies text from commit diff overlay" {
+    let files: Vec<GitCommitFile> = [
+        GitCommitFile {
+            path: "src/a.blood",
+            status: "M",
+            added: 1u64,
+            deleted: 1u64,
+            patch: "@@ -1 +1 @@\n-old\n+new\n",
+        },
+    ]
+    let content: GitCommitContent = GitCommitContent {
+        files: files,
+        added: 1u64,
+        deleted: 1u64,
+    }
+    let s: State = State {
+        commit_open: true,
+        commit_worktree: true,
+        commit_content: content,
+        ..render_state()
+    }
+    let app = headless(100u16, 24u16)
+    let _ = app.draw { mut v => draw(mut s, mut v) }
+    let id: tui.Id = tui.Id.root().child("commit-details")
+    let .Some(rect) = app.rt.node_inner_rect(id) else {
+        assert false
+        return
+    }
+    let x: u64 = rect.x.to_u64()
+    let y: u64 = rect.y.to_u64()
+    let w: u64 = rect.w.to_u64()
+    let body_top: u64 = y + 2u64
+
+    // Select the "Files changed" summary line.
+    let files_y: u64 = body_top + 2u64
+    let _ = selection_mouse_action(
+        mut app.rt, mut s, terminal.MOUSE_PRESS, 0u8, x.to_u32(), files_y.to_u32(),
+    )
+    assert s.selection_dragging
+    assert s.selection_panel == SELECTION_COMMIT
+    let _ = selection_mouse_action(
+        mut app.rt, mut s, terminal.MOUSE_DRAG, 0u8, (x + w - 1u64).to_u32(), files_y.to_u32(),
+    )
+    let snap: SelectionPaint = selection_paint_of(s)
+    app.rt.paint_with_canvas(
+        0u64,
+        { mut v => draw(mut s, mut v) },
+        |_, _, mut _g| {
+            ()
+        },
+    )
+    paint_selection_highlight(mut app.rt.grid, snap)
+    let _ = app.rt.commit()
+    let styled: terminal.Style = terminal.cell_style(app.rt.grid, x + 1u64, files_y)
+    assert terminal.attr_has(styled.attr, terminal.ATTR_REVERSE)
+    let _ = selection_mouse_action(
+        mut app.rt, mut s, terminal.MOUSE_RELEASE, 0u8, (x + w - 1u64).to_u32(), files_y.to_u32(),
+    )
+    assert !s.selection_dragging
+    assert !s.selection_active
+    assert std.text.contains(s.clipboard_pending, "Files changed")
+    assert s.toast_text == "скопировано"
+
+    // Select a changed diff line ("+new").
+    let plus_y: u64 = body_top + 9u64
+    let _ = selection_mouse_action(
+        mut app.rt, mut s, terminal.MOUSE_PRESS, 0u8, x.to_u32(), plus_y.to_u32(),
+    )
+    let _ = selection_mouse_action(
+        mut app.rt, mut s, terminal.MOUSE_DRAG, 0u8, (x + w - 1u64).to_u32(), plus_y.to_u32(),
+    )
+    let _ = selection_mouse_action(
+        mut app.rt, mut s, terminal.MOUSE_RELEASE, 0u8, (x + w - 1u64).to_u32(), plus_y.to_u32(),
+    )
+    assert std.text.contains(s.clipboard_pending, "+new")
+
+    // Clicking outside the overlay does not select an underlying panel.
+    let _ = selection_mouse_action(
+        mut app.rt, mut s, terminal.MOUSE_PRESS, 0u8, 0u32, 0u32,
+    )
+    assert !s.selection_dragging
+    assert s.selection_panel == SELECTION_NONE
+}
+
 test "copy toast renders compactly in the bottom bar" {
     let s: State = render_state()
     s.selection_begin(SELECTION_EDITOR, 0u64, 0u64, 5u64, 1u64, 0u64, 0u64)

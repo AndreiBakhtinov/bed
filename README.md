@@ -42,7 +42,7 @@ to return to panel selection.
 |---|---|
 | `h` / `←`, `l` / `→` | Select panel (Explorer → Editor → Git, clamped at edges; in Git panel `h` selects History — use `←` to leave it) |
 | `Enter`, `j` | Commit selection and work in that panel |
-| `Shift-Enter` | Open selected Explorer file in centered modal editor (in PANES or Explorer panel mode) |
+| `Shift-Enter` | Open selected Explorer file or Git Changes file in centered modal editor (in PANES or panel mode) |
 | `Ctrl-E` / `Ctrl-G` | Toggle Explorer / Git panel; freed width goes to Editor (works in any main mode, except terminal overlay) |
 | `Tab` / `Shift-Tab` | Cycle keyboard focus between visible panels (Explorer, Editor, Git) |
 | `g g` / `G` | Jump to top / bottom of the focused Explorer or Git panel |
@@ -66,7 +66,8 @@ bottom bar. In the Editor, the line-number/diff gutter is excluded from the copi
 | `l` / `→` | Expand directory, or move to first child (Explorer) |
 | `z` | Toggle collapse/expand all folders (Explorer; works in PANES too, `Z` as well) |
 | `Enter`, `Space` | Toggle directory, or pin/open selected file in Editor (Explorer) |
-| `Shift-Enter` | Open selected file in centered modal editor (`Esc`/`q` close in Normal mode; full Vim editing and `:w`) |
+| `Shift-Enter` | Open selected Explorer file or Git Changes file in centered modal editor (`Esc`/`q` close in Normal mode; full Vim editing and `:w`) |
+| `d` | In Git Changes, open the centered working-tree diff overlay (uncommitted diffs vs `HEAD`) |
 | `Enter` | In Git History, open centered commit-details overlay |
 | `g g` / `G` | Jump to top / bottom |
 | `/` | Search in Explorer (file names) or Git History (tags / commit messages) |
@@ -78,8 +79,9 @@ bottom bar. In the Editor, the line-number/diff gutter is excluded from the copi
 
 ### Git panel
 
-The right-hand Git panel has working-tree **Changes** (`XY path`) on top — sized to their
-content and capped at half the panel — and **History** below fills all remaining vertical space
+The right-hand Git panel has working-tree **Changes** (`XY path`, with right-aligned green/red
+`+N -M` line counters; `bin`/`large` markers for non-text or oversized files) on top — sized to
+their content and capped at half the panel — and **History** below fills all remaining vertical space
 for recent commits reachable from `HEAD`
 (newest first, up to 200 commits; an unborn branch shows `no commits`). History is grouped into
 date sections (`── 2026-01-01 · 3 commits`) with a sticky current-date header while scrolling
@@ -98,6 +100,13 @@ each file's unified patch rendered with old/new line-number gutters, tinted `+`/
 highlighting by file extension, stronger inline highlights on the changed part of paired lines,
 accented hunk headers, and raised file headers with a status-tinted letter (subject to
 binary/large-file and truncation limits).
+Pressing `d` on the Git **Changes** section opens the same centered diff window for
+**uncommitted changes** (working tree vs `HEAD`, including staged and unstaged edits plus
+untracked files as additions); `Enter`/`Space` still opens/pins the selected file in the editor.
+The overlay title shows the current branch, uses the same file summary/diff layout and navigation
+keys, and `r` reloads the worktree diff without closing it. Both commit and working-tree diff
+overlays let you drag with the mouse to select and copy any visible text (file lists, hunks, diff
+lines), and **Files changed** status letters use the usual `A` green / `M` yellow / `D` red colors.
 The diff is loaded only when the window opens, bounded by file/blob/line caps. Metadata,
 message, file statistics and individual file diffs are separated by full-width horizontal rules;
 tags are rendered as bright yellow pills in the metadata and in the history list. Scroll it with `j`/`k`,
@@ -125,8 +134,9 @@ Gutter markers update live while editing (autosaved Normal/Visual edits and on I
 the editor status line shows `+N -M` stats when focused. `]c` / `[c` jump between changed hunks
 with wrap-around. Untracked files (or repositories without `HEAD`) show all lines as added.
 Selecting a changed file in the Git panel previews it in the Editor with these markers; `Enter`
-pins it and focuses the editor. This is the same mental model as Helix: diff information lives
-in the editor gutter rather than a separate modal diff window.
+or `Space` pins it and focuses the editor. This is the same mental model as Helix: live diff
+information lives in the editor gutter, while `d` on the Git Changes section opens a
+commit-style modal overlay with the full unified diffs of all uncommitted changes.
 
 ### LSP and diagnostics
 
@@ -327,8 +337,8 @@ keeps the last preview. `Enter` on the previewed file pins it as the active edit
 moves focus to Editor. A modified buffer is flushed before switching preview; if saving fails the
 preview does not change and the error is shown.
 
-Press `Shift-Enter` on a file in Explorer (including a file search result) to open it for editing
-in a centered modal editor over the whole UI. The modal uses the full Vim key set and editor
+Press `Shift-Enter` on a file in Explorer (including a file search result) or on a changed file in
+Git **Changes** to open it for editing in a centered modal editor over the whole UI. The modal uses the full Vim key set and editor
 features (Insert/Visual/Command modes, `/`-less editor motions, operators, `:w`, autosave, LSP,
 Tree-sitter, folds and diagnostics) in a 4/5-screen window. In Normal mode `Esc` or `q` closes the
 modal (saving pending changes first) and restores the previously active editor, focus and panel

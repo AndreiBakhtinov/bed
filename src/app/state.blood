@@ -72,6 +72,7 @@ pub struct State {
     pub pending_g: bool
     pub list_h: u64
     pub commit_open: bool = false
+    pub commit_worktree: bool = false
     pub commit_detail: GitCommit = GitCommit {}
     pub commit_scroll: u64 = 0u64
     pub commit_viewport_h: u64 = 0u64
@@ -122,6 +123,10 @@ pub fn State.open(root_arg: str) -> State needs { std.sys.Fs } {
     let collapsed: std.Set<str> = all_folder_paths(tree.nodes)
     let visible: Vec<u64> = rebuild_visible(tree.nodes, collapsed)
     let git: GitInfo = load_git(root) ?? unavailable()
+    if git.available {
+        let no_prev: [GitRow] = []
+        attach_worktree_stats(root, mut git.rows, no_prev)
+    }
     State {
         root: root,
         nodes: tree.nodes,
@@ -672,7 +677,9 @@ fn git_status_equal(a: GitInfo, b: GitInfo) -> bool {
     for i in 0..a.rows.len() {
         let ra: GitRow = a.rows[i]
         let rb: GitRow = b.rows[i]
-        if ra.code != rb.code || ra.path != rb.path || ra.tone != rb.tone {
+        if ra.code != rb.code || ra.path != rb.path || ra.tone != rb.tone
+            || ra.stamp_mtime_ns != rb.stamp_mtime_ns || ra.stamp_len != rb.stamp_len
+        {
             return false
         }
     }
@@ -702,6 +709,9 @@ fn git_info_equal(a: GitInfo, b: GitInfo) -> bool {
 /// Keeps the last good snapshot if loading fails so transient Git errors don't blank the panel.
 pub fn State.refresh_git(mut s: State) needs { std.sys.Fs } {
     let fresh: GitInfo = load_git(s.root) ?? unavailable()
+    if fresh.available {
+        attach_worktree_stats(s.root, mut fresh.rows, s.git.rows.view_of())
+    }
     if fresh.available || !s.git.available {
         s.git = fresh
     }
@@ -719,6 +729,9 @@ pub fn State.poll_git(mut s: State) -> bool needs { std.sys.Fs } {
     if git_info_equal(s.git, fresh) {
         return false
     }
+    if fresh.available {
+        attach_worktree_stats(s.root, mut fresh.rows, s.git.rows.view_of())
+    }
     s.git = fresh
     fit_git_selection(mut s)
     reload_git_base(mut s.editor, s.root)
@@ -734,6 +747,9 @@ pub fn State.poll_git_worktree(mut s: State) -> bool needs { std.sys.Fs } {
     }
     if git_status_equal(s.git, fresh) {
         return false
+    }
+    if fresh.available {
+        attach_worktree_stats(s.root, mut fresh.rows, s.git.rows.view_of())
     }
     s.git.available = fresh.available
     s.git.branch = fresh.branch
@@ -771,11 +787,20 @@ pub fn State.toggle_git_section(mut s: State) {
     s.select_git_section(next)
 }
 
+fn clear_commit_layout(mut s: State) {
+    s.commit_file_rows = Vec.new()
+    s.commit_hunk_rows = Vec.new()
+    s.commit_rows = Vec.new()
+    s.commit_spans = Vec.new()
+    s.commit_layout_w = 0u64
+}
+
 /// Opens the centered commit-details overlay for the selected history row and loads its diff.
 pub fn State.open_commit_view(mut s: State) needs { std.sys.Fs } {
     if s.git_history_sel >= s.git.history.len() {
         return
     }
+    s.commit_worktree = false
     s.commit_detail = s.git.history[s.git_history_sel].clone()
     let oid: str = s.commit_detail.oid.clone()
     s.commit_content = load_commit_content(s.root, oid) ?? GitCommitContent {
@@ -787,22 +812,43 @@ pub fn State.open_commit_view(mut s: State) needs { std.sys.Fs } {
     s.commit_viewport_h = 0u64
     s.commit_total_h = 0u64
     s.commit_zoom = false
-    s.commit_file_rows = Vec.new()
-    s.commit_hunk_rows = Vec.new()
-    s.commit_rows = Vec.new()
-    s.commit_spans = Vec.new()
-    s.commit_layout_w = 0u64
+    clear_commit_layout(mut s)
+}
+
+/// Opens the centered working-tree overlay with uncommitted diffs against HEAD.
+pub fn State.open_worktree_view(mut s: State) needs { std.sys.Fs } {
+    s.commit_worktree = true
+    s.commit_detail = GitCommit {}
+    s.commit_content = load_worktree_content(s.root) ?? GitCommitContent {
+        loaded: true,
+        error: "cannot load working tree diff",
+    }
+    s.commit_open = true
+    s.commit_scroll = 0u64
+    s.commit_viewport_h = 0u64
+    s.commit_total_h = 0u64
+    s.commit_zoom = false
+    clear_commit_layout(mut s)
+}
+
+/// Reloads the working-tree diff while the uncommitted-changes overlay is open.
+pub fn State.reload_worktree_view(mut s: State) needs { std.sys.Fs } {
+    if !s.commit_open || !s.commit_worktree {
+        return
+    }
+    s.commit_content = load_worktree_content(s.root) ?? GitCommitContent {
+        loaded: true,
+        error: "cannot load working tree diff",
+    }
+    clear_commit_layout(mut s)
 }
 
 pub fn State.close_commit_view(mut s: State) {
     s.commit_open = false
+    s.commit_worktree = false
     s.commit_scroll = 0u64
     s.commit_zoom = false
-    s.commit_file_rows = Vec.new()
-    s.commit_hunk_rows = Vec.new()
-    s.commit_rows = Vec.new()
-    s.commit_spans = Vec.new()
-    s.commit_layout_w = 0u64
+    clear_commit_layout(mut s)
 }
 
 /// Toggles the commit-details window between its large default and maximized size.
@@ -891,23 +937,38 @@ pub fn State.commit_jump_hunk(mut s: State, next: bool) {
     }
 }
 
-/// Opens the currently selected Explorer file for editing in a centered modal editor overlay.
+/// Opens the selected Explorer file or Git Changes file for editing in a centered modal overlay.
 /// The active editor is swapped into `file_modal_swap` and restored on close.
 pub fn State.open_file_modal_selected(mut s: State) needs { std.sys.Fs } {
-    if !(s.focus is .Explorer) || s.file_modal_open {
+    if s.file_modal_open {
         return
     }
-    let .Some(node_idx) = s.explorer_node_at(s.tree_sel) else {
+    let rel: str = ""
+    if s.focus is .Explorer {
+        let .Some(node_idx) = s.explorer_node_at(s.tree_sel) else {
+            return
+        }
+        if node_idx >= s.nodes.len() {
+            return
+        }
+        let node: Node = s.nodes[node_idx]
+        if node.is_dir {
+            return
+        }
+        rel = node.path.clone()
+    } else if s.focus is .Git {
+        if !(s.git_section is .Changes) || s.git_sel >= s.git.rows.len() {
+            return
+        }
+        let row: GitRow = s.git.rows[s.git_sel]
+        if row.path.len() == 0u64 || row.path.byte(row.path.len() - 1u64) == '/' {
+            return
+        }
+        rel = row.path.clone()
+    } else {
         return
     }
-    if node_idx >= s.nodes.len() {
-        return
-    }
-    let node: Node = s.nodes[node_idx]
-    if node.is_dir {
-        return
-    }
-    let full: str = std.path.join(s.root, node.path)
+    let full: str = std.path.join(s.root, rel)
     if s.editor.loaded && s.editor.buffer.path == full && s.editor.buffer.modified {
         match Buffer.save(mut s.editor.buffer) {
             .Some(msg) => {
@@ -931,7 +992,7 @@ pub fn State.open_file_modal_selected(mut s: State) needs { std.sys.Fs } {
         .None => {
             s.file_modal_open = true
             s.file_modal_path = s.editor.buffer.path.clone()
-            s.file_modal_title = node.path.clone()
+            s.file_modal_title = rel.clone()
             s.file_modal_focus = saved_focus
             s.file_modal_mode = saved_mode
         },

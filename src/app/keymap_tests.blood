@@ -252,6 +252,35 @@ test "git panel c and h go directly to Changes and History" {
     }
 }
 
+test "git changes d opens working tree diff overlay" {
+    provide { std.sys.SystemFs, TreeSitterSys } {
+        let s: State = sample_state()
+        s.mode = .Panel
+        s.focus = .Git
+        s.git_section = .Changes
+        let _ = on_event(mut s, key_event('d'))
+        assert s.commit_open
+        assert s.commit_worktree
+        assert s.commit_content.error.len() > 0u64
+        assert !s.editor.loaded
+        assert s.focus is .Git
+        assert s.mode is .Panel
+
+        s.commit_total_h = 20u64
+        s.commit_viewport_h = 5u64
+        let _ = on_event(mut s, key_event('j'))
+        assert s.commit_scroll == 1u64
+        let _ = on_event(mut s, key_event('r'))
+        assert s.commit_open
+        assert s.commit_worktree
+        let _ = on_event(mut s, key_event('z'))
+        assert s.commit_zoom
+        let _ = on_event(mut s, key_event(terminal.KEY_ESCAPE))
+        assert !s.commit_open
+        assert !s.commit_worktree
+    }
+}
+
 test "commit overlay opens on history Enter and scrolls without moving selection" {
     provide { std.sys.SystemFs, TreeSitterSys } {
         let s: State = sample_state()
@@ -829,6 +858,76 @@ test "shift-enter opens selected explorer file in editable modal overlay" {
         assert !s2.file_modal_open
         assert !s2.editor.loaded
         assert s2.mode is .Panel
+    }
+}
+
+test "shift-enter opens selected git changes file in editable modal overlay" {
+    provide { std.sys.SystemEnv, std.sys.SystemFs, TreeSitterSys } {
+        let td: std.r#test.TempDir = std.r#test.TempDir.with_prefix("bed-git-file-modal")?
+        defer std.r#test.TempDir.close_quiet(move td)
+        let root: str = std.r#test.TempDir.path(td)
+        let path: str = td.join("changed.txt")?
+        std.sys.write_text(path, "line1\nline2\n")?
+        let shift_enter: terminal.Event = terminal.Event.Key {
+            code: terminal.KEY_ENTER,
+            mods: terminal.MOD_SHIFT,
+            kind: terminal.KEY_PRESS,
+        }
+        let rows: Vec<GitRow> = [
+            GitRow { code: " M", path: "changed.txt", tone: TONE_WARN },
+        ]
+
+        let s: State = sample_state()
+        s.root = root.clone()
+        s.git.rows = rows.clone()
+        s.mode = .Panel
+        s.focus = .Git
+        s.git_section = .Changes
+        s.list_h = 20u64
+        let _ = on_event(mut s, shift_enter)
+        assert s.file_modal_open
+        assert s.file_modal_path == path
+        assert s.file_modal_title == "changed.txt"
+        assert s.editor.loaded
+        assert s.editor.buffer.lines[0] == "line1"
+        assert s.focus is .Git
+        assert s.mode is .Panel
+
+        type_keys(mut s, ['i', 'Z', terminal.KEY_ESCAPE])
+        assert s.file_modal_open
+        assert s.editor.buffer.lines[0] == "Zline1"
+        assert std.sys.Fs.read_text(path.clone())? == "Zline1\nline2\n"
+        let _ = on_event(mut s, key_event(terminal.KEY_ESCAPE))
+        assert !s.file_modal_open
+        assert !s.editor.loaded
+        assert s.focus is .Git
+        assert s.mode is .Panel
+
+        let s2: State = sample_state()
+        s2.root = root.clone()
+        s2.git.rows = rows.clone()
+        s2.mode = .Panes
+        s2.focus = .Git
+        s2.git_section = .Changes
+        s2.list_h = 20u64
+        let _ = on_event(mut s2, shift_enter)
+        assert s2.file_modal_open
+        assert s2.editor.loaded
+        assert s2.mode is .Panes
+        assert s2.focus is .Git
+        let _ = on_event(mut s2, key_event('q'))
+        assert !s2.file_modal_open
+        assert s2.mode is .Panes
+
+        let s3: State = sample_state()
+        s3.root = root
+        s3.git.rows = rows
+        s3.mode = .Panel
+        s3.focus = .Git
+        s3.git_section = .History
+        s3.list_h = 20u64
+        let _ = on_event(mut s3, shift_enter)
+        assert !s3.file_modal_open
     }
 }
 

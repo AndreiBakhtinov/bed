@@ -103,10 +103,62 @@ fn draw_git_row<Msg>(mut v: tui.View<Msg>, row: GitRow, selected: bool, th: tui.
     let code_fg: ui.tokens.PackedColor = if selected { th.title.foreground } else { pen.foreground }
     let path_fg: ui.tokens.PackedColor = if selected { th.title.foreground } else { th.text.foreground }
     let path_attrs: u16 = if selected { th.title.attributes } else { th.text.attributes }
-    v.rich(width: .Fill, height: .fixed(1), background: bg) { mut v =>
-        v.span(row.code, tui.Style { foreground: code_fg, attributes: ui.tokens.ATTR_BOLD })
-        v.span(" ")
-        v.span(row.path, tui.Style { foreground: path_fg, attributes: path_attrs })
+    let has_text_stats: bool = row.stats_kind == WORKTREE_STAT_TEXT
+        && (row.added > 0u64 || row.deleted > 0u64)
+    let marker: str = if row.stats_kind == WORKTREE_STAT_BINARY {
+        "bin"
+    } else if row.stats_kind == WORKTREE_STAT_LARGE {
+        "large"
+    } else {
+        ""
+    }
+    if !has_text_stats && marker.len() == 0u64 {
+        v.rich(width: .Fill, height: .fixed(1), background: bg) { mut v =>
+            v.span(row.code, tui.Style { foreground: code_fg, attributes: ui.tokens.ATTR_BOLD })
+            v.span(" ")
+            v.span(row.path, tui.Style { foreground: path_fg, attributes: path_attrs })
+        }
+        return
+    }
+    let add_txt: str = "+${row.added}"
+    let del_txt: str = "-${row.deleted}"
+    let stat_w: u64 = if has_text_stats {
+        add_txt.len() + 1u64 + del_txt.len()
+    } else {
+        marker.len()
+    }
+    v.row(width: .Fill, height: .fixed(1), background: bg, gap: 1) { mut v =>
+        v.rich(width: .Fill, height: .fixed(1), background: bg) { mut v =>
+            v.span(row.code, tui.Style { foreground: code_fg, attributes: ui.tokens.ATTR_BOLD })
+            v.span(" ")
+            v.span(row.path, tui.Style { foreground: path_fg, attributes: path_attrs })
+        }
+        v.rich(width: .fixed(stat_w.to_u16()), height: .fixed(1), background: bg) { mut v =>
+            if has_text_stats {
+                v.span(
+                    add_txt,
+                    tui.Style {
+                        foreground: ui.tokens.PackedColor.hex(0x35bf86u32),
+                        attributes: ui.tokens.ATTR_BOLD,
+                    },
+                )
+                v.span(" ", tui.Style { foreground: th.quiet.foreground, attributes: 0u16 })
+                v.span(
+                    del_txt,
+                    tui.Style {
+                        foreground: ui.tokens.PackedColor.hex(0xf22c86u32),
+                        attributes: ui.tokens.ATTR_BOLD,
+                    },
+                )
+            } else {
+                let mf: ui.tokens.PackedColor = if selected {
+                    th.title.foreground
+                } else {
+                    th.quiet.foreground
+                }
+                v.span(marker, tui.Style { foreground: mf, attributes: th.quiet.attributes })
+            }
+        }
     }
 }
 
@@ -550,7 +602,12 @@ fn draw_hints<Msg>(mut v: tui.View<Msg>, s: State, th: tui.Theme) {
             if s.focus is .Git {
                 draw_hint(mut v, "c/h/↓", "changes/history", th)
                 draw_hint(mut v, "/", "search", th)
-                draw_hint(mut v, "Enter", "commit", th)
+                if s.git_section is .Changes {
+                    draw_hint(mut v, "d", "diff", th)
+                    draw_hint(mut v, "Enter", "open", th)
+                } else {
+                    draw_hint(mut v, "Enter", "commit", th)
+                }
             } else {
                 draw_hint(mut v, "h/l", "fold", th)
                 draw_hint(mut v, "z", "fold all", th)
@@ -590,7 +647,7 @@ fn draw_help<Msg>(mut v: tui.View<Msg>) {
         v.text("Esc panes   j k move   h l fold   z all   / search", foreground: fg)
         v.text("Shift-Enter edit in modal   Esc/q close in Normal   :w save", foreground: fg)
         v.text("Ctrl-E toggle Explorer   Ctrl-G toggle Git   freed space goes to Editor", foreground: fg)
-        v.text("Git: c/h/↓ section  / search  Enter commit", foreground: fg)
+        v.text("Git: c/h/↓ section  / search  d diff  Enter commit  Space open", foreground: fg)
         v.text("g g / G top/end   r refresh   drag to copy   ? help", foreground: fg)
         v.text("EDITOR (Vim)", foreground: fg, bold: true)
         v.text("i a I A o O insert   Esc normal   Tab 4 spaces", foreground: fg)

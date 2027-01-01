@@ -21,6 +21,73 @@ const COMMIT_ROW_ERROR: u8 = 16u8
 const COMMIT_PLUS_RGB: u32 = 0x35bf86u32
 const COMMIT_MINUS_RGB: u32 = 0xf22c86u32
 
+fn commit_stat_digit(b: u8) -> bool {
+    b >= 48u8 && b <= 57u8
+}
+
+fn commit_stat_boundary(b: u8) -> bool {
+    b == 32u8 || b == 40u8
+}
+
+/// Emits summary text while tinting trailing `+N` / `-M` counters in green / red.
+fn emit_commit_stats_text<Msg>(
+    mut v: tui.View<Msg>, text: str, base_fg: ui.tokens.PackedColor, base_attrs: u16,
+) {
+    let n: u64 = text.len()
+    if n == 0u64 {
+        return
+    }
+    let plus: ui.tokens.PackedColor = ui.tokens.PackedColor.hex(COMMIT_PLUS_RGB)
+    let minus: ui.tokens.PackedColor = ui.tokens.PackedColor.hex(COMMIT_MINUS_RGB)
+    let pos: u64 = 0u64
+    let i: u64 = 0u64
+    while i < n {
+        let b: u8 = text.byte(i)
+        let signed: bool = b == 43u8 || b == 45u8
+        let prev_ok: bool = i == 0u64 || commit_stat_boundary(text.byte(i - 1u64))
+        let next_digit: bool = i + 1u64 < n && commit_stat_digit(text.byte(i + 1u64))
+        if signed && prev_ok && next_digit {
+            let j: u64 = i + 2u64
+            while j < n && commit_stat_digit(text.byte(j)) {
+                j += 1u64
+            }
+            if pos < i {
+                v.span(
+                    text[pos..i],
+                    tui.Style { foreground: base_fg, attributes: base_attrs },
+                )
+            }
+            let fg: ui.tokens.PackedColor = if b == 43u8 { plus } else { minus }
+            v.span(
+                text[i..j],
+                tui.Style {
+                    foreground: fg,
+                    attributes: base_attrs | ui.tokens.ATTR_BOLD,
+                },
+            )
+            pos = j
+            i = j
+        } else {
+            i += 1u64
+        }
+    }
+    if pos < n {
+        v.span(
+            text[pos..n],
+            tui.Style { foreground: base_fg, attributes: base_attrs },
+        )
+    }
+}
+
+fn commit_status_color(status: str, th: tui.Theme) -> ui.tokens.PackedColor {
+    match status {
+        "A" => ui.tokens.PackedColor.hex(COMMIT_PLUS_RGB),
+        "D" => ui.tokens.PackedColor.hex(COMMIT_MINUS_RGB),
+        "M" => th.warn.foreground,
+        _ => th.accent.foreground,
+    }
+}
+
 struct CommitRow {
     text: str
     kind: u8
@@ -134,6 +201,22 @@ fn push_file_header_row(
         rows.push(CommitRow {
             text: line[sg.start..sg.end].clone(),
             kind: COMMIT_ROW_FILE_HEADER,
+            first: i == 0u64,
+            status: if i == 0u64 { status.clone() } else { "" },
+        })
+    }
+}
+
+fn push_file_summary_row(
+    mut rows: Vec<CommitRow>, line: str, status: str, width: u64,
+) {
+    let segs: Vec<WrapSeg> = Vec.with_capacity(4u64)
+    wrap_line(line, width, mut segs)
+    for i in 0..segs.len() {
+        let sg: WrapSeg = segs[i]
+        rows.push(CommitRow {
+            text: line[sg.start..sg.end].clone(),
+            kind: COMMIT_ROW_FILE,
             first: i == 0u64,
             status: if i == 0u64 { status.clone() } else { "" },
         })
@@ -423,75 +506,98 @@ fn push_diff_row(
     }
 }
 
-fn build_commit_rows(detail: GitCommit, content: GitCommitContent, width: u64) -> CommitLayout {
+fn build_commit_rows(
+    detail: GitCommit, content: GitCommitContent, width: u64, worktree: bool,
+) -> CommitLayout {
     let rows: Vec<CommitRow> = Vec.new()
     let spans: Vec<HiSpan> = Vec.new()
     let file_rows: Vec<u64> = Vec.new()
     let hunk_rows: Vec<u64> = Vec.new()
-    let oid: str = if detail.oid.len() > 0u64 {
-        detail.oid.clone()
-    } else if detail.hash.len() > 0u64 {
-        detail.hash.clone()
-    } else {
-        "(unknown)"
-    }
-    push_commit_row(mut rows, "commit ${oid}", width, COMMIT_ROW_HASH)
-
-    let author_ident: str = commit_identity(detail.author_name, detail.author_email)
-    push_commit_row(mut rows, "Author: ${author_ident}", width, COMMIT_ROW_META)
-    push_commit_row(
-        mut rows,
-        "AuthorDate: ${commit_date(detail.author_time, detail.author_tz)}",
-        width,
-        COMMIT_ROW_META,
-    )
-
-    let committer_ident: str = commit_identity(detail.committer_name, detail.committer_email)
-    let ident_changed: bool = committer_ident != author_ident
-    let time_changed: bool = detail.committer_time != detail.author_time
-        || detail.committer_tz != detail.author_tz
-    if ident_changed {
-        push_commit_row(mut rows, "Commit: ${committer_ident}", width, COMMIT_ROW_META)
-    }
-    if ident_changed || time_changed {
+    if worktree {
         push_commit_row(
             mut rows,
-            "CommitDate: ${commit_date(detail.committer_time, detail.committer_tz)}",
+            "Working tree diff · uncommitted changes vs HEAD",
+            width,
+            COMMIT_ROW_HASH,
+        )
+        push_commit_divider(mut rows)
+    } else {
+        let oid: str = if detail.oid.len() > 0u64 {
+            detail.oid.clone()
+        } else if detail.hash.len() > 0u64 {
+            detail.hash.clone()
+        } else {
+            "(unknown)"
+        }
+        push_commit_row(mut rows, "commit ${oid}", width, COMMIT_ROW_HASH)
+
+        let author_ident: str = commit_identity(detail.author_name, detail.author_email)
+        push_commit_row(mut rows, "Author: ${author_ident}", width, COMMIT_ROW_META)
+        push_commit_row(
+            mut rows,
+            "AuthorDate: ${commit_date(detail.author_time, detail.author_tz)}",
             width,
             COMMIT_ROW_META,
         )
-    }
-    let parents: str = if detail.parents.len() > 0u64 { detail.parents.clone() } else { "(root)" }
-    push_commit_row(mut rows, "Parents: ${parents}", width, COMMIT_ROW_META)
-    if detail.tags.len() > 0u64 {
-        let tag_line = ""
-        for i in 0..detail.tags.len() {
-            if i > 0u64 { tag_line.push(" ") }
-            tag_line.push(detail.tags[i])
-        }
-        rows.push(CommitRow { text: tag_line, kind: COMMIT_ROW_TAGS })
-    }
-    push_commit_divider(mut rows)
 
-    let raw_msg: str = if detail.message.len() > 0u64 {
-        detail.message.clone()
-    } else {
-        detail.summary.clone()
-    }
-    let msg: str = std.text.trim_end(raw_msg)
-    if msg.len() == 0u64 {
-        push_commit_row(mut rows, "(no message)", width, COMMIT_ROW_MESSAGE)
-    } else {
-        let lines: Vec<str> = std.text.split(msg, "\n")
-        for line in lines {
-            push_commit_row(mut rows, line, width, COMMIT_ROW_MESSAGE)
+        let committer_ident: str = commit_identity(
+            detail.committer_name, detail.committer_email,
+        )
+        let ident_changed: bool = committer_ident != author_ident
+        let time_changed: bool = detail.committer_time != detail.author_time
+            || detail.committer_tz != detail.author_tz
+        if ident_changed {
+            push_commit_row(mut rows, "Commit: ${committer_ident}", width, COMMIT_ROW_META)
         }
+        if ident_changed || time_changed {
+            push_commit_row(
+                mut rows,
+                "CommitDate: ${commit_date(detail.committer_time, detail.committer_tz)}",
+                width,
+                COMMIT_ROW_META,
+            )
+        }
+        let parents: str = if detail.parents.len() > 0u64 {
+            detail.parents.clone()
+        } else {
+            "(root)"
+        }
+        push_commit_row(mut rows, "Parents: ${parents}", width, COMMIT_ROW_META)
+        if detail.tags.len() > 0u64 {
+            let tag_line = ""
+            for i in 0..detail.tags.len() {
+                if i > 0u64 { tag_line.push(" ") }
+                tag_line.push(detail.tags[i])
+            }
+            rows.push(CommitRow { text: tag_line, kind: COMMIT_ROW_TAGS })
+        }
+        push_commit_divider(mut rows)
+
+        let raw_msg: str = if detail.message.len() > 0u64 {
+            detail.message.clone()
+        } else {
+            detail.summary.clone()
+        }
+        let msg: str = std.text.trim_end(raw_msg)
+        if msg.len() == 0u64 {
+            push_commit_row(mut rows, "(no message)", width, COMMIT_ROW_MESSAGE)
+        } else {
+            let lines: Vec<str> = std.text.split(msg, "\n")
+            for line in lines {
+                push_commit_row(mut rows, line, width, COMMIT_ROW_MESSAGE)
+            }
+        }
+        push_commit_divider(mut rows)
     }
-    push_commit_divider(mut rows)
     if content.error.len() > 0u64 {
         push_commit_row(mut rows, "Diff error: ${content.error}", width, COMMIT_ROW_ERROR)
     } else if content.files.len() == 0u64 {
-        push_commit_row(mut rows, "No file changes", width, COMMIT_ROW_META)
+        let empty_text: str = if worktree {
+            "No uncommitted changes"
+        } else {
+            "No file changes"
+        }
+        push_commit_row(mut rows, empty_text, width, COMMIT_ROW_META)
     } else {
         let n_files: u64 = content.files.len()
         let word: str = if n_files == 1u64 { "file" } else { "files" }
@@ -504,7 +610,7 @@ fn build_commit_rows(detail: GitCommit, content: GitCommitContent, width: u64) -
             } else {
                 ""
             }
-            push_commit_row(mut rows, "${f.status} ${f.path}${stats}", width, COMMIT_ROW_FILE)
+            push_file_summary_row(mut rows, "${f.status} ${f.path}${stats}", f.status, width)
         }
         push_commit_divider(mut rows)
         let diff_heading: str = "Diffs · ${n_files} ${word}"
@@ -818,7 +924,9 @@ pub fn draw_commit_overlay<Msg>(mut v: tui.View<Msg>, mut s: State, th: tui.Them
     let inner_h: u64 = if oh.to_u64() > 4u64 { oh.to_u64() - 4u64 } else { 0u64 }
     let body_h: u64 = if inner_h > 2u64 { inner_h - 2u64 } else { 0u64 }
     if s.commit_layout_w != inner_w {
-        let layout: CommitLayout = build_commit_rows(s.commit_detail, s.commit_content, inner_w)
+        let layout: CommitLayout = build_commit_rows(
+            s.commit_detail, s.commit_content, inner_w, s.commit_worktree,
+        )
         s.commit_rows = layout.rows
         s.commit_spans = layout.spans
         s.commit_file_rows = layout.file_rows
@@ -841,14 +949,26 @@ pub fn draw_commit_overlay<Msg>(mut v: tui.View<Msg>, mut s: State, th: tui.Them
     } else {
         "commit"
     }
-    let title: str = "Commit · ${short}"
+    let title: str = if s.commit_worktree {
+        if s.git.branch.len() > 0u64 {
+            "Working tree · ${s.git.branch}"
+        } else {
+            "Working tree"
+        }
+    } else {
+        "Commit · ${short}"
+    }
     let end_line: u64 = if scroll + body_h < row_count { scroll + body_h } else { row_count }
     let progress: str = if row_count > body_h {
         "${scroll + 1u64}-${end_line}/${row_count}"
     } else {
         "${row_count} lines"
     }
-    let hint: str = "${progress} · Esc close · z resize · Tab file · n/p hunk"
+    let hint: str = if s.commit_worktree {
+        "${progress} · Esc close · z resize · Tab/n/p · r reload"
+    } else {
+        "${progress} · Esc close · z resize · Tab file · n/p hunk"
+    }
     v.overlay(
         "commit-details",
         tui.Overlay {
@@ -907,12 +1027,7 @@ pub fn draw_commit_overlay<Msg>(mut v: tui.View<Msg>, mut s: State, th: tui.Them
                     && std.text.starts_with(row.text, "── ")
                 v.rich(width: .Fill, height: .fixed(1), background: th.raised) { mut v =>
                     if can_tint {
-                        let status_color: ui.tokens.PackedColor = match row.status {
-                            "A" => ui.tokens.PackedColor.hex(COMMIT_PLUS_RGB),
-                            "D" => ui.tokens.PackedColor.hex(COMMIT_MINUS_RGB),
-                            "M" => th.warn.foreground,
-                            _ => th.accent.foreground,
-                        }
+                        let status_color: ui.tokens.PackedColor = commit_status_color(row.status, th)
                         v.span(
                             row.text[0u64..prefix_len],
                             tui.Style {
@@ -927,22 +1042,57 @@ pub fn draw_commit_overlay<Msg>(mut v: tui.View<Msg>, mut s: State, th: tui.Them
                                 attributes: ui.tokens.ATTR_BOLD,
                             },
                         )
-                        v.span(
+                        emit_commit_stats_text(
+                            mut v,
                             row.text[prefix_len + 1u64..row.text.len()],
-                            tui.Style {
-                                foreground: th.accent.foreground,
-                                attributes: ui.tokens.ATTR_BOLD,
-                            },
+                            th.accent.foreground,
+                            ui.tokens.ATTR_BOLD,
                         )
                     } else {
-                        v.span(
+                        emit_commit_stats_text(
+                            mut v,
                             row.text,
-                            tui.Style {
-                                foreground: th.accent.foreground,
-                                attributes: ui.tokens.ATTR_BOLD,
-                            },
+                            th.accent.foreground,
+                            ui.tokens.ATTR_BOLD,
                         )
                     }
+                }
+            } else if row.kind == COMMIT_ROW_FILE {
+                let can_tint: bool = row.first && row.status.len() == 1u64
+                    && row.text.len() >= 1u64 && std.text.starts_with(row.text, row.status)
+                v.rich(width: .Fill, height: .fixed(1)) { mut v =>
+                    if can_tint {
+                        let status_color: ui.tokens.PackedColor = commit_status_color(row.status, th)
+                        v.span(
+                            row.text[0u64..1u64],
+                            tui.Style {
+                                foreground: status_color,
+                                attributes: th.title.attributes | ui.tokens.ATTR_BOLD,
+                            },
+                        )
+                        emit_commit_stats_text(
+                            mut v,
+                            row.text[1u64..row.text.len()],
+                            th.accent.foreground,
+                            th.title.attributes,
+                        )
+                    } else {
+                        emit_commit_stats_text(
+                            mut v,
+                            row.text,
+                            th.accent.foreground,
+                            th.title.attributes,
+                        )
+                    }
+                }
+            } else if row.kind == COMMIT_ROW_SECTION {
+                v.rich(width: .Fill, height: .fixed(1)) { mut v =>
+                    emit_commit_stats_text(
+                        mut v,
+                        row.text,
+                        th.ok.foreground,
+                        th.title.attributes,
+                    )
                 }
             } else if row.kind == COMMIT_ROW_DIFF_CTX
                 || row.kind == COMMIT_ROW_DIFF_ADD
