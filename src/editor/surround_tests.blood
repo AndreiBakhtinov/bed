@@ -1,0 +1,87 @@
+/// Surround editing tests: add, delete and replace delimiter pairs.
+namespace bed
+
+fn surround_state(text: str) -> State {
+    let ed: EditorState = EditorState.new()
+    ed.buffer = Buffer.from_text("/project/a.blood", text)
+    ed.loaded = true
+    ed.hl = HighlightState.new("/project/a.blood")
+    State {
+        root: "/project",
+        nodes: Vec.new(),
+        truncated: false,
+        collapsed: std.Set.new(),
+        visible: Vec.new(),
+        tree_sel: 0u64,
+        tree_scroll: 0u64,
+        git: unavailable(),
+        git_sel: 0u64,
+        git_scroll: 0u64,
+        git_history_sel: 0u64,
+        git_history_scroll: 0u64,
+        git_section: .Changes,
+        focus: .Editor,
+        show_help: false,
+        pending_g: false,
+        list_h: 10u64,
+        editor: ed,
+        terminal: TerminalPane.new(),
+    }
+}
+
+fn surround_key(code: u32) -> terminal.Event {
+    terminal.Event.Key { code: code, mods: 0u8, kind: terminal.KEY_PRESS }
+}
+
+fn surround_type(mut s: State, codes: [u32]) needs { std.sys.Fs, TreeSitterSys } {
+    for c in codes {
+        let _ = on_event(mut s, surround_key(c))
+    }
+}
+
+test "surround adds delimiters around word and visual selection" {
+    provide { std.sys.SystemFs, TreeSitterSys } {
+        let s: State = surround_state("abc def")
+        surround_type(mut s, ['m', 's', ')'])
+        assert s.editor.buffer.lines[0] == "(abc) def"
+        assert s.editor.vim_mode is .Normal
+
+        let s2: State = surround_state("abc def")
+        surround_type(mut s2, ['v', 'l', 'l', 'm', 's', ']'])
+        assert s2.editor.buffer.lines[0] == "[abc] def"
+        assert s2.editor.vim_mode is .Normal
+
+        let s3: State = surround_state("abc")
+        surround_type(mut s3, ['m', 'x'])
+        assert s3.editor.buffer.lines[0] == "abc"
+
+        let s4: State = surround_state("abc")
+        surround_type(mut s4, ['m', terminal.KEY_ESCAPE])
+        assert s4.editor.awaiting_match == 0u8
+        assert s4.editor.buffer.lines[0] == "abc"
+    }
+}
+
+test "surround deletes and replaces enclosing pairs" {
+    provide { std.sys.SystemFs, TreeSitterSys } {
+        let s: State = surround_state("say \"hi\" now")
+        s.editor.buffer.cursor_col = 5u64
+        surround_type(mut s, ['m', 'd', '"'])
+        assert s.editor.buffer.lines[0] == "say hi now"
+
+        let s2: State = surround_state("say \"hi\" now")
+        s2.editor.buffer.cursor_col = 5u64
+        surround_type(mut s2, ['m', 'r', '"', '\''])
+        assert s2.editor.buffer.lines[0] == "say 'hi' now"
+
+        let s3: State = surround_state("foo(bar)baz")
+        s3.editor.buffer.cursor_col = 4u64
+        surround_type(mut s3, ['m', 'r', '(', '['])
+        assert s3.editor.buffer.lines[0] == "foo[bar]baz"
+
+        let s4: State = surround_state("foo(bar)baz")
+        s4.editor.buffer.cursor_col = 4u64
+        surround_type(mut s4, ['m', 'd', ')'])
+        assert s4.editor.buffer.lines[0] == "foobarbaz"
+    }
+}

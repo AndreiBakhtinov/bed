@@ -762,7 +762,7 @@ fn repeat_clear(mut e: EditorState) {
 fn editor_has_pending(e: EditorState) -> bool {
     !(e.op is .Idle) || e.awaiting_g || e.awaiting_bracket != 0u8
         || e.awaiting_space || e.awaiting_textobj != 0u8 || e.awaiting_z
-        || e.count > 0u64
+        || e.awaiting_match != 0u8 || e.surround_stage != 0u8 || e.count > 0u64
 }
 
 fn record_editor_key(
@@ -823,6 +823,38 @@ fn handle_editor_key(mut s: State, code: u32, mods: u8) -> tui.Action needs { st
     if s.editor.search_prompt_open {
         return search_prompt_key(mut s, code, mods)
     }
+    if s.editor.awaiting_match != 0u8 {
+        s.editor.awaiting_match = 0u8
+        if code == terminal.KEY_ESCAPE {
+            s.editor.reset_pending()
+            return .Redraw
+        }
+        if code == 's' {
+            s.editor.surround_action = SURROUND_ACTION_ADD
+            s.editor.surround_stage = 1u8
+            return .None
+        }
+        if code == 'd' {
+            s.editor.surround_action = SURROUND_ACTION_DELETE
+            s.editor.surround_stage = 1u8
+            return .None
+        }
+        if code == 'r' {
+            s.editor.surround_action = SURROUND_ACTION_REPLACE
+            s.editor.surround_stage = 1u8
+            return .None
+        }
+        s.editor.reset_pending()
+        return .Redraw
+    }
+    if s.editor.surround_stage != 0u8 {
+        if code == terminal.KEY_ESCAPE {
+            s.editor.reset_pending()
+            return .Redraw
+        }
+        s.surround_key(code)
+        return .Redraw
+    }
     let ctrl: bool = (mods & terminal.MOD_CTRL) != 0
     if s.editor.message.len() > 0u64 {
         s.editor.message = ""
@@ -843,6 +875,10 @@ fn handle_editor_key(mut s: State, code: u32, mods: u8) -> tui.Action needs { st
         s.editor.vim_mode = .Normal
         s.open_search_prompt(code == '/')
         return .Redraw
+    }
+    if plain && search_mode_ok && !editor_has_pending(s.editor) && code == 'm' {
+        s.editor.awaiting_match = 1u8
+        return .None
     }
     match s.editor.vim_mode {
         .Insert => return insert_key(mut s, code, mods),

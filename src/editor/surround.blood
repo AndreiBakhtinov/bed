@@ -1,0 +1,357 @@
+/// Surround editing: add, delete and replace delimiter pairs around a selection or word.
+namespace bed
+
+pub const SURROUND_ACTION_ADD: u8 = 1u8
+pub const SURROUND_ACTION_DELETE: u8 = 2u8
+pub const SURROUND_ACTION_REPLACE: u8 = 3u8
+
+fn surround_scalar(code: u32) -> str {
+    std.text.from_scalar(code)
+}
+
+struct SurroundPair {
+    open: str
+    close: str
+}
+
+fn surround_pair(code: u32) -> Option<SurroundPair> {
+    let s: str = surround_scalar(code)
+    if s.len() == 0u64 {
+        return .None
+    }
+    let b: u8 = s.byte(0u64)
+    if b == '(' || b == ')' {
+        return .Some(SurroundPair { open: "(", close: ")" })
+    }
+    if b == '[' || b == ']' {
+        return .Some(SurroundPair { open: "[", close: "]" })
+    }
+    if b == '{' || b == '}' {
+        return .Some(SurroundPair { open: "{", close: "}" })
+    }
+    if b == '<' || b == '>' {
+        return .Some(SurroundPair { open: "<", close: ">" })
+    }
+    if b == '"' || b == '\'' || b == '`' {
+        return .Some(SurroundPair { open: s.clone(), close: s })
+    }
+    .Some(SurroundPair { open: s.clone(), close: s })
+}
+
+@derive(Copy)
+struct SurroundRange {
+    sr: u64
+    sc: u64
+    er: u64
+    ec: u64
+    linewise: bool
+}
+
+fn surround_visual_range(s: State) -> Option<SurroundRange> {
+    let mode: VimMode = s.editor.vim_mode
+    if !(mode is .Visual) && !(mode is .VisualLine) {
+        return .None
+    }
+    let anchor_row: u64 = s.editor.visual_row
+    let anchor_col: u64 = s.editor.visual_col
+    let cur_row: u64 = s.editor.buffer.cursor_row
+    let cur_col: u64 = s.editor.buffer.cursor_col
+    let (ar, ac, br, bc) = if cur_row < anchor_row
+        || (cur_row == anchor_row && cur_col < anchor_col)
+    {
+        (cur_row, cur_col, anchor_row, anchor_col)
+    } else {
+        (anchor_row, anchor_col, cur_row, cur_col)
+    }
+    if mode is .VisualLine {
+        let ec: u64 = s.editor.buffer.lines[br].len()
+        return .Some(SurroundRange {
+            sr: ar, sc: 0u64, er: br, ec: ec, linewise: true,
+        })
+    }
+    let line: str = s.editor.buffer.lines[br]
+    let ec: u64 = if bc < line.len() { Buffer.next_boundary(line, bc) } else { line.len() }
+    .Some(SurroundRange { sr: ar, sc: ac, er: br, ec: ec, linewise: false })
+}
+
+fn surround_word_range(s: State) -> Option<SurroundRange> {
+    let row: u64 = s.editor.buffer.cursor_row
+    let col: u64 = s.editor.buffer.cursor_col
+    match search_word_at(s.editor.buffer.lines.view_of(), row, col) {
+        .Some((_word, start, end)) => .Some(SurroundRange {
+            sr: row, sc: start, er: row, ec: end, linewise: false,
+        }),
+        .None => {
+            let line: str = s.editor.buffer.lines[row]
+            if line.len() == 0u64 {
+                return .None
+            }
+            let c: u64 = if col >= line.len() { Buffer.last_char_start(line) } else { col }
+            let end: u64 = Buffer.next_boundary(line, c)
+            .Some(SurroundRange { sr: row, sc: c, er: row, ec: end, linewise: false })
+        },
+    }
+}
+
+fn surround_add(mut s: State, pair: SurroundPair) {
+    let range: Option<SurroundRange> = match surround_visual_range(s) {
+        .Some(r) => .Some(r),
+        .None => surround_word_range(s),
+    }
+    let .Some(r) = range else {
+        s.editor.message = "no target for surround"
+        return
+    };
+    let inner: str = Buffer.yank_positions(
+        s.editor.buffer, r.sr, r.sc, r.er, r.ec, r.linewise,
+    )
+    let wrapped = ""
+    wrapped.push(pair.open)
+    wrapped.push(inner)
+    wrapped.push(pair.close)
+    Buffer.replace_range(
+        mut s.editor.buffer, r.sr, r.sc, r.er, r.ec, wrapped,
+    )
+    s.editor.vim_mode = .Normal
+    s.editor.reset_pending()
+}
+
+fn byte_at(line: str, pos: u64) -> u8 {
+    if pos < line.len() { line.byte(pos) } else { 0u8 }
+}
+
+fn find_open_before(line: str, open: u8, col: u64) -> Option<u64> {
+    if line.len() == 0u64 {
+        return .None
+    }
+    let start: u64 = if col < line.len() { col } else if line.len() > 0u64 { line.len() - 1u64 } else { 0u64 }
+    let i: u64 = start
+    while true {
+        if line.byte(i) == open {
+            return .Some(i)
+        }
+        if i == 0u64 {
+            break
+        }
+        i -= 1u64
+    }
+    .None
+}
+
+fn find_close_after(line: str, close: u8, from: u64) -> Option<u64> {
+    let i: u64 = from
+    while i < line.len() {
+        if line.byte(i) == close {
+            return .Some(i)
+        }
+        i += 1u64
+    }
+    .None
+}
+
+fn find_enclosing_in_line(line: str, col: u64, open: u8, close: u8) -> Option<(u64, u64)> {
+    if open == close {
+        if line.len() == 0u64 {
+            return .None
+        }
+        // Cursor on a quote: prefer the pair starting here if another quote follows,
+        // otherwise treat this quote as the closing one.
+        if col < line.len() && line.byte(col) == open {
+            match find_close_after(line, close, col + 1u64) {
+                .Some(r) => return .Some((col, r)),
+                .None => match find_open_before(line, open, if col > 0u64 { col - 1u64 } else { 0u64 }) {
+                    .Some(l) => return .Some((l, col)),
+                    .None => return .None,
+                },
+            }
+        }
+        let .Some(l) = find_open_before(line, open, col) else { return .None }
+        let .Some(r) = find_close_after(line, close, l + 1u64) else { return .None }
+        if r < col {
+            return .None
+        }
+        return .Some((l, r))
+    }
+    let .Some(l) = find_open_before(line, open, col) else { return .None }
+    let start: u64 = if l == col { col + 1u64 } else { col }
+    let .Some(r) = find_close_after(line, close, start) else { return .None }
+    if r <= l {
+        return .None
+    }
+    .Some((l, r))
+}
+
+fn surround_visual_pair(
+    s: State, r: SurroundRange, open_b: u8, close_b: u8,
+) -> Option<(u64, u64, u64, u64, u64)> {
+    // Returns (outer_start_row, outer_start_col, outer_end_row, outer_end_col, inner_start...)
+    // represented as full-span replacement coordinates plus inner range.
+    let lines = s.editor.buffer.lines.view_of()
+    if r.sr >= lines.len() || r.er >= lines.len() {
+        return .None
+    }
+    let start_line: str = lines[r.sr]
+    let end_line: str = lines[r.er]
+    // Case 1: the selection itself starts with the opener and ends with the closer.
+    if r.sr == r.er && r.ec > r.sc + 1u64
+        && byte_at(start_line, r.sc) == open_b
+        && byte_at(start_line, r.ec - 1u64) == close_b
+    {
+        return .Some((r.sr, r.sc, r.er, r.ec, 1u64))
+    }
+    // Case 2: the pair sits immediately outside the selection.
+    let has_before: bool = r.sc > 0u64 && byte_at(start_line, r.sc - 1u64) == open_b
+    let has_after: bool = r.ec < end_line.len() && byte_at(end_line, r.ec) == close_b
+    if has_before && has_after {
+        return .Some((r.sr, r.sc - 1u64, r.er, r.ec + 1u64, 0u64))
+    }
+    .None
+}
+
+fn surround_visual_apply(
+    mut s: State, r: SurroundRange, old: SurroundPair,
+    new: SurroundPair, delete_only: bool,
+) {
+    let ob: u8 = old.open.byte(0u64)
+    let cb: u8 = old.close.byte(0u64)
+    let pair: Option<(u64, u64, u64, u64, u64)> = match r.sr == r.er {
+        true => match surround_visual_pair(s, r, ob, cb) {
+            .Some(p) => .Some(p),
+            .None => .None,
+        },
+        false => {
+            // For multi-line selections only the outside pair case is handled.
+            let start_line: str = s.editor.buffer.lines[r.sr]
+            let end_line: str = s.editor.buffer.lines[r.er]
+            let has_before: bool = r.sc > 0u64 && byte_at(start_line, r.sc - 1u64) == ob
+            let has_after: bool = r.ec < end_line.len() && byte_at(end_line, r.ec) == cb
+            if has_before && has_after {
+                .Some((r.sr, r.sc - 1u64, r.er, r.ec + 1u64, 0u64))
+            } else if r.sc < start_line.len() && byte_at(start_line, r.sc) == ob
+                && r.ec > 0u64 && byte_at(end_line, r.ec - 1u64) == cb
+            {
+                .Some((r.sr, r.sc, r.er, r.ec, 1u64))
+            } else {
+                .None
+            }
+        },
+    }
+    let .Some((osr, osc, oer, oec, inner_offset)) = pair else {
+        s.editor.message = "no surrounding pair found"
+        return
+    };
+    let inner: str = if inner_offset == 1u64 {
+        if r.sr == r.er {
+            let line: str = s.editor.buffer.lines[r.sr]
+            line[r.sc + 1u64..r.ec - 1u64].clone()
+        } else {
+            Buffer.yank_positions(
+                s.editor.buffer, r.sr, r.sc + 1u64, r.er, r.ec - 1u64, false,
+            )
+        }
+    } else {
+        Buffer.yank_positions(
+            s.editor.buffer, r.sr, r.sc, r.er, r.ec, r.linewise,
+        )
+    }
+    let replacement: str = if delete_only {
+        inner
+    } else {
+        let out = new.open.clone()
+        out.push(inner)
+        out.push(new.close)
+        out
+    }
+    Buffer.replace_range(mut s.editor.buffer, osr, osc, oer, oec, replacement)
+    s.editor.vim_mode = .Normal
+    s.editor.reset_pending()
+}
+
+fn surround_normal_apply(
+    mut s: State, old: SurroundPair, new: SurroundPair, delete_only: bool,
+) {
+    let row: u64 = s.editor.buffer.cursor_row
+    let col: u64 = s.editor.buffer.cursor_col
+    let line: str = s.editor.buffer.lines[row]
+    let ob: u8 = old.open.byte(0u64)
+    let cb: u8 = old.close.byte(0u64)
+    let .Some((lp, rp)) = find_enclosing_in_line(line, col, ob, cb) else {
+        s.editor.message = "no surrounding pair found"
+        return
+    };
+    let inner: str = line[lp + 1u64..rp].clone()
+    let replacement: str = if delete_only {
+        inner
+    } else {
+        let out = new.open.clone()
+        out.push(inner)
+        out.push(new.close)
+        out
+    }
+    Buffer.replace_range(mut s.editor.buffer, row, lp, row, rp + 1u64, replacement)
+    s.editor.reset_pending()
+}
+
+fn surround_apply_delimiter(
+    mut s: State, action: u8, code: u32, replace_code: u32,
+) {
+    let selection: bool = s.editor.vim_mode is .Visual || s.editor.vim_mode is .VisualLine
+    if action == SURROUND_ACTION_ADD {
+        let .Some(pair) = surround_pair(code) else {
+            s.editor.message = "unsupported surround delimiter"
+            return
+        }
+        surround_add(mut s, pair)
+        return
+    }
+    let .Some(old) = surround_pair(code) else {
+        s.editor.message = "unsupported surround delimiter"
+        return
+    }
+    let delete_only: bool = action == SURROUND_ACTION_DELETE
+    let new: SurroundPair = if delete_only {
+        SurroundPair { open: old.open.clone(), close: old.close.clone() }
+    } else {
+        let .Some(np) = surround_pair(replace_code) else {
+            s.editor.message = "unsupported surround delimiter"
+            return
+        }
+        np
+    }
+    if selection {
+        match surround_visual_range(s) {
+            .Some(r) => surround_visual_apply(
+                mut s, r, old, new, delete_only,
+            ),
+            .None => s.editor.message = "no selection",
+        }
+    } else {
+        surround_normal_apply(mut s, old, new, delete_only)
+    }
+}
+
+/// Consumes one key in surround mode (after `ms`, `md` or `mr`).
+pub fn State.surround_key(mut s: State, code: u32) {
+    if s.editor.surround_action == 0u8 || s.editor.surround_stage == 0u8 {
+        s.editor.reset_pending()
+        return
+    }
+    if s.editor.surround_action == SURROUND_ACTION_REPLACE
+        && s.editor.surround_stage == 1u8
+    {
+        s.editor.surround_first = code
+        s.editor.surround_stage = 2u8
+        return
+    }
+    let action: u8 = s.editor.surround_action
+    let first: u32 = if s.editor.surround_stage == 2u8 { s.editor.surround_first } else { 0u32 }
+    s.editor.surround_action = 0u8
+    s.editor.surround_stage = 0u8
+    s.editor.awaiting_match = 0u8
+    if action == SURROUND_ACTION_REPLACE {
+        // First key is the old delimiter, current key is the replacement.
+        surround_apply_delimiter(mut s, action, first, code)
+    } else {
+        surround_apply_delimiter(mut s, action, code, code)
+    }
+}

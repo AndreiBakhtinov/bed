@@ -59,6 +59,10 @@ pub struct EditorState {
     pub search_prompt_forward: bool = true,
     pub search_prompt_query: str = "",
     pub search_matches: Vec<SearchMatch> = Vec.new(),
+    pub awaiting_match: u8 = 0u8,
+    pub surround_stage: u8 = 0u8,
+    pub surround_action: u8 = 0u8,
+    pub surround_first: u32 = 0u32,
     pub repeat_scratch: Vec<u32>,
     pub last_change: Vec<u32>,
     pub repeat_changed: bool,
@@ -114,6 +118,10 @@ pub fn EditorState.reset_pending(mut e: EditorState) {
     e.awaiting_space = false
     e.awaiting_textobj = 0u8
     e.awaiting_z = false
+    e.awaiting_match = 0u8
+    e.surround_stage = 0u8
+    e.surround_action = 0u8
+    e.surround_first = 0u32
 }
 
 enum OpenedBuffer {
@@ -169,6 +177,10 @@ fn apply_buffer(mut e: EditorState, move b: Buffer, path: str, preview: bool) {
     e.search_prompt_forward = true
     e.search_prompt_query = ""
     e.search_matches.clear()
+    e.awaiting_match = 0u8
+    e.surround_stage = 0u8
+    e.surround_action = 0u8
+    e.surround_first = 0u32
     e.repeat_scratch.clear()
     e.last_change.clear()
     e.repeat_changed = false
@@ -283,6 +295,10 @@ pub fn EditorState.close(mut e: EditorState) {
     e.search_prompt_forward = true
     e.search_prompt_query = ""
     e.search_matches.clear()
+    e.awaiting_match = 0u8
+    e.surround_stage = 0u8
+    e.surround_action = 0u8
+    e.surround_first = 0u32
     e.repeat_scratch.clear()
     e.last_change.clear()
     e.repeat_changed = false

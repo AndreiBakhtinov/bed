@@ -692,6 +692,7 @@ fn help_column_right<Msg>(mut v: tui.View<Msg>, fg: ui.tokens.PackedColor) {
         help_row(mut v, "dd/cc/yy · x X D C", "Line / char edits", fg)
         help_row(mut v, "p P · u / Ctrl-r", "Paste, undo, redo", fg)
         help_row(mut v, ". · v/V · / ?", "Repeat, visual, search", fg)
+        help_row(mut v, "m s/d/r", "Surround pairs", fg)
         help_heading(mut v, "LSP · AST · COMMANDS", fg)
         help_row(mut v, "K · g d · g r", "Hover, def, refs", fg)
         help_row(mut v, "Space r · g b", "Rename / blame", fg)
