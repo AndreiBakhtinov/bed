@@ -1,0 +1,147 @@
+/// SSH profile parsing, config loading and ssh argv construction tests.
+namespace bed
+
+fn sample_ssh_profile(name: str, host: str, user: str, port: u16) -> SshProfile {
+    SshProfile {
+        name: name.clone(),
+        host: host.clone(),
+        user: user.clone(),
+        port: port,
+        identity: "",
+        options: Vec.new(),
+    }
+}
+
+test "parse ssh profiles keeps valid entries and applies defaults" {
+    let text: str = "{\"profiles\":[{\"name\":\"prod\",\"host\":\"10.0.0.1\",\"user\":\"deploy\"},{\"name\":\"staging\",\"host\":\"staging.example\",\"user\":\"deploy\",\"port\":2222,\"identity\":\"~/.ssh/id_ed25519\",\"options\":[\"-o\",\"ServerAliveInterval=30\"]},{\"name\":\"\",\"host\":\"bad\"},{\"name\":\"badport\",\"host\":\"x\",\"port\":99999}]}"
+    let profiles: Vec<SshProfile> = parse_ssh_profiles(text)?
+    assert profiles.len() == 2u64
+    assert profiles[0].name == "prod"
+    assert profiles[0].host == "10.0.0.1"
+    assert profiles[0].user == "deploy"
+    assert profiles[0].port == 22u16
+    assert profiles[0].identity == ""
+    assert profiles[0].options.len() == 0u64
+    assert profiles[1].name == "staging"
+    assert profiles[1].port == 2222u16
+    assert profiles[1].identity == "~/.ssh/id_ed25519"
+    assert profiles[1].options.len() == 2u64
+    assert profiles[1].options[0] == "-o"
+    assert profiles[1].options[1] == "ServerAliveInterval=30"
+}
+
+test "parse ssh profiles rejects malformed json and accepts top-level arrays" {
+    let top: Vec<SshProfile> = parse_ssh_profiles("[{\"name\":\"dev\",\"host\":\"10.0.0.3\"}]")?
+    assert top.len() == 1u64
+    assert top[0].name == "dev"
+    assert top[0].port == 22u16
+    let bad: bool = try {
+        let _ = parse_ssh_profiles("{\"profiles\": [")?
+        false
+    } catch {
+        std.json.Bad { .. } => true,
+    }
+    assert bad
+}
+
+test "load ssh profiles file reports missing, invalid and valid files" {
+    provide { std.sys.SystemEnv, std.sys.SystemFs } {
+        let td: std.r#test.TempDir = std.r#test.TempDir.with_prefix("bed-ssh")?
+        defer std.r#test.TempDir.close_quiet(move td)
+        let root: str = std.r#test.TempDir.path(td)
+        let missing: SshProfilesLoad = load_ssh_profiles_file(std.path.join(root, "missing.json"))
+        assert missing.profiles.len() == 0u64
+        assert missing.error == ""
+
+        let bad_path: str = std.path.join(root, "bad.json")
+        std.sys.write_text(bad_path.clone(), "not json")?
+        let invalid: SshProfilesLoad = load_ssh_profiles_file(bad_path)
+        assert invalid.profiles.len() == 0u64
+        assert invalid.error.len() > 0u64
+
+        let good_path: str = std.path.join(root, "profiles.json")
+        std.sys.write_text(good_path.clone(), "{\"profiles\":[{\"name\":\"p\",\"host\":\"h\"}]}")?
+        let good: SshProfilesLoad = load_ssh_profiles_file(good_path)
+        assert good.error == ""
+        assert good.profiles.len() == 1u64
+        assert good.profiles[0].name == "p"
+    }
+}
+
+test "ssh connect args include port, identity expansion, options and destination" {
+    let p: SshProfile = SshProfile {
+        name: "dev",
+        host: "10.0.0.3",
+        user: "dev",
+        port: 2222u16,
+        identity: "~/.ssh/id_ed25519",
+        options: ["-o", "ServerAliveInterval=30"],
+    }
+    let args: Vec<str> = ssh_connect_args(p, "/home/tester")
+    assert args.len() == 7u64
+    assert args[0] == "-p"
+    assert args[1] == "2222"
+    assert args[2] == "-i"
+    assert args[3] == "/home/tester/.ssh/id_ed25519"
+    assert args[4] == "-o"
+    assert args[5] == "ServerAliveInterval=30"
+    assert args[6] == "dev@10.0.0.3"
+    assert ssh_profile_endpoint(p) == "dev@10.0.0.3:2222"
+
+    let plain: SshProfile = sample_ssh_profile("prod", "prod-alias", "", 22u16)
+    let plain_args: Vec<str> = ssh_connect_args(plain, "")
+    assert plain_args.len() == 1u64
+    assert plain_args[0] == "prod-alias"
+    assert ssh_profile_endpoint(plain) == "prod-alias:22"
+}
+
+test "encode ssh profiles round-trips through parser" {
+    let profiles: Vec<SshProfile> = [
+        SshProfile { name: "prod", host: "10.0.0.1", user: "deploy", port: 22u16, identity: "", options: Vec.new() },
+        SshProfile {
+            name: "dev \"one\"",
+            host: "10.0.0.3",
+            user: "dev",
+            port: 2222u16,
+            identity: "~/.ssh/id_ed25519",
+            options: ["-o", "ServerAliveInterval=30"],
+        },
+    ]
+    let text: str = encode_ssh_profiles(profiles)
+    let parsed: Vec<SshProfile> = parse_ssh_profiles(text)?
+    assert parsed.len() == 2u64
+    assert parsed[0].name == "prod"
+    assert parsed[0].port == 22u16
+    assert parsed[1].name == "dev \"one\""
+    assert parsed[1].port == 2222u16
+    assert parsed[1].identity == "~/.ssh/id_ed25519"
+    assert parsed[1].options.len() == 2u64
+    assert parsed[1].options[1] == "ServerAliveInterval=30"
+
+    let empty: str = encode_ssh_profiles(Vec.new())
+    let none: Vec<SshProfile> = parse_ssh_profiles(empty)?
+    assert none.len() == 0u64
+}
+
+test "save ssh profiles creates config directory and persists profiles" {
+    provide { std.sys.SystemEnv, std.sys.SystemFs } {
+        let td: std.r#test.TempDir = std.r#test.TempDir.with_prefix("bed-ssh-save")?
+        defer std.r#test.TempDir.close_quiet(move td)
+        let root: str = std.r#test.TempDir.path(td)
+        let path: str = std.path.join(root, "config/bed/ssh_profiles.json")
+        let profiles: Vec<SshProfile> = [
+            SshProfile { name: "prod", host: "10.0.0.1", user: "deploy", port: 22u16, identity: "", options: Vec.new() },
+        ]
+        let err: Option<str> = save_ssh_profiles(path.clone(), profiles)
+        assert err is .None
+        assert std.sys.Fs.exists(path.clone())?
+        let loaded: SshProfilesLoad = load_ssh_profiles_file(path)
+        assert loaded.error == ""
+        assert loaded.profiles.len() == 1u64
+        assert loaded.profiles[0].name == "prod"
+        assert loaded.profiles[0].host == "10.0.0.1"
+
+        let empty_err: Option<str> = save_ssh_profiles("", profiles)
+        assert empty_err is .Some
+    }
+}

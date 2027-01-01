@@ -292,3 +292,286 @@ test "commit overlay opens on history Enter and scrolls without moving selection
         assert !s.commit_open
     }
 }
+
+test "tilde shows sidebar, Alt+digit switches and Ctrl-P manages profiles" {
+    provide { std.sys.SystemFs } {
+        let s: State = sample_state()
+        let profiles: Vec<SshProfile> = [
+            SshProfile { name: "prod", host: "10.0.0.1", user: "deploy", port: 22u16, identity: "", options: Vec.new() },
+            SshProfile { name: "dev", host: "10.0.0.3", user: "dev", port: 2222u16, identity: "", options: Vec.new() },
+        ]
+        s.terminal.set_profiles(move profiles, "")
+        s.terminal.running = true
+
+        let _ = on_event(mut s, key_event('~'))
+        assert s.terminal.open
+        assert !s.terminal.picker_open
+        assert s.terminal.probe_requested
+
+        // Alt+2 switches directly to the first profile; Alt+1 back to local shell.
+        let alt2: terminal.Event = terminal.Event.Key {
+            code: '2',
+            mods: terminal.MOD_ALT,
+            kind: terminal.KEY_PRESS,
+        }
+        let _ = on_event(mut s, alt2)
+        assert !s.terminal.picker_open
+        assert s.terminal.session_chosen
+        assert s.terminal.session_gen == 1u64
+        match s.terminal.active_profile {
+            .Some(ix) => assert ix == 0u64,
+            .None => assert 1u8 == 0u8,
+        }
+        // The host marks a freshly spawned session as running.
+        s.terminal.running = true
+        // Regular keys still go to the active PTY session.
+        let _ = on_event(mut s, key_event('e'))
+        assert std.text.from_utf8_lossy(s.terminal.pending_out.view_of()) == "e"
+        s.terminal.pending_out.clear()
+
+        let alt1: terminal.Event = terminal.Event.Key {
+            code: '1',
+            mods: terminal.MOD_ALT,
+            kind: terminal.KEY_PRESS,
+        }
+        let _ = on_event(mut s, alt1)
+        assert s.terminal.session_gen == 2u64
+        match s.terminal.active_profile {
+            .Some(_) => assert 1u8 == 0u8,
+            .None => assert 1u8 == 1u8,
+        }
+
+        // Ctrl-P opens the picker; j/k navigate, r rechecks, Esc backs to the session.
+        let ctrl_p: terminal.Event = terminal.Event.Key {
+            code: 'p',
+            mods: terminal.MOD_CTRL,
+            kind: terminal.KEY_PRESS,
+        }
+        let _ = on_event(mut s, ctrl_p)
+        assert s.terminal.picker_open
+        assert !s.terminal.picker_initial
+        let _ = on_event(mut s, key_event('j'))
+        assert s.terminal.picker_sel == 1u64
+        let _ = on_event(mut s, key_event('k'))
+        assert s.terminal.picker_sel == 0u64
+        let _ = on_event(mut s, key_event('r'))
+        assert s.terminal.probe_requested
+        let _ = on_event(mut s, key_event(terminal.KEY_ESCAPE))
+        assert s.terminal.open
+        assert !s.terminal.picker_open
+        assert s.terminal.running
+
+        // Alt+3 from the picker switches directly and closes the picker.
+        let _ = on_event(mut s, ctrl_p)
+        assert s.terminal.picker_open
+        let alt3: terminal.Event = terminal.Event.Key {
+            code: '3',
+            mods: terminal.MOD_ALT,
+            kind: terminal.KEY_PRESS,
+        }
+        let _ = on_event(mut s, alt3)
+        assert !s.terminal.picker_open
+        assert s.terminal.session_gen == 3u64
+        match s.terminal.active_profile {
+            .Some(ix) => assert ix == 1u64,
+            .None => assert 1u8 == 0u8,
+        }
+    }
+}
+
+fn type_form_text(mut s: State, text: str) needs { std.sys.Fs } {
+    for i in 0..text.len() {
+        let c: u32 = text.byte(i).to_u32()
+        let _ = on_event(mut s, key_event(c))
+    }
+}
+
+test "ssh picker adds profile and persists config" {
+    provide { std.sys.SystemEnv, std.sys.SystemFs } {
+        let td: std.r#test.TempDir = std.r#test.TempDir.with_prefix("bed-ssh-keymap")?
+        defer std.r#test.TempDir.close_quiet(move td)
+        let root: str = std.r#test.TempDir.path(td)
+        let path: str = std.path.join(root, "config/bed/ssh_profiles.json")
+
+        let s: State = sample_state()
+        let profiles: Vec<SshProfile> = [
+            SshProfile { name: "prod", host: "10.0.0.1", user: "deploy", port: 22u16, identity: "", options: Vec.new() },
+        ]
+        s.terminal.set_profiles(move profiles, "")
+        s.terminal.profiles_path = path.clone()
+        s.terminal.running = true
+        let _ = on_event(mut s, key_event('~'))
+        assert s.terminal.open
+        assert !s.terminal.picker_open
+        let ctrl_p: terminal.Event = terminal.Event.Key {
+            code: 'p',
+            mods: terminal.MOD_CTRL,
+            kind: terminal.KEY_PRESS,
+        }
+        let _ = on_event(mut s, ctrl_p)
+        assert s.terminal.picker_open
+        let _ = on_event(mut s, key_event('a'))
+        assert s.terminal.add_open
+
+        type_form_text(mut s, "dev")
+        let _ = on_event(mut s, key_event(terminal.KEY_TAB))
+        type_form_text(mut s, "10.0.0.9")
+        let _ = on_event(mut s, key_event(terminal.KEY_TAB))
+        type_form_text(mut s, "dev")
+        let _ = on_event(mut s, key_event(terminal.KEY_TAB))
+        let _ = on_event(mut s, key_event(terminal.KEY_ENTER))
+        assert !s.terminal.add_open
+        assert s.terminal.picker_open
+        assert s.terminal.profiles.len() == 2u64
+        assert s.terminal.picker_sel == 2u64
+        assert s.terminal.probe_requested
+
+        let loaded: SshProfilesLoad = load_ssh_profiles_file(path.clone())
+        assert loaded.error == ""
+        assert loaded.profiles.len() == 2u64
+        assert loaded.profiles[1].name == "dev"
+        assert loaded.profiles[1].host == "10.0.0.9"
+        assert loaded.profiles[1].user == "dev"
+        assert loaded.profiles[1].port == 22u16
+
+        // Duplicate names are rejected and leave the saved config untouched.
+        let _ = on_event(mut s, key_event('a'))
+        assert s.terminal.add_open
+        type_form_text(mut s, "prod")
+        let _ = on_event(mut s, key_event(terminal.KEY_TAB))
+        type_form_text(mut s, "10.0.0.10")
+        let _ = on_event(mut s, key_event(terminal.KEY_ENTER))
+        assert s.terminal.add_open
+        assert s.terminal.add_error == "profile already exists"
+        assert s.terminal.profiles.len() == 2u64
+        let still: SshProfilesLoad = load_ssh_profiles_file(path)
+        assert still.profiles.len() == 2u64
+        let _ = on_event(mut s, key_event(terminal.KEY_ESCAPE))
+        assert !s.terminal.add_open
+        assert s.terminal.picker_open
+    }
+}
+
+test "Ctrl-P opens empty picker and allows adding the first profile" {
+    provide { std.sys.SystemEnv, std.sys.SystemFs } {
+        let td: std.r#test.TempDir = std.r#test.TempDir.with_prefix("bed-ssh-first")?
+        defer std.r#test.TempDir.close_quiet(move td)
+        let root: str = std.r#test.TempDir.path(td)
+        let path: str = std.path.join(root, "bed/ssh_profiles.json")
+
+        let s: State = sample_state()
+        s.terminal.profiles_path = path.clone()
+        s.terminal.running = true
+        let _ = on_event(mut s, key_event('~'))
+        assert s.terminal.open
+        assert !s.terminal.picker_open
+        let ctrl_p: terminal.Event = terminal.Event.Key {
+            code: 'p',
+            mods: terminal.MOD_CTRL,
+            kind: terminal.KEY_PRESS,
+        }
+        let _ = on_event(mut s, ctrl_p)
+        assert s.terminal.open
+        assert s.terminal.picker_open
+        assert !s.terminal.picker_initial
+        assert s.terminal.picker_count() == 1u64
+        let _ = on_event(mut s, key_event('a'))
+        assert s.terminal.add_open
+        type_form_text(mut s, "first")
+        let _ = on_event(mut s, key_event(terminal.KEY_TAB))
+        type_form_text(mut s, "10.0.0.20")
+        let _ = on_event(mut s, key_event(terminal.KEY_ENTER))
+        assert !s.terminal.add_open
+        assert s.terminal.profiles.len() == 1u64
+        assert s.terminal.picker_sel == 1u64
+        assert s.terminal.picker_open
+        let loaded: SshProfilesLoad = load_ssh_profiles_file(path)
+        assert loaded.error == ""
+        assert loaded.profiles.len() == 1u64
+        assert loaded.profiles[0].name == "first"
+        assert loaded.profiles[0].host == "10.0.0.20"
+        // Esc closes the Ctrl-P picker back to the running shell.
+        let _ = on_event(mut s, key_event(terminal.KEY_ESCAPE))
+        assert s.terminal.open
+        assert !s.terminal.picker_open
+    }
+}
+
+test "ssh picker edits existing profile and preserves options" {
+    provide { std.sys.SystemEnv, std.sys.SystemFs } {
+        let td: std.r#test.TempDir = std.r#test.TempDir.with_prefix("bed-ssh-edit")?
+        defer std.r#test.TempDir.close_quiet(move td)
+        let root: str = std.r#test.TempDir.path(td)
+        let path: str = std.path.join(root, "config/bed/ssh_profiles.json")
+
+        let s: State = sample_state()
+        let opts: Vec<str> = ["-o", "ServerAliveInterval=30"]
+        let profiles: Vec<SshProfile> = [
+            SshProfile { name: "prod", host: "10.0.0.1", user: "deploy", port: 22u16, identity: "", options: opts },
+            SshProfile { name: "dev", host: "10.0.0.3", user: "dev", port: 2222u16, identity: "", options: Vec.new() },
+        ]
+        s.terminal.set_profiles(move profiles, "")
+        s.terminal.profiles_path = path.clone()
+        // Persist the initial config so saving edits writes a full file.
+        let initial: Vec<SshProfile> = [
+            SshProfile { name: "prod", host: "10.0.0.1", user: "deploy", port: 22u16, identity: "", options: ["-o", "ServerAliveInterval=30"] },
+            SshProfile { name: "dev", host: "10.0.0.3", user: "dev", port: 2222u16, identity: "", options: Vec.new() },
+        ]
+        let save_err: Option<str> = save_ssh_profiles(path.clone(), initial)
+        assert save_err is .None
+
+        s.terminal.running = true
+        let _ = on_event(mut s, key_event('~'))
+        assert s.terminal.open
+        assert !s.terminal.picker_open
+        let ctrl_p: terminal.Event = terminal.Event.Key {
+            code: 'p',
+            mods: terminal.MOD_CTRL,
+            kind: terminal.KEY_PRESS,
+        }
+        let _ = on_event(mut s, ctrl_p)
+        assert s.terminal.picker_open
+        let _ = on_event(mut s, key_event('j'))
+        assert s.terminal.picker_sel == 1u64
+        let _ = on_event(mut s, key_event('e'))
+        assert s.terminal.add_open
+        match s.terminal.add_edit_index {
+            .Some(ix) => assert ix == 0u64,
+            .None => assert 1u8 == 0u8,
+        }
+        assert s.terminal.add_fields[0] == "prod"
+
+        let ctrl_u: terminal.Event = terminal.Event.Key {
+            code: 'u',
+            mods: terminal.MOD_CTRL,
+            kind: terminal.KEY_PRESS,
+        }
+        let _ = on_event(mut s, ctrl_u)
+        type_form_text(mut s, "prod2")
+        let _ = on_event(mut s, key_event(terminal.KEY_TAB))
+        let _ = on_event(mut s, ctrl_u)
+        type_form_text(mut s, "10.0.0.99")
+        let _ = on_event(mut s, key_event(terminal.KEY_ENTER))
+        assert !s.terminal.add_open
+        assert s.terminal.picker_open
+        assert s.terminal.picker_sel == 1u64
+        assert s.terminal.profiles.len() == 2u64
+        assert s.terminal.profiles[0].name == "prod2"
+        assert s.terminal.profiles[0].host == "10.0.0.99"
+        assert s.terminal.profiles[0].user == "deploy"
+        assert s.terminal.profiles[0].port == 22u16
+        assert s.terminal.profiles[0].options.len() == 2u64
+        assert s.terminal.profiles[1].name == "dev"
+        assert s.terminal.probe_requested
+        assert s.terminal.profile_status[0] is .Checking
+
+        let loaded: SshProfilesLoad = load_ssh_profiles_file(path)
+        assert loaded.error == ""
+        assert loaded.profiles.len() == 2u64
+        assert loaded.profiles[0].name == "prod2"
+        assert loaded.profiles[0].host == "10.0.0.99"
+        assert loaded.profiles[0].options.len() == 2u64
+        assert loaded.profiles[0].options[1] == "ServerAliveInterval=30"
+        assert loaded.profiles[1].name == "dev"
+    }
+}

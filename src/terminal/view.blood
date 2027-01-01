@@ -34,6 +34,31 @@ pub fn terminal_content_size(cols: u16, rows: u16) -> (u64, u64) {
     (r, c)
 }
 
+/// Total columns reserved on the right (divider + profile list) when profiles are configured.
+pub fn terminal_sidebar_width(p: TerminalPane, full_cols: u64) -> u64 {
+    if p.profiles.len() == 0u64 || full_cols < 24u64 {
+        return 0u64
+    }
+    let name_w: u64 = picker_name_width(p)
+    let desired: u64 = name_w + 7u64
+    let max_side: u64 = full_cols / 3u64
+    let side: u64 = if desired > max_side { max_side } else { desired }
+    if side < 8u64 { 0u64 } else { side }
+}
+
+/// Terminal emulator/PTY columns after reserving the right-hand profile sidebar.
+pub fn terminal_grid_cols(full_cols: u64, p: TerminalPane) -> u64 {
+    let side: u64 = terminal_sidebar_width(p, full_cols)
+    if side == 0u64 {
+        return full_cols
+    }
+    if full_cols > side + 4u64 {
+        full_cols - side
+    } else {
+        1u64
+    }
+}
+
 @derive(Copy, Eq)
 struct TermPen {
     fg: ui.tokens.PackedColor
@@ -80,12 +105,15 @@ fn cell_text(s: State, row: u64, col: u64) -> str {
     }
 }
 
-fn draw_terminal_row<Msg>(mut v: tui.View<Msg>, s: State, row: u64, default_fg: ui.tokens.PackedColor, default_bg: ui.tokens.PackedColor) {
+fn draw_terminal_row<Msg>(
+    mut v: tui.View<Msg>, s: State, row: u64,
+    default_fg: ui.tokens.PackedColor, default_bg: ui.tokens.PackedColor, width: u64,
+) {
     let cur: vt.Cursor = vt.Terminal.cursor(s.terminal.vt)
     let cursor_visible_mode: bool = vt.Terminal.modes(s.terminal.vt).cursor_visible
     let show_cursor: bool = cur.visible && cursor_visible_mode && cur.row == row
-    let cols: u64 = s.terminal.cols
-    v.rich(width: .Fill, height: .fixed(1), background: default_bg) { mut v =>
+    let cols: u64 = if s.terminal.cols < width { s.terminal.cols } else { width }
+    v.rich(width: .fixed(width.to_u16()), height: .fixed(1), background: default_bg) { mut v =>
         let run = ""
         let pen: TermPen = TermPen { fg: default_fg, bg: default_bg, attrs: 0u16 }
         let has_run: bool = false
@@ -114,13 +142,277 @@ fn draw_terminal_row<Msg>(mut v: tui.View<Msg>, s: State, row: u64, default_fg: 
     }
 }
 
+fn pad_cell(text: str, width: u64) -> str {
+    let out: str = text.clone()
+    while out.len() < width {
+        out.push(" ")
+    }
+    out
+}
+
+fn picker_name_width(p: TerminalPane) -> u64 {
+    let w: u64 = 5u64
+    for i in 0..p.profiles.len() {
+        let n: u64 = p.profiles[i].name.len()
+        if n > w {
+            w = n
+        }
+    }
+    if w > 18u64 { 18u64 } else { w }
+}
+
+fn is_active_pick_index(p: TerminalPane, index: u64) -> bool {
+    match p.active_profile {
+        .None => index == 0u64,
+        .Some(ix) => index == ix + 1u64,
+    }
+}
+
+fn item_status(p: TerminalPane, index: u64) -> SshStatus {
+    if index == 0u64 {
+        return .Reachable
+    }
+    if index - 1u64 < p.profile_status.len() {
+        p.profile_status[index - 1u64]
+    } else {
+        .Unknown
+    }
+}
+
+fn status_glyph(status: SshStatus) -> str {
+    match status {
+        .Reachable => "●",
+        .Unreachable => "○",
+        .Checking => "…",
+        .Unknown => "·",
+    }
+}
+
+fn status_color(th: tui.Theme, status: SshStatus) -> ui.tokens.PackedColor {
+    match status {
+        .Reachable => th.ok.foreground,
+        .Unreachable => th.danger.foreground,
+        .Checking => th.warn.foreground,
+        .Unknown => th.faint.foreground,
+    }
+}
+
+fn item_name(p: TerminalPane, index: u64) -> str {
+    if index == 0u64 {
+        "local"
+    } else {
+        p.profiles[index - 1u64].name.clone()
+    }
+}
+
+fn draw_terminal_picker_row<Msg>(
+    mut v: tui.View<Msg>, s: State, th: tui.Theme, index: u64, width: u64,
+) {
+    let selected: bool = s.terminal.picker_sel == index
+    let bg: ui.tokens.PackedColor = if selected { th.selected } else { th.sunken }
+    let name_w: u64 = picker_name_width(s.terminal)
+    let marker: str = if selected { "▸ " } else { "  " }
+    let is_local: bool = index == 0u64
+    let status: SshStatus = item_status(s.terminal, index)
+    let dot: str = status_glyph(status)
+    let dot_fg: ui.tokens.PackedColor = status_color(th, status)
+    let name: str = item_name(s.terminal, index)
+    let endpoint: str = if is_local {
+        "local shell"
+    } else {
+        ssh_profile_endpoint(s.terminal.profiles[index - 1u64])
+    }
+    let name_fg: ui.tokens.PackedColor = if selected { th.title.foreground } else { th.text.foreground }
+    let endpoint_fg: ui.tokens.PackedColor = if selected { th.title.foreground } else { th.quiet.foreground }
+    let name_attrs: u16 = if selected { th.title.attributes } else { 0u16 }
+    let active_mark: str = if is_active_pick_index(s.terminal, index) { "  active" } else { "" }
+    let name_text: str = pad_cell(name, name_w)
+    v.rich(width: .fixed(width.to_u16()), height: .fixed(1), background: bg) { mut v =>
+        v.span("${marker}${dot} ", tui.Style { foreground: dot_fg, attributes: 0u16 })
+        v.span("${name_text}  ", tui.Style { foreground: name_fg, attributes: name_attrs })
+        v.span(endpoint, tui.Style { foreground: endpoint_fg, attributes: 0u16 })
+        if active_mark.len() > 0u64 {
+            v.span(active_mark, tui.Style { foreground: th.ok.foreground, attributes: 0u16 })
+        }
+    }
+}
+
+fn draw_terminal_picker_row_at<Msg>(
+    mut v: tui.View<Msg>, s: State, th: tui.Theme,
+    default_bg: ui.tokens.PackedColor, row: u64, width: u64,
+) {
+    if row == 0u64 {
+        v.rich(width: .fixed(width.to_u16()), height: .fixed(1), background: th.sunken) { mut v =>
+            v.span("Sessions", tui.Style { foreground: th.title.foreground, attributes: th.title.attributes | ui.tokens.ATTR_BOLD })
+            if s.terminal.profiles_error.len() > 0u64 {
+                v.span("  ${s.terminal.profiles_error}", tui.Style { foreground: th.warn.foreground, attributes: th.warn.attributes })
+            }
+        }
+        return
+    }
+    let rows: u64 = s.terminal.rows
+    let list_h: u64 = if rows > 1u64 { rows - 1u64 } else { 0u64 }
+    if list_h == 0u64 {
+        return
+    }
+    let count: u64 = s.terminal.picker_count()
+    let scroll: u64 = if s.terminal.picker_sel >= list_h { s.terminal.picker_sel - list_h + 1u64 } else { 0u64 }
+    let index: u64 = scroll + (row - 1u64)
+    if index < count {
+        draw_terminal_picker_row(mut v, s, th, index, width)
+    } else {
+        v.rich(width: .fixed(width.to_u16()), height: .fixed(1), background: default_bg) { mut v =>
+            v.span(" ")
+        }
+    }
+}
+
+fn add_form_label(index: u64) -> str {
+    match index {
+        0u64 => "Name",
+        1u64 => "Host",
+        2u64 => "User",
+        3u64 => "Port",
+        _ => "Identity",
+    }
+}
+
+fn draw_terminal_add_form_row_at<Msg>(
+    mut v: tui.View<Msg>, s: State, th: tui.Theme,
+    default_bg: ui.tokens.PackedColor, row: u64, width: u64,
+) {
+    if row == 0u64 {
+        let heading: str = match s.terminal.add_edit_index {
+            .Some(_) => "Edit SSH profile",
+            .None => "New SSH profile",
+        }
+        v.rich(width: .fixed(width.to_u16()), height: .fixed(1), background: th.sunken) { mut v =>
+            v.span(heading, tui.Style { foreground: th.title.foreground, attributes: th.title.attributes | ui.tokens.ATTR_BOLD })
+        }
+        return
+    }
+    let rows: u64 = s.terminal.rows
+    let list_h: u64 = if rows > 1u64 { rows - 1u64 } else { 0u64 }
+    if list_h == 0u64 {
+        return
+    }
+    let error_h: u64 = if s.terminal.add_error.len() > 0u64 { 1u64 } else { 0u64 }
+    let field_space: u64 = if list_h > error_h { list_h - error_h } else { 0u64 }
+    let field_count: u64 = s.terminal.add_fields.len()
+    let scroll: u64 = if s.terminal.add_field >= field_space && field_space > 0u64 {
+        s.terminal.add_field - field_space + 1u64
+    } else {
+        0u64
+    }
+    let slot: u64 = row - 1u64
+    if slot < field_space {
+        let i: u64 = scroll + slot
+        if i < field_count {
+            let selected: bool = s.terminal.add_field == i
+            let bg: ui.tokens.PackedColor = if selected { th.selected } else { default_bg }
+            let label: str = pad_cell(add_form_label(i), 10u64)
+            let value: str = s.terminal.add_fields[i]
+            let label_fg: ui.tokens.PackedColor = if selected { th.title.foreground } else { th.accent.foreground }
+            let value_fg: ui.tokens.PackedColor = if selected { th.title.foreground } else { th.text.foreground }
+            let cursor: str = if selected { "▌" } else { "" }
+            v.rich(width: .fixed(width.to_u16()), height: .fixed(1), background: bg) { mut v =>
+                v.span("  ${label}", tui.Style { foreground: label_fg, attributes: th.title.attributes })
+                v.span(value, tui.Style { foreground: value_fg, attributes: 0u16 })
+                v.span(cursor, tui.Style { foreground: th.accent.foreground, attributes: 0u16 })
+            }
+        } else {
+            v.rich(width: .fixed(width.to_u16()), height: .fixed(1), background: default_bg) { mut v =>
+                v.span(" ")
+            }
+        }
+        return
+    }
+    if error_h > 0u64 && slot == field_space {
+        v.rich(width: .fixed(width.to_u16()), height: .fixed(1), background: default_bg) { mut v =>
+            v.span("  ${s.terminal.add_error}", tui.Style { foreground: th.danger.foreground, attributes: th.danger.attributes })
+        }
+        return
+    }
+    v.rich(width: .fixed(width.to_u16()), height: .fixed(1), background: default_bg) { mut v =>
+        v.span(" ")
+    }
+}
+
+fn draw_terminal_sidebar_row<Msg>(
+    mut v: tui.View<Msg>, s: State, th: tui.Theme,
+    default_bg: ui.tokens.PackedColor, row: u64, width: u64,
+) {
+    if width == 0u64 {
+        return
+    }
+    if row == 0u64 {
+        v.rich(width: .fixed(width.to_u16()), height: .fixed(1), background: th.raised) { mut v =>
+            v.span(" Profiles", tui.Style { foreground: th.title.foreground, attributes: th.title.attributes | ui.tokens.ATTR_BOLD })
+        }
+        return
+    }
+    let rows: u64 = s.terminal.rows
+    let list_h: u64 = if rows > 1u64 { rows - 1u64 } else { 0u64 }
+    let active_idx: u64 = match s.terminal.active_profile {
+        .Some(ix) => ix + 1u64,
+        .None => 0u64,
+    }
+    let scroll: u64 = if active_idx >= list_h && list_h > 0u64 {
+        active_idx - list_h + 1u64
+    } else {
+        0u64
+    }
+    let count: u64 = s.terminal.picker_count()
+    let index: u64 = scroll + (row - 1u64)
+    if list_h == 0u64 || index >= count {
+        v.rich(width: .fixed(width.to_u16()), height: .fixed(1), background: default_bg) { mut v =>
+            v.span(" ")
+        }
+        return
+    }
+    let active: bool = index == active_idx
+    let bg: ui.tokens.PackedColor = if active { th.selected } else { th.sunken }
+    let status: SshStatus = item_status(s.terminal, index)
+    let dot_fg: ui.tokens.PackedColor = status_color(th, status)
+    let name_fg: ui.tokens.PackedColor = if active { th.title.foreground } else { th.text.foreground }
+    let name_attrs: u16 = if active { th.title.attributes } else { 0u16 }
+    let num: u64 = index + 1u64
+    v.rich(width: .fixed(width.to_u16()), height: .fixed(1), background: bg) { mut v =>
+        v.span(" ${num} ", tui.Style { foreground: th.accent.foreground, attributes: 0u16 })
+        v.span(status_glyph(status), tui.Style { foreground: dot_fg, attributes: 0u16 })
+        v.span(" ", tui.Style { foreground: th.text.foreground, attributes: 0u16 })
+        v.span(item_name(s.terminal, index), tui.Style { foreground: name_fg, attributes: name_attrs })
+    }
+}
+
 pub fn draw_terminal_overlay<Msg>(mut v: tui.View<Msg>, s: State, th: tui.Theme) {
     if !s.terminal.open {
         return
     }
     let (ow, oh) = terminal_overlay_size(v.width(), v.height())
+    let inner_cols: u64 = if ow.to_u64() > 2u64 { ow.to_u64() - 2u64 } else { 1u64 }
+    let sidebar_total: u64 = terminal_sidebar_width(s.terminal, inner_cols)
+    let sidebar_content: u64 = if sidebar_total > 1u64 { sidebar_total - 1u64 } else { 0u64 }
+    let left_w: u64 = if s.terminal.cols > 0u64 { s.terminal.cols } else { 1u64 }
     let default_fg: ui.tokens.PackedColor = th.title.foreground
     let default_bg: ui.tokens.PackedColor = th.sunken
+    let title: str = if s.terminal.add_open {
+        match s.terminal.add_edit_index {
+            .Some(_) => "Terminal · edit profile",
+            .None => "Terminal · new profile",
+        }
+    } else {
+        "Terminal · ${s.terminal.active_name()}"
+    }
+    let hint: str = if s.terminal.add_open {
+        "Tab next · Enter save · Esc cancel"
+    } else if s.terminal.picker_open {
+        "a add · e edit · Enter connect · r ping · Esc back"
+    } else if s.terminal.profiles.len() > 0u64 {
+        "Alt+1..9 switch · Ctrl-P manage · Esc hide"
+    } else {
+        "Ctrl-P profiles · Esc hide"
+    }
     v.overlay(
         "terminal",
         tui.Overlay {
@@ -135,16 +427,32 @@ pub fn draw_terminal_overlay<Msg>(mut v: tui.View<Msg>, s: State, th: tui.Theme)
         },
     ) { mut v =>
         v.row_keyed("term-head", width: .Fill, height: .fixed(1), padding: .x(1), background: th.raised) { mut v =>
-            v.text("Terminal", foreground: th.title.foreground, attributes: th.title.attributes, bold: true)
+            v.text(title, foreground: th.title.foreground, attributes: th.title.attributes, bold: true)
             if s.terminal.status.len() > 0u64 {
                 let st: str = "  ${s.terminal.status}"
                 v.text(st, foreground: th.warn.foreground, attributes: th.warn.attributes)
             }
             v.spacer(.Fill, .fixed(1))
-            v.text("Esc hide", foreground: th.quiet.foreground, attributes: th.quiet.attributes)
+            v.text(hint, foreground: th.quiet.foreground, attributes: th.quiet.attributes)
         }
         for row in 0u64..s.terminal.rows {
-            draw_terminal_row(mut v, s, row, default_fg, default_bg)
+            v.row(width: .Fill, height: .fixed(1)) { mut v =>
+                if s.terminal.picker_open {
+                    if s.terminal.add_open {
+                        draw_terminal_add_form_row_at(mut v, s, th, default_bg, row, left_w)
+                    } else {
+                        draw_terminal_picker_row_at(mut v, s, th, default_bg, row, left_w)
+                    }
+                } else {
+                    draw_terminal_row(mut v, s, row, default_fg, default_bg, left_w)
+                }
+                if sidebar_total > 0u64 {
+                    v.rich(width: .fixed(1), height: .fixed(1), background: default_bg) { mut v =>
+                        v.span("│", tui.Style { foreground: th.border_focus, attributes: 0u16 })
+                    }
+                    draw_terminal_sidebar_row(mut v, s, th, default_bg, row, sidebar_content)
+                }
+            }
         }
     }
 }

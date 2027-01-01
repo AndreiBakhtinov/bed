@@ -1,0 +1,14 @@
+{
+  "profiles": [
+    { "name": "prod", "host": "10.0.0.1", "user": "deploy", "port": 22 },
+    { "name": "staging", "host": "10.0.0.2", "user": "deploy", "port": 22 },
+    {
+      "name": "dev",
+      "host": "10.0.0.3",
+      "user": "dev",
+      "port": 2222,
+      "identity": "~/.ssh/id_ed25519",
+      "options": ["-o", "ServerAliveInterval=30"]
+    }
+  ]
+}

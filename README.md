@@ -115,6 +115,55 @@ with the current screen intact.
   `~` hides the exited overlay.
 - Rendering uses the Helix palette for default terminal foreground/background and cell colors.
 
+#### SSH profiles
+
+If `$XDG_CONFIG_HOME/bed/ssh_profiles.json` (or `~/.config/bed/ssh_profiles.json`) contains
+profiles, the terminal overlay shows a persistent **Profiles** sidebar on the right with the local
+shell (`1`) and every SSH profile (`2`, `3`, …):
+
+```json
+{
+  "profiles": [
+    { "name": "prod", "host": "10.0.0.1", "user": "deploy", "port": 22 },
+    { "name": "staging", "host": "10.0.0.2", "user": "deploy" },
+    { "name": "dev", "host": "10.0.0.3", "user": "dev", "port": 2222, "identity": "~/.ssh/id_ed25519",
+      "options": ["-o", "ServerAliveInterval=30"] }
+  ]
+}
+```
+
+Press `Alt+1`/`Alt+2`/`Alt+3`/… to switch directly to that sidebar entry. Every entry (the local
+shell and each SSH profile) keeps its own persistent PTY, emulator screen and input state:
+switching never closes the previous process, background sessions keep running and their output is
+drained into their own scrollback, and switching back restores the screen as you left it.
+Selecting an already-active live session keeps it alive; selecting an exited session reconnects
+it. All sessions are closed only when the application exits. The active row is highlighted and
+the header shows `Terminal · <profile>` or `Terminal · local`; `Esc` hides the overlay without
+killing any session. The sidebar shrinks the PTY grid to the remaining width and stays visible
+while the management picker is open.
+
+`Ctrl-P` opens the session picker for management/navigation even when no profiles exist yet (only
+`local shell` is listed), so the first profile can be created from the UI. In the picker
+`j`/`k` (or arrows) select, `Enter` connects, `r` re-checks reachability, and `Esc`/`~` returns to
+the session. Press `a` to add a new profile: an inline form asks for **Name**, **Host**, **User**,
+**Port** (default `22`) and **Identity**; `Tab`/`Shift-Tab` or `↑`/`↓` move between fields,
+`Ctrl-U` clears a field, `Enter` validates and saves the profile to `ssh_profiles.json`, and `Esc`
+cancels back to the picker. The new row is selected after saving. Press `e` on a selected SSH row
+to edit it: the same form opens prefilled, saving replaces the entry (preserving its `options`),
+and duplicate names are rejected. A ready-made sample config lives at
+`examples/ssh_profiles.example.json` (`mkdir -p ~/.config/bed && cp
+examples/ssh_profiles.example.json ~/.config/bed/ssh_profiles.json`).
+
+Each profile row has a status dot: green `●` when a TCP connect to the SSH port succeeds, red `○`
+when unreachable, and `…` while checking. Probing runs on a background worker thread, never on the
+UI thread: it resolves hosts and opens non-blocking TCP connects concurrently under a shared
+timeout, then closes every socket without sending SSH data or triggering authentication/2FA.
+Statuses are cached after the first check; they are re-probed after adding/editing a profile or on
+demand with `r`. Selecting a profile starts the system `ssh` binary in the PTY
+(`[ssh] [-p port] [-i identity] [options...] [user@]host`); passwords are never stored, and
+keys/ssh-agent/`~/.ssh/config` work as usual. `identity` expands a leading `~` and `options` are
+passed to `ssh` verbatim, so aliases from `~/.ssh/config` can also be used as `host`.
+
 ### File preview while browsing
 
 Moving the Explorer selection over files (`j/k`, `gg/G`, arrows, fold moves) immediately shows the

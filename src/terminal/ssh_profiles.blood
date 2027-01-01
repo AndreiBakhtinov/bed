@@ -1,0 +1,338 @@
+/// SSH connection profiles loaded from `~/.config/bed/ssh_profiles.json`.
+///
+/// Profiles describe remote sessions offered by the terminal overlay alongside the local shell.
+/// No credentials or passwords are stored: connections are delegated to the system `ssh` binary
+/// so keys, ssh-agent and `~/.ssh/config` continue to work as usual.
+namespace bed
+
+@derive(Copy, Eq)
+pub enum SshStatus {
+    Unknown
+    Checking
+    Reachable
+    Unreachable
+}
+
+pub struct SshProfile {
+    pub name: str
+    pub host: str
+    pub user: str
+    pub port: u16
+    pub identity: str
+    pub options: Vec<str>
+}
+
+pub struct SshProfilesLoad {
+    pub profiles: Vec<SshProfile>
+    pub error: str
+}
+
+/// Path to the optional JSON profile list, honoring XDG_CONFIG_HOME via `std.sys.config_dir`.
+pub fn ssh_profiles_path() -> str needs { std.sys.Env } {
+    let base: str = match std.sys.config_dir() {
+        .Some(dir) => dir,
+        .None => return "",
+    }
+    if base.len() == 0u64 {
+        return ""
+    }
+    std.path.join(base, "bed/ssh_profiles.json")
+}
+
+fn parse_profile_node(node: std.json.DocNode) -> Option<SshProfile> {
+    if !node.is_object() {
+        return .None
+    }
+    let name: str = match node.get("name") {
+        .Some(n) => n.as_str() ?? "",
+        .None => "",
+    }
+    let host: str = match node.get("host") {
+        .Some(n) => n.as_str() ?? "",
+        .None => "",
+    }
+    if name.len() == 0u64 || host.len() == 0u64 {
+        return .None
+    }
+    let user: str = match node.get("user") {
+        .Some(n) => n.as_str() ?? "",
+        .None => "",
+    }
+    let identity: str = match node.get("identity") {
+        .Some(n) => n.as_str() ?? "",
+        .None => "",
+    }
+    let port0: Option<u64> = match node.get("port") {
+        .Some(n) => n.as_u64(),
+        .None => .None,
+    }
+    let port: u16 = match port0 {
+        .Some(p) => {
+            if p == 0u64 || p > 65535u64 {
+                return .None
+            }
+            p.to_u16()
+        },
+        .None => 22u16,
+    }
+    let options: Vec<str> = Vec.new()
+    match node.get("options") {
+        .Some(opts) => {
+            if opts.is_array() {
+                let it = opts.elems()
+                while true {
+                    let item_opt: Option<std.json.DocNode> = it.next(opts)
+                    let .Some(item) = item_opt else {
+                        break
+                    }
+                    let arg: str = item.as_str() ?? ""
+                    if arg.len() > 0u64 {
+                        options.push(arg)
+                    }
+                }
+            }
+        },
+        .None => (),
+    }
+    .Some(SshProfile {
+        name: name,
+        host: host,
+        user: user,
+        port: port,
+        identity: identity,
+        options: options,
+    })
+}
+
+/// Parses the JSON profile document. Invalid entries are skipped; valid entries are kept.
+pub fn parse_ssh_profiles(text: str) -> Vec<SshProfile> fails { std.json.Bad } {
+    let doc: std.json.Doc = std.json.Doc.parse(text)?
+    let root: std.json.DocNode = doc.root()
+    let out: Vec<SshProfile> = Vec.new()
+    if root.is_object() {
+        match root.get("profiles") {
+            .Some(list) => {
+                if list.is_array() {
+                    let it = list.elems()
+                    while true {
+                        let item_opt: Option<std.json.DocNode> = it.next(list)
+                        let .Some(item) = item_opt else {
+                            break
+                        }
+                        match parse_profile_node(item) {
+                            .Some(p) => out.push(p),
+                            .None => (),
+                        }
+                    }
+                }
+            },
+            .None => (),
+        }
+    } else if root.is_array() {
+        let it = root.elems()
+        while true {
+            let item_opt: Option<std.json.DocNode> = it.next(root)
+            let .Some(item) = item_opt else {
+                break
+            }
+            match parse_profile_node(item) {
+                .Some(p) => out.push(p),
+                .None => (),
+            }
+        }
+    }
+    out
+}
+
+/// Loads profiles from `path`; missing files are treated as an empty list.
+pub fn load_ssh_profiles_file(path: str) -> SshProfilesLoad needs { std.sys.Fs } {
+    if path.len() == 0u64 {
+        return SshProfilesLoad { profiles: Vec.new(), error: "" }
+    }
+    let exists: bool = try {
+        std.sys.Fs.exists(path)?
+    } catch {
+        std.sys.IoError { .. } => false,
+    }
+    if !exists {
+        return SshProfilesLoad { profiles: Vec.new(), error: "" }
+    }
+    let text: str = try {
+        std.sys.Fs.read_text(path)?
+    } catch {
+        std.sys.IoError { .. } | std.Malformed { .. } => {
+            return SshProfilesLoad { profiles: Vec.new(), error: "cannot read ssh_profiles.json" }
+        },
+    }
+    let parsed: Vec<SshProfile> = try {
+        parse_ssh_profiles(text)?
+    } catch {
+        std.json.Bad { .. } => {
+            return SshProfilesLoad { profiles: Vec.new(), error: "invalid ssh_profiles.json" }
+        },
+    }
+    SshProfilesLoad { profiles: parsed, error: "" }
+}
+
+/// Loads SSH profiles from the user config directory.
+pub fn load_ssh_profiles() -> SshProfilesLoad needs { std.sys.Fs, std.sys.Env } {
+    let path: str = ssh_profiles_path()
+    load_ssh_profiles_file(path)
+}
+
+fn expand_tilde(path: str, home: str) -> str {
+    if home.len() == 0u64 || path.len() == 0u64 || path.byte(0u64) != '~' {
+        return path.clone()
+    }
+    if path.len() == 1u64 {
+        return home.clone()
+    }
+    if path.byte(1u64) == '/' {
+        return "${home}${path[1u64..path.len()]}"
+    }
+    path.clone()
+}
+
+/// Builds the `ssh` argument list (excluding argv[0]) for `profile`.
+pub fn ssh_connect_args(profile: SshProfile, home: str) -> Vec<str> {
+    let args: Vec<str> = Vec.new()
+    if profile.port != 22u16 {
+        args.push("-p")
+        args.push("${profile.port}")
+    }
+    if profile.identity.len() > 0u64 {
+        args.push("-i")
+        args.push(expand_tilde(profile.identity, home))
+    }
+    for i in 0..profile.options.len() {
+        args.push(profile.options[i].clone())
+    }
+    let dest: str = if profile.user.len() > 0u64 {
+        "${profile.user}@${profile.host}"
+    } else {
+        profile.host.clone()
+    }
+    args.push(dest)
+    args
+}
+
+/// Human-readable destination label such as `deploy@10.0.0.1:22`.
+pub fn ssh_profile_endpoint(profile: SshProfile) -> str {
+    let host_part: str = if profile.user.len() > 0u64 {
+        "${profile.user}@${profile.host}"
+    } else {
+        profile.host.clone()
+    }
+    "${host_part}:${profile.port}"
+}
+
+fn push_json_escaped(mut out: str, text: str) {
+    let start: u64 = 0u64
+    let i: u64 = 0u64
+    while i < text.len() {
+        let b: u8 = text.byte(i)
+        if b == 34u8 || b == 92u8 || b == 10u8 || b == 13u8 || b == 9u8 {
+            if start < i {
+                out.push(text[start..i].clone())
+            }
+            if b == 34u8 {
+                out.push("\\\"")
+            } else if b == 92u8 {
+                out.push("\\\\")
+            } else if b == 10u8 {
+                out.push("\\n")
+            } else if b == 13u8 {
+                out.push("\\r")
+            } else {
+                out.push("\\t")
+            }
+            i += 1u64
+            start = i
+        } else {
+            i += 1u64
+        }
+    }
+    if start < text.len() {
+        out.push(text[start..text.len()].clone())
+    }
+}
+
+fn push_json_string(mut out: str, text: str) {
+    out.push("\"")
+    push_json_escaped(mut out, text)
+    out.push("\"")
+}
+
+/// Serializes profiles back into the JSON config format understood by `parse_ssh_profiles`.
+pub fn encode_ssh_profiles(profiles: Vec<SshProfile>) -> str {
+    let out: str = "{\n  \"profiles\": ["
+    if profiles.len() == 0u64 {
+        out.push("]\n}\n")
+        return out
+    }
+    for i in 0..profiles.len() {
+        let p: SshProfile = profiles[i]
+        if i > 0u64 {
+            out.push(",")
+        }
+        out.push("\n    {\n      \"name\": ")
+        push_json_string(mut out, p.name)
+        out.push(",\n      \"host\": ")
+        push_json_string(mut out, p.host)
+        out.push(",\n      \"user\": ")
+        push_json_string(mut out, p.user)
+        out.push(",\n      \"port\": ${p.port}")
+        if p.identity.len() > 0u64 {
+            out.push(",\n      \"identity\": ")
+            push_json_string(mut out, p.identity)
+        }
+        if p.options.len() > 0u64 {
+            out.push(",\n      \"options\": [")
+            for j in 0..p.options.len() {
+                if j > 0u64 {
+                    out.push(", ")
+                }
+                push_json_string(mut out, p.options[j])
+            }
+            out.push("]")
+        }
+        out.push("\n    }")
+    }
+    out.push("\n  ]\n}\n")
+    out
+}
+
+/// Writes profiles to `path`, creating parent directories as needed.
+/// Returns `None` on success or a user-facing error message.
+pub fn save_ssh_profiles(path: str, profiles: Vec<SshProfile>) -> Option<str> needs { std.sys.Fs } {
+    if path.len() == 0u64 {
+        return .Some("no ssh profiles config path")
+    }
+    let parent: str = try {
+        std.path.parent(path)?
+    } catch {
+        std.NotFound { .. } => return .Some("invalid config path"),
+    }
+    if parent.len() > 0u64 && parent != "." && parent != "/" {
+        let made: bool = try {
+            std.sys.Fs.make_dir_all(parent)?
+            true
+        } catch {
+            std.sys.IoError { .. } => false,
+        }
+        if !made {
+            return .Some("cannot create config directory")
+        }
+    }
+    let text: str = encode_ssh_profiles(profiles)
+    let written: bool = try {
+        std.sys.write_text(path, text)?
+        true
+    } catch {
+        std.sys.IoError { .. } => false,
+    }
+    if !written {
+        return .Some("cannot write ssh_profiles.json")
+    }
+    .None
+}

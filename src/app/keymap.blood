@@ -1,6 +1,55 @@
 /// Vim-style key translation from terminal events to state transitions.
 namespace bed
 
+fn is_form_text_code(code: u32) -> bool {
+    code >= 32u32 && code != 127u32 && code <= 0x10FFFFu32
+        && !(code >= 0x80u32 && code <= 0x9Fu32)
+        && !(code >= 0xD800u32 && code <= 0xDFFFu32)
+        && !(code >= 0xE000u32 && code <= 0xF8FFu32)
+}
+
+fn submit_add_profile(mut s: State) needs { std.sys.Fs } {
+    let editing: Option<u64> = s.terminal.add_edit_index
+    let result: AddProfileResult = s.terminal.add_profile_result()
+    let err: str = result.error.clone()
+    match result.profile {
+        .None => {
+            s.terminal.add_error = err
+        },
+        .Some(profile) => {
+            let candidate: Vec<SshProfile> = Vec.new()
+            for i in 0..s.terminal.profiles.len() {
+                let replace: bool = match editing {
+                    .Some(ed) => ed == i,
+                    .None => false,
+                }
+                if replace {
+                    candidate.push(profile.clone())
+                } else {
+                    candidate.push(s.terminal.profiles[i].clone())
+                }
+            }
+            match editing {
+                .None => candidate.push(profile.clone()),
+                .Some(_) => (),
+            }
+            match save_ssh_profiles(s.terminal.profiles_path, candidate) {
+                .Some(msg) => {
+                    s.terminal.add_error = msg
+                },
+                .None => match editing {
+                    .Some(ix) => {
+                        s.terminal.finish_edit_profile(move candidate, ix)
+                    },
+                    .None => {
+                        s.terminal.finish_add_profile(move candidate)
+                    },
+                },
+            }
+        },
+    }
+}
+
 /// Maps one key event to an action. Ctrl-C is left to the TUI runtime for clean exit.
 ///
 /// `Panes` is the default mode: h/l select a panel and Enter activates it. `Panel` binds the
@@ -20,6 +69,106 @@ pub fn on_event(mut s: State, ev: terminal.Event) -> tui.Action needs { std.sys.
         return .None
     }
     if s.terminal.open {
+        let alt_digit: bool = kind != terminal.KEY_RELEASE
+            && (mods & terminal.MOD_ALT) != 0u8
+            && code >= '1' && code <= '9'
+        if alt_digit && (s.terminal.profiles.len() > 0u64 || s.terminal.picker_open) {
+            if !s.terminal.add_open {
+                let item: u64 = (code - '1').to_u64()
+                if item < s.terminal.picker_count() {
+                    s.terminal.switch_to(item)
+                }
+            }
+            return .Redraw
+        }
+        if s.terminal.picker_open {
+            if kind == terminal.KEY_RELEASE {
+                return .None
+            }
+            if s.terminal.add_open {
+                if code == terminal.KEY_ESCAPE {
+                    s.terminal.cancel_add_profile()
+                    return .Redraw
+                }
+                if code == terminal.KEY_TAB {
+                    s.terminal.add_form_next((mods & terminal.MOD_SHIFT) != 0u8)
+                    return .Redraw
+                }
+                if code == terminal.KEY_DOWN {
+                    s.terminal.add_form_next(false)
+                    return .Redraw
+                }
+                if code == terminal.KEY_UP {
+                    s.terminal.add_form_next(true)
+                    return .Redraw
+                }
+                if code == terminal.KEY_BACKSPACE || code == 127u32 {
+                    s.terminal.add_form_backspace()
+                    return .Redraw
+                }
+                if (mods & terminal.MOD_CTRL) != 0u8 && (code == 'u' || code == 'U') {
+                    s.terminal.add_form_clear()
+                    return .Redraw
+                }
+                if code == terminal.KEY_ENTER || code == '\n' {
+                    submit_add_profile(mut s)
+                    return .Redraw
+                }
+                let text_mods: bool = (mods & (terminal.MOD_CTRL | terminal.MOD_ALT | terminal.MOD_SUPER)) != 0u8
+                if !text_mods && is_form_text_code(code) {
+                    s.terminal.add_form_push(std.text.from_scalar(code))
+                    return .Redraw
+                }
+                return .None
+            }
+            if code == 'a' || code == 'A' {
+                s.terminal.begin_add_profile()
+                return .Redraw
+            }
+            if code == 'e' || code == 'E' {
+                if s.terminal.picker_sel > 0u64 {
+                    let index: u64 = s.terminal.picker_sel - 1u64
+                    s.terminal.begin_edit_profile(index)
+                }
+                return .Redraw
+            }
+            if code == terminal.KEY_ESCAPE || code == '~' || code == '`' {
+                s.terminal.close_picker()
+                return .Redraw
+            }
+            if code == 'j' || code == terminal.KEY_DOWN {
+                s.terminal.move_picker(true)
+                return .Redraw
+            }
+            if code == 'k' || code == terminal.KEY_UP {
+                s.terminal.move_picker(false)
+                return .Redraw
+            }
+            if code == 'g' || code == terminal.KEY_HOME {
+                s.terminal.picker_top()
+                return .Redraw
+            }
+            if code == 'G' || code == terminal.KEY_END {
+                s.terminal.picker_bottom()
+                return .Redraw
+            }
+            if code == 'r' || code == 'R' {
+                s.terminal.request_probe()
+                return .Redraw
+            }
+            if code == terminal.KEY_ENTER || code == ' ' {
+                s.terminal.choose_picker()
+                return .Redraw
+            }
+            return .None
+        }
+        if kind != terminal.KEY_RELEASE
+            && (mods & terminal.MOD_CTRL) != 0
+            && (code == 'p' || code == 'P')
+        {
+            s.terminal.open_picker(false)
+            return .Redraw
+        }
         if kind != terminal.KEY_RELEASE && code == terminal.KEY_ESCAPE {
             s.terminal.hide()
             s.refresh()
@@ -195,7 +344,7 @@ pub fn on_event(mut s: State, ev: terminal.Event) -> tui.Action needs { std.sys.
 
 /// Routes bracketed paste bytes to the terminal or the active Insert-mode editor buffer.
 pub fn on_paste(mut s: State, bytes: [u8]) -> tui.Action {
-    if s.terminal.open && s.terminal.running {
+    if s.terminal.open && !s.terminal.picker_open && s.terminal.running {
         let text: str = std.text.from_utf8_lossy(bytes)
         s.terminal.encode_paste(text)
         return .Redraw

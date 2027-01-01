@@ -45,3 +45,299 @@ test "terminal emulator stores fed output and resizes" {
     assert vt.Terminal.rows(p.vt) == 6u64
     assert vt.Terminal.cols(p.vt) == 30u64
 }
+
+fn picker_profiles() -> Vec<SshProfile> {
+    [
+        SshProfile { name: "prod", host: "10.0.0.1", user: "deploy", port: 22u16, identity: "", options: Vec.new() },
+        SshProfile { name: "dev", host: "10.0.0.3", user: "dev", port: 2222u16, identity: "", options: Vec.new() },
+    ]
+}
+
+test "terminal sidebar opens without picker and supports direct/picker switching" {
+    let p: TerminalPane = TerminalPane.new()
+    let profiles: Vec<SshProfile> = picker_profiles()
+    p.set_profiles(move profiles, "")
+    assert p.profile_status.len() == 2u64
+    assert !p.probe_requested
+    assert !p.open
+
+    p.request_open()
+    assert p.open
+    assert !p.picker_open
+    assert p.probe_requested
+    assert p.picker_count() == 3u64
+    assert p.picker_sel == 0u64
+
+    // Alt+2-style direct switch to the first SSH profile bumps session_gen and resets screen.
+    p.switch_to(1u64)
+    assert p.open
+    assert !p.picker_open
+    assert p.session_chosen
+    assert p.session_gen == 1u64
+    assert p.status == "connecting"
+    match p.active_profile {
+        .Some(ix) => assert ix == 0u64,
+        .None => assert 1u8 == 0u8,
+    }
+
+    // Selecting the same live session again does not restart the PTY.
+    p.switch_to(1u64)
+    assert p.session_gen == 1u64
+
+    // Selecting the same exited session queues an explicit reconnect.
+    p.exited = true
+    p.switch_to(1u64)
+    assert p.session_gen == 2u64
+    assert !p.exited
+    assert p.status == "connecting"
+    match p.reconnect_item {
+        .Some(item) => assert item == 1u64,
+        .None => assert 1u8 == 0u8,
+    }
+    // Rapid switch-away/back before the host handles it must not reconnect the live session.
+    p.reconnect_item = .None
+    p.switch_to(0u64)
+    p.switch_to(1u64)
+    match p.reconnect_item {
+        .Some(_) => assert 1u8 == 0u8,
+        .None => assert 1u8 == 1u8,
+    }
+
+    // Alt+1 switches back to the local shell.
+    p.switch_to(0u64)
+    assert p.session_gen == 5u64
+    assert p.active_name() == "local"
+    match p.active_profile {
+        .Some(_) => assert 1u8 == 0u8,
+        .None => assert 1u8 == 1u8,
+    }
+
+    // Ctrl-P-style picker opens on the active row and switching bumps session_gen.
+    p.open_picker(false)
+    assert p.picker_open
+    assert !p.picker_initial
+    assert p.picker_sel == 0u64
+    p.move_picker(true)
+    assert p.picker_sel == 1u64
+    p.move_picker(false)
+    assert p.picker_sel == 0u64
+    p.move_picker(true)
+    p.choose_picker()
+    assert !p.picker_open
+    assert p.session_gen == 6u64
+
+    p.open_picker(false)
+    assert p.picker_sel == 1u64
+    p.move_picker(true)
+    assert p.picker_sel == 2u64
+    p.choose_picker()
+    assert p.session_gen == 7u64
+    match p.active_profile {
+        .Some(ix) => assert ix == 1u64,
+        .None => assert 1u8 == 0u8,
+    }
+    assert p.active_name() == "dev"
+
+    p.request_probe()
+    assert p.probe_requested
+    assert p.profile_status[0] is .Checking
+    assert p.profile_status[1] is .Checking
+}
+
+test "profile form validates fields and handles editing" {
+    let p: TerminalPane = TerminalPane.new()
+    let profiles: Vec<SshProfile> = picker_profiles()
+    p.set_profiles(move profiles, "")
+    p.request_open()
+    p.begin_add_profile()
+    assert p.add_open
+    assert p.add_fields.len() == SSH_PROFILE_FORM_FIELDS
+    assert p.add_fields[3] == "22"
+
+    let empty: AddProfileResult = p.add_profile_result()
+    assert empty.error == "name is required"
+    match empty.profile {
+        .Some(_) => assert 1u8 == 0u8,
+        .None => assert 1u8 == 1u8,
+    }
+
+    p.add_form_push("staging")
+    p.add_form_next(false)
+    assert p.add_field == 1u64
+    p.add_form_push("10.0.0.9")
+    p.add_form_next(false)
+    p.add_form_push("deploy")
+    p.add_form_next(false)
+    p.add_form_clear()
+    p.add_form_push("abc")
+    let bad_port: AddProfileResult = p.add_profile_result()
+    assert bad_port.error == "invalid port"
+    p.add_form_clear()
+    p.add_form_push("99999")
+    let big_port: AddProfileResult = p.add_profile_result()
+    assert big_port.error == "port must be 1-65535"
+    p.add_form_clear()
+    p.add_form_push("2222")
+    p.add_form_next(false)
+    p.add_form_push("~/.ssh/id")
+    p.add_form_backspace()
+    assert p.add_fields[4] == "~/.ssh/i"
+    p.add_form_push("d_ed25519")
+    let good: AddProfileResult = p.add_profile_result()
+    assert good.error == ""
+    match good.profile {
+        .Some(profile) => {
+            assert profile.name == "staging"
+            assert profile.host == "10.0.0.9"
+            assert profile.user == "deploy"
+            assert profile.port == 2222u16
+            assert profile.identity == "~/.ssh/id_ed25519"
+        },
+        .None => assert 1u8 == 0u8,
+    }
+
+    assert p.add_field == 4u64
+    p.add_form_next(true)
+    assert p.add_field == 3u64
+    p.add_form_next(true)
+    assert p.add_field == 2u64
+    p.add_form_next(true)
+    assert p.add_field == 1u64
+    p.add_form_next(true)
+    assert p.add_field == 0u64
+    p.add_form_next(true)
+    assert p.add_field == 4u64
+    p.add_form_next(false)
+    assert p.add_field == 0u64
+    p.add_form_clear()
+    p.add_form_push("prod")
+    let dup: AddProfileResult = p.add_profile_result()
+    assert dup.error == "profile already exists"
+    p.cancel_add_profile()
+    assert !p.add_open
+    assert p.picker_open
+}
+
+test "profile form edits existing profile and preserves options" {
+    let p: TerminalPane = TerminalPane.new()
+    let opts: Vec<str> = ["-o", "ServerAliveInterval=30"]
+    let profiles: Vec<SshProfile> = [
+        SshProfile { name: "prod", host: "10.0.0.1", user: "deploy", port: 22u16, identity: "~/.ssh/id_ed25519", options: opts },
+        SshProfile { name: "dev", host: "10.0.0.3", user: "dev", port: 2222u16, identity: "", options: Vec.new() },
+    ]
+    p.set_profiles(move profiles, "")
+    p.request_open()
+    p.begin_edit_profile(0u64)
+    assert p.add_open
+    assert p.picker_open
+    match p.add_edit_index {
+        .Some(ix) => assert ix == 0u64,
+        .None => assert 1u8 == 0u8,
+    }
+    assert p.add_fields[0] == "prod"
+    assert p.add_fields[1] == "10.0.0.1"
+    assert p.add_fields[2] == "deploy"
+    assert p.add_fields[3] == "22"
+    assert p.add_fields[4] == "~/.ssh/id_ed25519"
+
+    // Keeping the same name is allowed; existing options are preserved.
+    let same: AddProfileResult = p.add_profile_result()
+    assert same.error == ""
+    match same.profile {
+        .Some(profile) => {
+            assert profile.name == "prod"
+            assert profile.port == 22u16
+            assert profile.identity == "~/.ssh/id_ed25519"
+            assert profile.options.len() == 2u64
+            assert profile.options[1] == "ServerAliveInterval=30"
+        },
+        .None => assert 1u8 == 0u8,
+    }
+
+    // Renaming to another existing profile is still rejected.
+    p.add_fields[0] = "dev"
+    let dup: AddProfileResult = p.add_profile_result()
+    assert dup.error == "profile already exists"
+
+    p.add_fields[0] = "prod2"
+    p.add_fields[1] = "10.0.0.99"
+    let changed: AddProfileResult = p.add_profile_result()
+    assert changed.error == ""
+    match changed.profile {
+        .Some(profile) => {
+            assert profile.name == "prod2"
+            assert profile.host == "10.0.0.99"
+            assert profile.options.len() == 2u64
+        },
+        .None => assert 1u8 == 0u8,
+    }
+    p.cancel_add_profile()
+    assert !p.add_open
+    match p.add_edit_index {
+        .Some(_) => assert 1u8 == 0u8,
+        .None => assert 1u8 == 1u8,
+    }
+}
+
+test "terminal switching preserves per-profile screen, input and status" {
+    let p: TerminalPane = TerminalPane.new()
+    let profiles: Vec<SshProfile> = picker_profiles()
+    p.set_profiles(move profiles, "")
+    p.request_open()
+    p.resize_grid(4u64, 30u64)
+    p.running = true
+    p.feed("local")
+    p.pending_out.push_str("queued-local")
+
+    // First switch to prod creates a fresh session; local state is saved.
+    p.switch_to(1u64)
+    assert p.session_gen == 1u64
+    assert vt.Terminal.row_text(p.vt, 0u64) == ""
+    assert p.pending_out.len() == 0u64
+    p.running = true
+    p.status = ""
+    p.feed("prod")
+    p.pending_out.push_str("queued-prod")
+
+    // Switch to dev, then back to local: local screen and input survive.
+    p.switch_to(2u64)
+    assert p.session_gen == 2u64
+    p.running = true
+    p.feed("dev")
+    p.switch_to(0u64)
+    assert p.session_gen == 3u64
+    assert vt.Terminal.row_text(p.vt, 0u64) == "local"
+    assert std.text.from_utf8_lossy(p.pending_out.view_of()) == "queued-local"
+    assert p.running
+
+    // Background output for prod is buffered in its own emulator.
+    p.feed_session(1u64, std.bytes.of_str("!"))
+    p.switch_to(1u64)
+    assert p.session_gen == 4u64
+    assert vt.Terminal.row_text(p.vt, 0u64) == "prod!"
+    assert std.text.from_utf8_lossy(p.pending_out.view_of()) == "queued-prod"
+
+    // Background exit status is preserved and switching back to it stays exited.
+    p.switch_to(0u64)
+    p.mark_session_exited(1u64, "exited")
+    p.switch_to(1u64)
+    assert p.exited
+    assert !p.running
+    assert p.status == "exited"
+}
+
+test "terminal feed queues emulator replies for active and background sessions" {
+    let p: TerminalPane = TerminalPane.new()
+    p.resize_grid(4u64, 20u64)
+    p.feed("\x1b[c\x1b[5n")
+    let active_replies: std.bytes.Bytes = p.take_session_replies(0u64)
+    assert std.text.from_utf8_lossy(active_replies.view_of()) == "\x1b[?62;22c\x1b[0n"
+
+    let profiles: Vec<SshProfile> = picker_profiles()
+    p.set_profiles(move profiles, "")
+    p.request_open()
+    p.switch_to(1u64)
+    p.feed_session(0u64, std.bytes.of_str("\x1b[5n"))
+    let bg_replies: std.bytes.Bytes = p.take_session_replies(0u64)
+    assert std.text.from_utf8_lossy(bg_replies.view_of()) == "\x1b[0n"
+}

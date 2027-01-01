@@ -5,6 +5,14 @@
 /// to the PTY.
 namespace bed
 
+pub struct TerminalSession {
+    pub vt: vt.Terminal,
+    pub pending_out: std.bytes.Bytes,
+    pub running: bool,
+    pub exited: bool,
+    pub status: str,
+}
+
 pub struct TerminalPane {
     pub open: bool,
     pub running: bool,
@@ -14,6 +22,27 @@ pub struct TerminalPane {
     pub rows: u64,
     pub vt: vt.Terminal,
     pub pending_out: std.bytes.Bytes,
+    pub profiles: Vec<SshProfile>,
+    pub profile_status: Vec<SshStatus>,
+    pub active_profile: Option<u64>,
+    pub picker_open: bool,
+    pub picker_initial: bool,
+    pub picker_sel: u64,
+    pub session_chosen: bool,
+    pub session_gen: u64,
+    pub probe_requested: bool,
+    pub probe_serial: u64,
+    pub probe_inflight: bool,
+    pub probe_checked: bool,
+    pub profiles_error: str,
+    pub profiles_path: str,
+    pub add_open: bool,
+    pub add_field: u64,
+    pub add_fields: Vec<str>,
+    pub add_error: str,
+    pub add_edit_index: Option<u64>,
+    pub reconnect_item: Option<u64>,
+    pub sessions: Vec<Option<TerminalSession>>,
 }
 
 pub fn TerminalPane.new() -> TerminalPane {
@@ -26,17 +55,552 @@ pub fn TerminalPane.new() -> TerminalPane {
         rows: 17u64,
         vt: vt.Terminal.new(17u64, 78u64),
         pending_out: std.bytes.Bytes.with_capacity(64u64),
+        profiles: Vec.new(),
+        profile_status: Vec.new(),
+        active_profile: .None,
+        picker_open: false,
+        picker_initial: false,
+        picker_sel: 0u64,
+        session_chosen: false,
+        session_gen: 0u64,
+        probe_requested: false,
+        probe_serial: 0u64,
+        probe_inflight: false,
+        probe_checked: false,
+        profiles_error: "",
+        profiles_path: "",
+        add_open: false,
+        add_field: 0u64,
+        add_fields: Vec.new(),
+        add_error: "",
+        add_edit_index: .None,
+        reconnect_item: .None,
+        sessions: Vec.new(),
     }
 }
 
-/// Shows the terminal overlay; the shell process stays alive across toggles.
+pub const SSH_PROFILE_FORM_FIELDS: u64 = 5u64
+
+pub struct AddProfileResult {
+    pub profile: Option<SshProfile>
+    pub error: str
+}
+
+/// Installs loaded SSH profiles into the terminal pane.
+pub fn TerminalPane.set_profiles(
+    mut p: TerminalPane, move profiles: Vec<SshProfile>, error: str,
+) {
+    p.profiles = profiles
+    p.profile_status = Vec.new()
+    for _ in 0..p.profiles.len() {
+        p.profile_status.push(.Checking)
+    }
+    p.profiles_error = error.clone()
+    p.probe_serial = 0u64
+    p.probe_requested = false
+    p.probe_inflight = false
+    p.probe_checked = false
+    p.reconnect_item = .None
+    p.sessions = Vec.new()
+}
+
+/// Queues a background reachability probe for the current profile list.
+pub fn TerminalPane.queue_probe(mut p: TerminalPane) {
+    if p.profiles.len() == 0u64 {
+        return
+    }
+    p.probe_serial += 1u64
+    p.probe_requested = true
+    p.probe_checked = false
+}
+
+/// Number of rows offered by the session picker: local shell first, then SSH profiles.
+pub fn TerminalPane.picker_count(p: TerminalPane) -> u64 {
+    p.profiles.len() + 1u64
+}
+
+fn clamp_picker_selection(mut p: TerminalPane) {
+    let n: u64 = p.picker_count()
+    if n == 0u64 {
+        p.picker_sel = 0u64
+    } else if p.picker_sel >= n {
+        p.picker_sel = n - 1u64
+    }
+}
+
+/// Opens the session picker; on first open the selected row starts on the active session.
+pub fn TerminalPane.open_picker(mut p: TerminalPane, initial: bool) {
+    p.picker_open = true
+    p.picker_initial = initial
+    p.picker_sel = match p.active_profile {
+        .Some(ix) => ix + 1u64,
+        .None => 0u64,
+    }
+    clamp_picker_selection(mut p)
+    if p.profiles.len() > 0u64 && !p.probe_checked && !p.probe_inflight {
+        p.queue_probe()
+    }
+}
+
+/// Closes the session picker without changing the active session.
+pub fn TerminalPane.close_picker(mut p: TerminalPane) {
+    p.picker_open = false
+    p.picker_initial = false
+}
+
+/// Moves the picker selection one row up or down, clamped to the list.
+pub fn TerminalPane.move_picker(mut p: TerminalPane, down: bool) {
+    if !p.picker_open {
+        return
+    }
+    let n: u64 = p.picker_count()
+    if n == 0u64 {
+        return
+    }
+    if down {
+        if p.picker_sel + 1u64 < n {
+            p.picker_sel += 1u64
+        }
+    } else if p.picker_sel > 0u64 {
+        p.picker_sel -= 1u64
+    }
+}
+
+pub fn TerminalPane.picker_top(mut p: TerminalPane) {
+    if p.picker_open {
+        p.picker_sel = 0u64
+    }
+}
+
+pub fn TerminalPane.picker_bottom(mut p: TerminalPane) {
+    if p.picker_open {
+        let n: u64 = p.picker_count()
+        if n > 0u64 {
+            p.picker_sel = n - 1u64
+        }
+    }
+}
+
+/// Marks all SSH profiles for a fresh reachability probe.
+pub fn TerminalPane.request_probe(mut p: TerminalPane) {
+    for i in 0..p.profile_status.len() {
+        p.profile_status[i] = .Checking
+    }
+    if p.profiles.len() > 0u64 {
+        p.queue_probe()
+    }
+}
+
+/// Sidebar/picker item index of the active session: 0 = local shell, 1.. = profiles.
+pub fn TerminalPane.active_item(p: TerminalPane) -> u64 {
+    match p.active_profile {
+        .Some(ix) => ix + 1u64,
+        .None => 0u64,
+    }
+}
+
+pub fn TerminalPane.ensure_session_slots(mut p: TerminalPane) {
+    let need: u64 = p.picker_count()
+    if p.sessions.len() < need {
+        p.sessions.reserve(need - p.sessions.len())
+        while p.sessions.len() < need {
+            p.sessions.push(.None)
+        }
+    }
+}
+
+pub fn TerminalPane.take_saved_session(mut p: TerminalPane, item: u64) -> Option<TerminalSession> {
+    if item >= p.sessions.len() {
+        return .None
+    }
+    std.mem.replace<Option<TerminalSession>>(mut p.sessions[item], .None)
+}
+
+/// Feeds PTY bytes into the active or a background session's emulator.
+pub fn TerminalPane.feed_session(mut p: TerminalPane, item: u64, bytes: [u8]) {
+    if item == p.active_item() {
+        p.feed(bytes)
+        return
+    }
+    let taken: Option<TerminalSession> = p.take_saved_session(item)
+    match taken {
+        .Some(sess) => {
+            vt.Terminal.feed(mut sess.vt, bytes)
+            p.sessions[item] = .Some(sess)
+        },
+        .None => (),
+    }
+}
+
+
+/// Drains terminal query replies queued by `vt.Terminal.feed` for the active or a background
+/// session so the host can write them back to that session's PTY.
+pub fn TerminalPane.take_session_replies(mut p: TerminalPane, item: u64) -> std.bytes.Bytes {
+    let replies: std.bytes.Bytes = std.bytes.Bytes.with_capacity(64u64)
+    let events: Vec<vt.Event> = Vec.new()
+    if item == p.active_item() {
+        vt.Terminal.drain_events(mut p.vt, mut events)
+    } else {
+        let taken: Option<TerminalSession> = p.take_saved_session(item)
+        match taken {
+            .Some(sess) => {
+                vt.Terminal.drain_events(mut sess.vt, mut events)
+                p.sessions[item] = .Some(sess)
+            },
+            .None => return replies,
+        }
+    }
+    for ev in move events {
+        match ev {
+            .Reply(bytes) => replies.push_bytes(bytes.view_of()),
+            _ => (),
+        }
+    }
+    replies
+}
+
+/// Marks the active or a background session as exited.
+pub fn TerminalPane.mark_session_exited(mut p: TerminalPane, item: u64, status: str) {
+    if item == p.active_item() {
+        p.running = false
+        p.exited = true
+        p.status = status.clone()
+        return
+    }
+    let taken: Option<TerminalSession> = p.take_saved_session(item)
+    match taken {
+        .Some(sess) => {
+            sess.running = false
+            sess.exited = true
+            sess.status = status.clone()
+            p.sessions[item] = .Some(sess)
+        },
+        .None => (),
+    }
+}
+
+/// Switches directly to list item `item` (0 = local shell, 1.. = profiles) and requests a PTY
+/// restart when the active session changes.
+pub fn TerminalPane.switch_to(mut p: TerminalPane, item: u64) {
+    if item >= p.picker_count() {
+        return
+    }
+    let old_item: u64 = p.active_item()
+    let next_profile: Option<u64> = if item == 0u64 {
+        .None
+    } else {
+        .Some(item - 1u64)
+    }
+    let same_item: bool = old_item == item
+    let reconnect: bool = same_item && p.exited
+    p.picker_open = false
+    p.picker_initial = false
+    p.add_open = false
+    p.session_chosen = true
+    if same_item {
+        if reconnect {
+            p.active_profile = next_profile
+            p.running = true
+            p.exited = false
+            p.status = match p.active_profile {
+                .Some(_) => "connecting",
+                .None => "",
+            }
+            vt.Terminal.reset(mut p.vt)
+            p.pending_out.clear()
+            p.reconnect_item = .Some(item)
+            p.session_gen += 1u64
+        }
+        return
+    }
+    p.reconnect_item = .None
+    p.ensure_session_slots()
+    let old_vt: vt.Terminal = std.mem.replace<vt.Terminal>(mut p.vt, vt.Terminal.new(p.rows, p.cols))
+    let old_out: std.bytes.Bytes = std.mem.replace<std.bytes.Bytes>(
+        mut p.pending_out, std.bytes.Bytes.with_capacity(64u64),
+    )
+    let old_running: bool = p.running
+    let old_exited: bool = p.exited
+    let old_status: str = p.status.clone()
+    if old_item < p.sessions.len() {
+        p.sessions[old_item] = .Some(TerminalSession {
+            vt: old_vt,
+            pending_out: old_out,
+            running: old_running,
+            exited: old_exited,
+            status: old_status,
+        })
+    }
+    p.active_profile = next_profile
+    let loaded: Option<TerminalSession> = p.take_saved_session(item)
+    match loaded {
+        .Some(sess) => {
+            p.vt = sess.vt
+            p.pending_out = sess.pending_out
+            p.running = sess.running
+            p.exited = sess.exited
+            p.status = sess.status
+            if vt.Terminal.rows(p.vt) != p.rows || vt.Terminal.cols(p.vt) != p.cols {
+                vt.Terminal.resize(mut p.vt, p.rows, p.cols)
+            }
+        },
+        .None => {
+            p.running = true
+            p.exited = false
+            p.status = match next_profile {
+                .Some(_) => "connecting",
+                .None => "",
+            }
+        },
+    }
+    p.session_gen += 1u64
+}
+
+/// Commits the picker selection and requests a PTY restart when the session changes.
+pub fn TerminalPane.choose_picker(mut p: TerminalPane) {
+    if !p.picker_open {
+        return
+    }
+    p.switch_to(p.picker_sel)
+}
+
+
+/// Opens the inline new-profile form over the session picker.
+pub fn TerminalPane.begin_add_profile(mut p: TerminalPane) {
+    if p.profiles_error.len() > 0u64 {
+        return
+    }
+    p.add_open = true
+    p.add_field = 0u64
+    p.add_edit_index = .None
+    p.add_fields = Vec.new()
+    p.add_fields.push("")
+    p.add_fields.push("")
+    p.add_fields.push("")
+    p.add_fields.push("22")
+    p.add_fields.push("")
+    p.add_error = ""
+    p.picker_open = true
+}
+
+/// Opens the profile form prefilled with the existing profile at `index`.
+pub fn TerminalPane.begin_edit_profile(mut p: TerminalPane, index: u64) {
+    if p.profiles_error.len() > 0u64 || index >= p.profiles.len() {
+        return
+    }
+    p.add_open = true
+    p.add_field = 0u64
+    p.add_edit_index = .Some(index)
+    p.add_fields = Vec.new()
+    p.add_fields.push(p.profiles[index].name.clone())
+    p.add_fields.push(p.profiles[index].host.clone())
+    p.add_fields.push(p.profiles[index].user.clone())
+    p.add_fields.push("${p.profiles[index].port}")
+    p.add_fields.push(p.profiles[index].identity.clone())
+    p.add_error = ""
+    p.picker_open = true
+}
+
+/// Closes the profile form and returns to the picker.
+pub fn TerminalPane.cancel_add_profile(mut p: TerminalPane) {
+    p.add_open = false
+    p.add_edit_index = .None
+    p.add_error = ""
+}
+
+fn clamp_add_field(mut p: TerminalPane) {
+    if p.add_field >= p.add_fields.len() {
+        p.add_field = 0u64
+    }
+}
+
+/// Moves focus between the new-profile form fields (wraps around).
+pub fn TerminalPane.add_form_next(mut p: TerminalPane, backward: bool) {
+    if !p.add_open || p.add_fields.len() == 0u64 {
+        return
+    }
+    let n: u64 = p.add_fields.len()
+    if backward {
+        p.add_field = if p.add_field == 0u64 { n - 1u64 } else { p.add_field - 1u64 }
+    } else {
+        p.add_field = if p.add_field + 1u64 >= n { 0u64 } else { p.add_field + 1u64 }
+    }
+    p.add_error = ""
+}
+
+/// Appends text to the active form field.
+pub fn TerminalPane.add_form_push(mut p: TerminalPane, text: str) {
+    if !p.add_open {
+        return
+    }
+    clamp_add_field(mut p)
+    if p.add_fields.len() == 0u64 {
+        return
+    }
+    let idx: u64 = p.add_field
+    let next: str = p.add_fields[idx].clone()
+    next.push(text)
+    p.add_fields[idx] = next
+    p.add_error = ""
+}
+
+/// Removes the last UTF-8 scalar from the active form field.
+pub fn TerminalPane.add_form_backspace(mut p: TerminalPane) {
+    if !p.add_open {
+        return
+    }
+    clamp_add_field(mut p)
+    if p.add_fields.len() == 0u64 {
+        return
+    }
+    let idx: u64 = p.add_field
+    let cur: str = p.add_fields[idx].clone()
+    if cur.len() == 0u64 {
+        return
+    }
+    let prev: u64 = Buffer.prev_boundary(cur, cur.len())
+    p.add_fields[idx] = cur[0u64..prev].clone()
+    p.add_error = ""
+}
+
+/// Clears the active form field.
+pub fn TerminalPane.add_form_clear(mut p: TerminalPane) {
+    if !p.add_open {
+        return
+    }
+    clamp_add_field(mut p)
+    if p.add_fields.len() == 0u64 {
+        return
+    }
+    let idx: u64 = p.add_field
+    p.add_fields[idx] = ""
+    p.add_error = ""
+}
+
+/// Validates the new-profile form without mutating the terminal state.
+pub fn TerminalPane.add_profile_result(p: TerminalPane) -> AddProfileResult {
+    if p.add_fields.len() < SSH_PROFILE_FORM_FIELDS {
+        return AddProfileResult { profile: .None, error: "form is empty" }
+    }
+    let name: str = std.text.trim(p.add_fields[0])
+    let host: str = std.text.trim(p.add_fields[1])
+    let user: str = std.text.trim(p.add_fields[2])
+    let port_text: str = std.text.trim(p.add_fields[3])
+    let identity: str = std.text.trim(p.add_fields[4])
+    if name.len() == 0u64 {
+        return AddProfileResult { profile: .None, error: "name is required" }
+    }
+    if host.len() == 0u64 {
+        return AddProfileResult { profile: .None, error: "host is required" }
+    }
+    let editing: Option<u64> = p.add_edit_index
+    for i in 0..p.profiles.len() {
+        let same_profile: bool = match editing {
+            .Some(ed) => ed == i,
+            .None => false,
+        }
+        if !same_profile && p.profiles[i].name == name {
+            return AddProfileResult { profile: .None, error: "profile already exists" }
+        }
+    }
+    let port_num: u64 = if port_text.len() == 0u64 {
+        22u64
+    } else {
+        try {
+            std.num.parse_u64(port_text)?
+        } catch {
+            std.Malformed { .. } | std.Overflow { .. } => {
+                return AddProfileResult { profile: .None, error: "invalid port" }
+            },
+        }
+    }
+    if port_num == 0u64 || port_num > 65535u64 {
+        return AddProfileResult { profile: .None, error: "port must be 1-65535" }
+    }
+    let options: Vec<str> = Vec.new()
+    match editing {
+        .Some(ix) => {
+            if ix < p.profiles.len() {
+                for j in 0..p.profiles[ix].options.len() {
+                    options.push(p.profiles[ix].options[j].clone())
+                }
+            }
+        },
+        .None => (),
+    }
+    AddProfileResult {
+        profile: .Some(SshProfile {
+            name: name,
+            host: host,
+            user: user,
+            port: port_num.to_u16(),
+            identity: identity,
+            options: options,
+        }),
+        error: "",
+    }
+}
+
+/// Installs the updated profile list after the config file was saved successfully.
+pub fn TerminalPane.finish_add_profile(mut p: TerminalPane, move profiles: Vec<SshProfile>) {
+    p.profiles = profiles
+    while p.profile_status.len() < p.profiles.len() {
+        p.profile_status.push(.Checking)
+    }
+    p.add_open = false
+    p.add_edit_index = .None
+    p.add_error = ""
+    p.picker_open = true
+    p.picker_initial = false
+    p.picker_sel = p.profiles.len()
+    clamp_picker_selection(mut p)
+    p.queue_probe()
+}
+
+/// Installs the updated profile list after editing the profile at `index`.
+pub fn TerminalPane.finish_edit_profile(mut p: TerminalPane, move profiles: Vec<SshProfile>, index: u64) {
+    p.profiles = profiles
+    while p.profile_status.len() < p.profiles.len() {
+        p.profile_status.push(.Checking)
+    }
+    if index < p.profile_status.len() {
+        p.profile_status[index] = .Checking
+    }
+    p.add_open = false
+    p.add_edit_index = .None
+    p.add_error = ""
+    p.picker_open = true
+    p.picker_initial = false
+    p.picker_sel = index + 1u64
+    clamp_picker_selection(mut p)
+    p.queue_probe()
+}
+
+/// Display name of the active session (`local` or the selected profile name).
+pub fn TerminalPane.active_name(p: TerminalPane) -> str {
+    match p.active_profile {
+        .Some(ix) => if ix < p.profiles.len() {
+            p.profiles[ix].name.clone()
+        } else {
+            "ssh"
+        },
+        .None => "local",
+    }
+}
+
+/// Shows the terminal overlay; configured SSH profiles stay visible in the right sidebar.
 pub fn TerminalPane.request_open(mut p: TerminalPane) {
     p.open = true
+    if p.profiles.len() > 0u64 && !p.probe_checked && !p.probe_inflight {
+        p.queue_probe()
+    }
 }
 
 /// Hides the overlay; a running shell stays alive for the next toggle.
 pub fn TerminalPane.hide(mut p: TerminalPane) {
     p.open = false
+    p.picker_open = false
+    p.picker_initial = false
 }
 
 /// Updates the grid dimensions used by the emulator and the PTY.
@@ -49,6 +613,16 @@ pub fn TerminalPane.resize_grid(mut p: TerminalPane, rows: u64, cols: u64) {
     p.rows = rr
     p.cols = cc
     vt.Terminal.resize(mut p.vt, rr, cc)
+    for i in 0..p.sessions.len() {
+        let taken: Option<TerminalSession> = p.take_saved_session(i)
+        match taken {
+            .Some(sess) => {
+                vt.Terminal.resize(mut sess.vt, rr, cc)
+                p.sessions[i] = .Some(sess)
+            },
+            .None => (),
+        }
+    }
 }
 
 pub fn TerminalPane.feed(mut p: TerminalPane, bytes: [u8]) {

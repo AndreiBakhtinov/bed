@@ -6,8 +6,8 @@ Package {
     version: "0.1.0"
     entry: "bed.main"
     src: "src"
-    caps: [.Env, .Fs]
-    test_caps: [.Env, .Fs]
+    caps: [.Env, .Fs, .Net, .Scheduler]
+    test_caps: [.Env, .Fs, .Net, .Scheduler]
     ffi: Ffi {}
     deps: [
         Dep { name: "walk", source: .Blood, caps: [.Env, .Fs], allow_ffi: true }

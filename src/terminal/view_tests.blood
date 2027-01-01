@@ -69,3 +69,121 @@ test "terminal overlay size never underflows on tiny screens" {
     assert r2 >= 1u64
     assert c2 >= 1u64
 }
+
+test "terminal picker lists local shell and ssh profiles with reachability colors" {
+    let s: State = terminal_view_state()
+    let profiles: Vec<SshProfile> = [
+        SshProfile { name: "prod", host: "10.0.0.1", user: "deploy", port: 22u16, identity: "", options: Vec.new() },
+        SshProfile { name: "dev", host: "10.0.0.3", user: "dev", port: 2222u16, identity: "", options: Vec.new() },
+    ]
+    s.terminal.set_profiles(move profiles, "")
+    s.terminal.profile_status[0] = .Reachable
+    s.terminal.profile_status[1] = .Unreachable
+    s.terminal.request_open()
+    s.terminal.open_picker(true)
+    assert s.terminal.picker_open
+    s.terminal.resize_grid(6u64, 40u64)
+    let app = tui.TestApp.new<Msg>(100u16, 24u16)
+    app.rt.set_theme(helix_theme(std.sys.ColorDepth.Truecolor))
+    app.draw { mut v => draw(mut s, mut v) }
+    assert app.contains("Terminal · local")
+    assert app.contains("Sessions")
+    assert app.contains("local shell")
+    assert app.contains("prod")
+    assert app.contains("deploy@10.0.0.1:22")
+    assert app.contains("dev@10.0.0.3:2222")
+    assert app.contains("Enter connect")
+    let ansi: str = app.ansi_str()
+    assert std.text.contains(ansi, "159;242;143")
+    assert std.text.contains(ansi, "244;120;104")
+
+    s.terminal.move_picker(true)
+    s.terminal.choose_picker()
+    let app2 = tui.TestApp.new<Msg>(100u16, 24u16)
+    app2.rt.set_theme(helix_theme(std.sys.ColorDepth.Truecolor))
+    app2.draw { mut v => draw(mut s, mut v) }
+    assert app2.contains("Terminal · prod")
+    assert app2.contains("Ctrl-P manage")
+    assert app2.contains("Alt+1..9 switch")
+}
+
+test "terminal sidebar lists profiles with numbers and reachability colors" {
+    let s: State = terminal_view_state()
+    let profiles: Vec<SshProfile> = [
+        SshProfile { name: "prod", host: "10.0.0.1", user: "deploy", port: 22u16, identity: "", options: Vec.new() },
+        SshProfile { name: "dev", host: "10.0.0.3", user: "dev", port: 2222u16, identity: "", options: Vec.new() },
+    ]
+    s.terminal.set_profiles(move profiles, "")
+    s.terminal.profile_status[0] = .Reachable
+    s.terminal.profile_status[1] = .Unreachable
+    s.terminal.request_open()
+    assert !s.terminal.picker_open
+    let app = tui.TestApp.new<Msg>(100u16, 24u16)
+    app.rt.set_theme(helix_theme(std.sys.ColorDepth.Truecolor))
+    app.draw { mut v => draw(mut s, mut v) }
+    assert app.contains("Profiles")
+    assert app.contains("1 ● local")
+    assert app.contains("2 ● prod")
+    assert app.contains("3 ○ dev")
+    assert app.contains("Alt+1..9 switch")
+    assert !app.contains("Sessions")
+    let ansi: str = app.ansi_str()
+    assert std.text.contains(ansi, "159;242;143")
+    assert std.text.contains(ansi, "244;120;104")
+
+    s.terminal.switch_to(1u64)
+    let app2 = tui.TestApp.new<Msg>(100u16, 24u16)
+    app2.rt.set_theme(helix_theme(std.sys.ColorDepth.Truecolor))
+    app2.draw { mut v => draw(mut s, mut v) }
+    assert app2.contains("Terminal · prod")
+    assert app2.contains("2 ● prod")
+}
+
+test "terminal add profile form renders fields and errors" {
+    let s: State = terminal_view_state()
+    let profiles: Vec<SshProfile> = [
+        SshProfile { name: "prod", host: "10.0.0.1", user: "deploy", port: 22u16, identity: "", options: Vec.new() },
+    ]
+    s.terminal.set_profiles(move profiles, "")
+    s.terminal.request_open()
+    s.terminal.begin_add_profile()
+    s.terminal.resize_grid(7u64, 50u64)
+    let app = tui.TestApp.new<Msg>(100u16, 24u16)
+    app.rt.set_theme(helix_theme(std.sys.ColorDepth.Truecolor))
+    app.draw { mut v => draw(mut s, mut v) }
+    assert app.contains("Terminal · new profile")
+    assert app.contains("New SSH profile")
+    assert app.contains("Name")
+    assert app.contains("Host")
+    assert app.contains("User")
+    assert app.contains("Port")
+    assert app.contains("Identity")
+    assert app.contains("22")
+    assert app.contains("Enter save")
+    assert app.contains("Esc cancel")
+
+    s.terminal.add_error = "name is required"
+    let app2 = tui.TestApp.new<Msg>(100u16, 24u16)
+    app2.rt.set_theme(helix_theme(std.sys.ColorDepth.Truecolor))
+    app2.draw { mut v => draw(mut s, mut v) }
+    assert app2.contains("name is required")
+}
+
+test "terminal edit profile form is prefilled" {
+    let s: State = terminal_view_state()
+    let profiles: Vec<SshProfile> = [
+        SshProfile { name: "prod", host: "10.0.0.1", user: "deploy", port: 22u16, identity: "", options: Vec.new() },
+    ]
+    s.terminal.set_profiles(move profiles, "")
+    s.terminal.request_open()
+    s.terminal.begin_edit_profile(0u64)
+    s.terminal.resize_grid(7u64, 50u64)
+    let app = tui.TestApp.new<Msg>(100u16, 24u16)
+    app.rt.set_theme(helix_theme(std.sys.ColorDepth.Truecolor))
+    app.draw { mut v => draw(mut s, mut v) }
+    assert app.contains("Terminal · edit profile")
+    assert app.contains("Edit SSH profile")
+    assert app.contains("prod")
+    assert app.contains("10.0.0.1")
+    assert app.contains("deploy")
+}

@@ -385,7 +385,7 @@ fn draw_help<Msg>(mut v: tui.View<Msg>) {
         v.divider(foreground: fg, border: .Single, axis: .Horizontal)
         v.text("PANES (default)", foreground: fg, bold: true)
         v.text("h l select   j / Enter open   q quit", foreground: fg)
-        v.text("~ terminal from any non-input mode", foreground: fg)
+        v.text("~ terminal · Ctrl-P profiles · Alt+1..9 switch", foreground: fg)
         v.text("PANEL", foreground: fg, bold: true)
         v.text("Esc panes   j k move   h l fold   Enter toggle", foreground: fg)
         v.text("Git: c changes  h history  Tab toggle  Enter commit", foreground: fg)
@@ -422,7 +422,8 @@ pub fn draw(mut s: State, mut v: tui.View<Msg>) {
     }
     let wrap_cols: u64 = editor_wrap_cols(v.width(), total_lines)
     s.editor.prepare_view(list_h, wrap_cols)
-    let (term_rows, term_cols) = terminal_content_size(v.width(), v.height())
+    let (term_rows, full_term_cols) = terminal_content_size(v.width(), v.height())
+    let term_cols: u64 = terminal_grid_cols(full_term_cols, s.terminal)
     s.terminal.resize_grid(term_rows, term_cols)
     let th: tui.Theme = v.theme()
     v.col(width: .Fill, height: .Fill, background: th.base) { mut v =>

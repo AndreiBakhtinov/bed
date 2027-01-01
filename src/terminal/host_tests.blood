@@ -1,0 +1,84 @@
+/// Host-side reachability probe tests (no SSH processes are started).
+namespace bed
+
+test "probe worker marks refused local port unreachable" {
+    provide { std.os.Libc, std.sys.Dns.Live, std.sys.Net.Live } {
+        let profiles: Vec<SshProfile> = [
+            SshProfile { name: "closed", host: "127.0.0.1", user: "", port: 1u16, identity: "", options: Vec.new() },
+            SshProfile { name: "bad-host", host: "bad host", user: "", port: 22u16, identity: "", options: Vec.new() },
+        ]
+        let statuses: Vec<SshStatus> = probe_profiles_worker(move profiles)
+        assert statuses.len() == 2u64
+        assert statuses[0] is .Unreachable
+        assert statuses[1] is .Unreachable
+    }
+}
+
+test "probe worker on empty profile list returns empty statuses" {
+    provide { std.os.Libc, std.sys.Dns.Live } {
+        let statuses: Vec<SshStatus> = probe_profiles_worker(Vec.new())
+        assert statuses.len() == 0u64
+    }
+}
+
+test "session hub keeps multiple PTY sessions alive independently" {
+    if std.os.target() is .Windows | .Wasm {
+        return ()
+    }
+    provide { pty.PtySys, std.os.Libc } {
+        let hub: SessionHub = SessionHub.new()
+        let s1: Option<pty.Pty> = spawn_program("/bin/sh", ["-c", "cat"], "/", 4u64, 20u64)
+        let .Some(c1) = s1 else {
+            assert false
+            return ()
+        }
+        let fd1: i32 = match c1.wait_handle() {
+            .PosixFd(fd) => fd,
+            _ => -1i32,
+        }
+        hub.add(1u64, move c1, fd1, 4u64, 20u64)
+
+        let msg1: Vec<u8> = std.bytes.of_str("one\n")
+        assert hub.write(1u64, msg1.view_of())
+        let buf: std.bytes.Bytes = std.bytes.Bytes.with_capacity(1024u64)
+        let got1: bool = false
+        for _ in 0..50u64 {
+            buf.clear()
+            match hub.read_now(1u64, mut buf) {
+                .Data => {
+                    if buf.len() > 0u64 {
+                        got1 = true
+                        break
+                    }
+                },
+                .Idle => {
+                    let _ = std.os.term_poll(-1i32, 0i16, 10i32)
+                },
+                _ => break,
+            }
+        }
+        assert got1
+
+        let s2: Option<pty.Pty> = spawn_program("/bin/sh", ["-c", "cat"], "/", 4u64, 20u64)
+        let .Some(c2) = s2 else {
+            hub.close()
+            assert false
+            return ()
+        }
+        let fd2: i32 = match c2.wait_handle() {
+            .PosixFd(fd) => fd,
+            _ => -1i32,
+        }
+        hub.add(2u64, move c2, fd2, 4u64, 20u64)
+        assert hub.is_alive(1u64)
+        assert hub.is_alive(2u64)
+        assert hub.fd(1u64) >= 0i32 && hub.fd(2u64) >= 0i32
+        assert hub.fd(1u64) != hub.fd(2u64)
+
+        hub.remove_and_close(2u64)
+        assert !hub.has(2u64)
+        assert hub.has(1u64)
+        assert hub.is_alive(1u64)
+        hub.close()
+    }
+}

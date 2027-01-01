@@ -28,14 +28,16 @@ fn pty_read_now(mut p: pty.Pty, mut buf: std.bytes.Bytes) -> PtyRead needs { pty
     }
 }
 
-fn spawn_program(program: str, cwd: str, rows: u64, cols: u64) -> Option<pty.Pty> needs { pty.PtySys } {
+fn spawn_program(
+    program: str, args: [str], cwd: str, rows: u64, cols: u64,
+) -> Option<pty.Pty> needs { pty.PtySys } {
     let opts: pty.SpawnOptions = pty.SpawnOptions {
         cwd: cwd.clone(),
         env: pty.EnvPolicy.Inherit,
         size: pty.WinSize.new(clamp_u16(rows), clamp_u16(cols)),
     }
     let res: Option<pty.Pty> = try {
-        .Some(pty.Pty.spawn(program, [], opts)?)
+        .Some(pty.Pty.spawn(program, args, opts)?)
     } catch {
         std.sys.IoError { .. } => .None,
     }
@@ -47,7 +49,7 @@ fn spawn_shell(cwd: str, rows: u64, cols: u64) -> Option<pty.Pty> needs { pty.Pt
     match shell_var {
         .Some(s) => {
             if s.len() > 0u64 {
-                match spawn_program(s, cwd, rows, cols) {
+                match spawn_program(s, [], cwd, rows, cols) {
                     .Some(p) => return .Some(p),
                     .None => (),
                 }
@@ -55,7 +57,387 @@ fn spawn_shell(cwd: str, rows: u64, cols: u64) -> Option<pty.Pty> needs { pty.Pt
         },
         .None => (),
     }
-    spawn_program("/bin/sh", cwd, rows, cols)
+    spawn_program("/bin/sh", [], cwd, rows, cols)
+}
+
+fn spawn_session(s: State, item: u64) -> Option<pty.Pty> needs { pty.PtySys, std.sys.Env } {
+    if item == 0u64 {
+        return spawn_shell(s.root, s.terminal.rows, s.terminal.cols)
+    }
+    let ix: u64 = item - 1u64
+    if ix >= s.terminal.profiles.len() {
+        return .None
+    }
+    let home: str = std.sys.Env.var("HOME") ?? ""
+    let args: Vec<str> = ssh_connect_args(s.terminal.profiles[ix], home)
+    spawn_program("ssh", args, s.root, s.terminal.rows, s.terminal.cols)
+}
+
+fn spawn_into_hub(mut hub: SessionHub, s: State, item: u64) -> bool needs { pty.PtySys, std.sys.Env } {
+    let spawned: Option<pty.Pty> = spawn_session(s, item)
+    let .Some(child) = spawned else { return false }
+    let fd: i32 = match child.wait_handle() {
+        .PosixFd(fd) => fd,
+        _ => -1i32,
+    }
+    hub.add(item, move child, fd, s.terminal.rows, s.terminal.cols)
+    true
+}
+
+const SSH_PROBE_TIMEOUT_NS: u64 = 800_000_000u64
+const SSH_PROBE_POLL_NS: u64 = 10_000_000u64
+const SSH_PROBE_MAX_SOCKETS: u64 = 32u64
+const SSH_PROBE_ADDRS_PER_HOST: u64 = 4u64
+
+fn close_socket_quiet(move fd: std.os.Fd) needs { std.os.Libc } {
+    let _closed: bool = try {
+        std.os.close(move fd)?
+        true
+    } catch {
+        std.os.Errno { .. } => false,
+    }
+}
+
+/// Background reachability probe: resolves hosts, opens non-blocking TCP connects to all SSH
+/// endpoints concurrently, and polls them under one shared deadline before closing every socket.
+fn probe_profiles_worker(move profiles: Vec<SshProfile>) -> Vec<SshStatus> needs { std.os.Libc, std.sys.Dns } {
+    let n: u64 = profiles.len()
+    let statuses: Vec<SshStatus> = Vec.new()
+    for _ in 0..n {
+        statuses.push(.Unreachable)
+    }
+    if n == 0u64 {
+        return statuses
+    }
+    let slot_fds: Vec<i32> = Vec.new()
+    let slot_profiles: Vec<u64> = Vec.new()
+    for i in 0..n {
+        let hosts: Vec<str> = try {
+            std.sys.Dns.resolve(profiles[i].host)?
+        } catch {
+            std.sys.DnsError.InvalidHost { .. }
+                | std.sys.DnsError.NotFound { .. }
+                | std.sys.DnsError.TemporaryFailure { .. }
+                | std.sys.DnsError.ServerFailure { .. }
+                | std.sys.DnsError.OutOfMemory { .. }
+                | std.sys.DnsError.Platform { .. } => continue,
+        }
+        let addrs: Vec<std.sys.SocketAddr> = try {
+            std.sys.SocketAddr.from_dns(hosts, profiles[i].port)?
+        } catch {
+            std.Malformed { .. } => continue,
+        }
+        let limit: u64 = if addrs.len() > SSH_PROBE_ADDRS_PER_HOST {
+            SSH_PROBE_ADDRS_PER_HOST
+        } else {
+            addrs.len()
+        }
+        let done: bool = false
+        for j in 0..limit {
+            if done || slot_fds.len() >= SSH_PROBE_MAX_SOCKETS {
+                break
+            }
+            let started: Option<std.os.TcpConnectStart> = try {
+                .Some(std.os.tcp_connect_start(addrs[j])?)
+            } catch {
+                std.os.Errno { .. } => .None,
+            }
+            match started {
+                .Some(.Connected { fd }) => {
+                    close_socket_quiet(move fd)
+                    statuses[i] = .Reachable
+                    done = true
+                },
+                .Some(.InProgress { fd }) => {
+                    let raw: i32 = std.os.into_raw(move fd)
+                    slot_fds.push(raw)
+                    slot_profiles.push(i)
+                },
+                .None => (),
+            }
+        }
+    }
+    let pending: u64 = slot_fds.len()
+    let deadline: u64 = std.perf.now_ns() + SSH_PROBE_TIMEOUT_NS
+    while pending > 0u64 {
+        let progressed: bool = false
+        let i: u64 = 0u64
+        while i < slot_fds.len() {
+            let raw: i32 = slot_fds[i]
+            if raw >= 0i32 {
+                let rev: i32 = std.os.term_poll(raw, std.os.POLLOUT | std.os.POLLERR | std.os.POLLHUP, 0i32)
+                if rev > 0i32 {
+                    let fd: std.os.Fd = std.os.from_raw(raw)
+                    slot_fds[i] = -1i32
+                    let ok: bool = try {
+                        std.os.tcp_connect_finish(fd)?
+                        true
+                    } catch {
+                        std.os.Errno { .. } => false,
+                    }
+                    close_socket_quiet(move fd)
+                    if ok {
+                        let pidx: u64 = slot_profiles[i]
+                        if pidx < n {
+                            statuses[pidx] = .Reachable
+                        }
+                    }
+                    pending -= 1u64
+                    progressed = true
+                }
+            }
+            i += 1u64
+        }
+        if pending == 0u64 {
+            break
+        }
+        if !progressed {
+            let now_ns: u64 = std.perf.now_ns()
+            if now_ns >= deadline {
+                break
+            }
+            let left_ns: u64 = deadline - now_ns
+            let wait_ms: i32 = if left_ns > SSH_PROBE_POLL_NS { 10i32 } else { 1i32 }
+            let _ = std.os.term_poll(-1i32, 0i16, wait_ms)
+        }
+    }
+    for i in 0..slot_fds.len() {
+        let raw: i32 = slot_fds[i]
+        if raw >= 0i32 {
+            let fd: std.os.Fd = std.os.from_raw(raw)
+            close_socket_quiet(move fd)
+        }
+    }
+    statuses
+}
+
+struct ProbeWorker {
+    thread: Option<std.sys.Thread<Vec<SshStatus>>>,
+    inflight_serial: u64,
+    busy: bool,
+}
+
+fn ProbeWorker.new() -> ProbeWorker {
+    ProbeWorker { thread: .None, inflight_serial: 0u64, busy: false }
+}
+
+fn ProbeWorker.is_busy(w: ProbeWorker) -> bool {
+    w.busy
+}
+
+fn ProbeWorker.install(mut w: ProbeWorker, move handle: std.sys.Thread<Vec<SshStatus>>, serial: u64) {
+    let old: Option<std.sys.Thread<Vec<SshStatus>>> = std.mem.replace<Option<std.sys.Thread<Vec<SshStatus>>>>(mut w.thread, .Some(handle))
+    match old {
+        .Some(previous) => {
+            let _ = std.sys.Thread.join(move previous)
+        },
+        .None => (),
+    }
+    w.inflight_serial = serial
+    w.busy = true
+}
+
+/// Joins a finished worker and applies its results only when they belong to the current request.
+fn ProbeWorker.poll_results(mut w: ProbeWorker, mut p: TerminalPane) -> bool {
+    if !w.busy {
+        return false
+    }
+    let taken: Option<std.sys.Thread<Vec<SshStatus>>> = std.mem.replace<Option<std.sys.Thread<Vec<SshStatus>>>>(mut w.thread, .None)
+    let .Some(handle) = taken else {
+        w.busy = false
+        return false
+    }
+    if !std.sys.Thread.is_finished(handle) {
+        w.install(move handle, w.inflight_serial)
+        return false
+    }
+    let results: Vec<SshStatus> = std.sys.Thread.join(move handle)
+    let serial: u64 = w.inflight_serial
+    w.inflight_serial = 0u64
+    w.busy = false
+    p.probe_inflight = false
+    if serial != p.probe_serial || results.len() != p.profiles.len() {
+        return false
+    }
+    while p.profile_status.len() < p.profiles.len() {
+        p.profile_status.push(.Checking)
+    }
+    for i in 0..results.len() {
+        p.profile_status[i] = results[i]
+    }
+    p.probe_checked = true
+    true
+}
+
+/// Releases the worker thread (waiting for an in-flight probe when the app exits).
+fn ProbeWorker.close(move w: ProbeWorker) {
+    let ProbeWorker { thread, .. } = w
+    match thread {
+        .Some(handle) => {
+            let _ = std.sys.Thread.join(move handle)
+        },
+        .None => (),
+    }
+}
+
+struct HostSession {
+    item: u64,
+    pty: pty.Pty,
+    fd: i32,
+    alive: bool,
+    rows: u64,
+    cols: u64,
+}
+
+/// Owns one persistent PTY per sidebar item (0 = local shell, 1.. = profiles).
+struct SessionHub {
+    items: Vec<HostSession>,
+}
+
+fn SessionHub.new() -> SessionHub {
+    SessionHub { items: Vec.new_linear<HostSession>() }
+}
+
+fn session_index(h: SessionHub, item: u64) -> Option<u64> {
+    let items = h.items.view_linear()
+    for i in 0..items.len() {
+        if items[i].item == item {
+            return .Some(i)
+        }
+    }
+    .None
+}
+
+fn SessionHub.has(h: SessionHub, item: u64) -> bool {
+    session_index(h, item).is_some()
+}
+
+fn SessionHub.is_alive(h: SessionHub, item: u64) -> bool {
+    let .Some(idx) = session_index(h, item) else { return false }
+    let items = h.items.view_linear()
+    items[idx].alive
+}
+
+fn SessionHub.fd(h: SessionHub, item: u64) -> i32 {
+    let .Some(idx) = session_index(h, item) else { return -1i32 }
+    let items = h.items.view_linear()
+    if items[idx].alive { items[idx].fd } else { -1i32 }
+}
+
+fn SessionHub.has_background_alive(h: SessionHub, active_item: u64) -> bool {
+    let items = h.items.view_linear()
+    for i in 0..items.len() {
+        if items[i].item != active_item && items[i].alive {
+            return true
+        }
+    }
+    false
+}
+
+fn SessionHub.add(mut h: SessionHub, item: u64, move child: pty.Pty, fd: i32, rows: u64, cols: u64) {
+    h.items.push_linear(HostSession {
+        item: item,
+        pty: move child,
+        fd: fd,
+        alive: true,
+        rows: rows,
+        cols: cols,
+    })
+}
+
+fn SessionHub.take(mut h: SessionHub, item: u64) -> Option<HostSession> {
+    let .Some(idx) = session_index(h, item) else { return .None }
+    try {
+        .Some(h.items.swap_remove(idx)?)
+    } catch {
+        std.NotFound { .. } => .None,
+    }
+}
+
+fn SessionHub.put(mut h: SessionHub, move sess: HostSession) {
+    h.items.push_linear(sess)
+}
+
+fn SessionHub.remove_and_close(mut h: SessionHub, item: u64) needs { pty.PtySys, std.os.Libc } {
+    let taken: Option<HostSession> = h.take(item)
+    match taken {
+        .Some(sess) => {
+            let HostSession { pty: child, .. } = sess
+            let _ = pty.Pty.kill_and_close(move child)
+        },
+        .None => (),
+    }
+}
+
+fn SessionHub.close(move h: SessionHub) needs { pty.PtySys, std.os.Libc } {
+    let SessionHub { items } = h
+    Vec.drain_with<HostSession>(move items, |move sess: HostSession| {
+        let HostSession { pty: child, .. } = sess
+        let _ = pty.Pty.kill_and_close(move child)
+    })
+}
+
+fn SessionHub.write(mut h: SessionHub, item: u64, bytes: [u8]) -> bool needs { pty.PtySys, std.os.Libc } {
+    let taken: Option<HostSession> = h.take(item)
+    let .Some(sess) = taken else { return false }
+    let ok: bool = if sess.alive { write_pty_bytes(mut sess.pty, bytes) } else { false }
+    h.put(move sess)
+    ok
+}
+
+fn SessionHub.resize(mut h: SessionHub, item: u64, rows: u64, cols: u64) -> bool needs { pty.PtySys } {
+    let taken: Option<HostSession> = h.take(item)
+    let .Some(sess) = taken else { return false }
+    let ok: bool = if sess.alive && (sess.rows != rows || sess.cols != cols) {
+        let resized: bool = resize_pty(mut sess.pty, rows, cols)
+        if resized {
+            sess.rows = rows
+            sess.cols = cols
+        }
+        resized
+    } else {
+        true
+    }
+    h.put(move sess)
+    ok
+}
+
+fn SessionHub.resize_all(mut h: SessionHub, rows: u64, cols: u64) needs { pty.PtySys } {
+    let ids: Vec<u64> = Vec.new()
+    {
+        let items = h.items.view_linear()
+        for i in 0..items.len() {
+            ids.push(items[i].item)
+        }
+    }
+    for i in 0..ids.len() {
+        let _ = h.resize(ids[i], rows, cols)
+    }
+}
+
+fn SessionHub.read_now(mut h: SessionHub, item: u64, mut buf: std.bytes.Bytes) -> PtyRead needs { pty.PtySys, std.os.Libc } {
+    let taken: Option<HostSession> = h.take(item)
+    let .Some(sess) = taken else { return .Idle }
+    let result: PtyRead = if !sess.alive {
+        .Eof
+    } else {
+        pty_read_now(mut sess.pty, mut buf)
+    }
+    match result {
+        .Eof => {
+            let _ = pty.Pty.try_wait(mut sess.pty)
+            sess.alive = false
+            sess.fd = -1i32
+        },
+        .Error => {
+            let _ = pty.Pty.try_wait(mut sess.pty)
+            sess.alive = false
+            sess.fd = -1i32
+        },
+        _ => (),
+    }
+    h.put(move sess)
+    result
 }
 
 fn write_pty_bytes(mut p: pty.Pty, bytes: [u8]) -> bool needs { pty.PtySys, std.os.Libc } {
@@ -105,11 +487,11 @@ fn dispatch_terminal_event(mut rt: tui.Runtime<Msg>, mut state: State, ev: termi
 
 fn run_loop_with_pty(
     mut state: State,
+    mut probe: ProbeWorker,
+    mut hub: SessionHub,
     mut rt: tui.Runtime<Msg>,
     mut h: terminal.Host,
     wake: terminal.WakeChannel,
-    move pty_in: pty.Pty,
-    pty_fd_in: i32,
 ) -> i32 needs {
     std.sys.Fs,
     std.os.Libc,
@@ -117,11 +499,10 @@ fn run_loop_with_pty(
     terminal.HostSys,
     terminal.TermWakeCtlSys,
     pty.PtySys,
+    std.sys.Env,
+    std.sys.Dns,
+    std.sys.Threads,
 } {
-    let child: pty.Pty = pty_in
-    let pty_fd: i32 = pty_fd_in
-    let pty_rows: u64 = state.terminal.rows
-    let pty_cols: u64 = state.terminal.cols
     let scratch: [u8; 4096] = [0; 4096]
     let events: Vec<terminal.Event> = Vec.with_capacity(64u64)
     let pty_buf: std.bytes.Bytes = std.bytes.Bytes.with_capacity(8192u64)
@@ -131,12 +512,86 @@ fn run_loop_with_pty(
     let git_meta_sig: str = git_watch_signature(state.root)
     let next_git_poll: u64 = start_ns + GIT_META_POLL_NS
     let next_git_status_poll: u64 = start_ns + GIT_STATUS_POLL_NS
+    let active_item: u64 = state.terminal.active_item()
+    let grid_rows: u64 = state.terminal.rows
+    let grid_cols: u64 = state.terminal.cols
 
     while !quit && terminal.Host.is_tty(h) {
-        // Flush pending keys/paste to the child PTY.
+        // Apply session switches/reconnects without disturbing other persistent PTYs.
+        let desired_item: u64 = state.terminal.active_item()
+        if desired_item != active_item {
+            active_item = desired_item
+            state.terminal.reconnect_item = .None
+            if !hub.has(active_item) {
+                let ok: bool = spawn_into_hub(mut hub, state, active_item)
+                if ok {
+                    state.terminal.running = true
+                    state.terminal.exited = false
+                    if state.terminal.status == "connecting" {
+                        state.terminal.status = ""
+                    }
+                } else {
+                    state.terminal.running = false
+                    state.terminal.exited = true
+                    state.terminal.status = if active_item == 0u64 {
+                        "cannot start shell"
+                    } else {
+                        "ssh failed to start"
+                    }
+                }
+            } else {
+                if hub.is_alive(active_item) {
+                    state.terminal.running = true
+                    state.terminal.exited = false
+                } else {
+                    state.terminal.running = false
+                    state.terminal.exited = true
+                    if state.terminal.status.len() == 0u64 || state.terminal.status == "connecting" {
+                        state.terminal.status = "exited"
+                    }
+                }
+                let _ = hub.resize(active_item, state.terminal.rows, state.terminal.cols)
+            }
+            rt.mark_dirty()
+        } else {
+            let want_reconnect: bool = match state.terminal.reconnect_item {
+                .Some(item) => item == active_item,
+                .None => false,
+            }
+            if state.terminal.reconnect_item is .Some {
+                state.terminal.reconnect_item = .None
+            }
+            if want_reconnect {
+                hub.remove_and_close(active_item)
+                let ok: bool = spawn_into_hub(mut hub, state, active_item)
+                if ok {
+                    state.terminal.running = true
+                    state.terminal.exited = false
+                    if state.terminal.status == "connecting" {
+                        state.terminal.status = ""
+                    }
+                } else {
+                    state.terminal.running = false
+                    state.terminal.exited = true
+                    state.terminal.status = if active_item == 0u64 {
+                        "cannot start shell"
+                    } else {
+                        "ssh failed to start"
+                    }
+                }
+                rt.mark_dirty()
+            }
+        }
+        if state.terminal.rows != grid_rows || state.terminal.cols != grid_cols {
+            grid_rows = state.terminal.rows
+            grid_cols = state.terminal.cols
+            hub.resize_all(grid_rows, grid_cols)
+        }
+
+        // Flush pending keys/paste to the active PTY.
         if state.terminal.pending_out.len() > 0u64 {
             if state.terminal.running {
-                let ok: bool = write_pty_bytes(mut child, state.terminal.pending_out.view_of())
+                let ok: bool = hub.write(active_item, state.terminal.pending_out.view_of())
                 if !ok {
                     state.terminal.status = "input failed"
                 }
@@ -153,13 +608,6 @@ fn run_loop_with_pty(
             }
         }
 
-        // Match the PTY to the overlay's current content grid.
-        if state.terminal.running && (state.terminal.rows != pty_rows || state.terminal.cols != pty_cols) {
-            let _ = resize_pty(mut child, state.terminal.rows, state.terminal.cols)
-            pty_rows = state.terminal.rows
-            pty_cols = state.terminal.cols
-        }
-
         let dl: u64 = rt.keys.wait_deadline(0u64)
         let now_wait: u64 = terminal.Host.now(h)
         let wait_until: u64 = next_git_poll
@@ -174,9 +622,16 @@ fn run_loop_with_pty(
         } else {
             let diff: u64 = wait_until - now_wait
             let capped: u64 = if diff > 60_000_000_000u64 { 60_000_000_000u64 } else { diff }
-            capped.to_i64()
+            let probe_capped: u64 = if probe.is_busy() && capped > 25_000_000u64 { 25_000_000u64 } else { capped }
+            let bg_capped: u64 = if hub.has_background_alive(active_item) && probe_capped > 100_000_000u64 {
+                100_000_000u64
+            } else {
+                probe_capped
+            }
+            bg_capped.to_i64()
         }
-        let ready: i32 = terminal.WakeChannel.wait_host(wake, mut h, pty_fd, wait_ns)
+        let active_fd: i32 = if state.terminal.running { hub.fd(active_item) } else { -1i32 }
+        let ready: i32 = terminal.WakeChannel.wait_host(wake, mut h, active_fd, wait_ns)
         if ready == -std.os.EINTR {
             continue
         }
@@ -190,7 +645,8 @@ fn run_loop_with_pty(
             let ws: terminal.Winsize = terminal.Host.size(h)
             if ws.ws_col > 0u16 && ws.ws_row > 0u16 {
                 rt.resize(ws.ws_col, ws.ws_row)
-                let (tr, tc) = terminal_content_size(ws.ws_col, ws.ws_row)
+                let (tr, full_tc) = terminal_content_size(ws.ws_col, ws.ws_row)
+                let tc: u64 = terminal_grid_cols(full_tc, state.terminal)
                 state.terminal.resize_grid(tr, tc)
                 rt.mark_dirty()
             }
@@ -207,10 +663,15 @@ fn run_loop_with_pty(
             rt.step_host_bytes([], false, now2, mut events)
         }
         if (ready & terminal.WAIT_EXTRA) != 0i32 && state.terminal.running {
-            match pty_read_now(mut child, mut pty_buf) {
+            pty_buf.clear()
+            match hub.read_now(active_item, mut pty_buf) {
                 .Data => {
                     if pty_buf.len() > 0u64 {
-                        state.terminal.feed(pty_buf.view_of())
+                        state.terminal.feed_session(active_item, pty_buf.view_of())
+                        let replies: std.bytes.Bytes = state.terminal.take_session_replies(active_item)
+                        if replies.len() > 0u64 {
+                            let _ = hub.write(active_item, replies.view_of())
+                        }
                         pty_buf.clear()
                         if state.terminal.open {
                             rt.mark_dirty()
@@ -218,22 +679,14 @@ fn run_loop_with_pty(
                     }
                 },
                 .Eof => {
-                    let _ = pty.Pty.try_wait(mut child)
-                    pty_fd = -1i32
-                    state.terminal.running = false
-                    state.terminal.exited = true
-                    state.terminal.status = "exited"
+                    state.terminal.mark_session_exited(active_item, "exited")
+                    rt.mark_dirty()
+                },
+                .Error => {
+                    state.terminal.mark_session_exited(active_item, "read error")
                     rt.mark_dirty()
                 },
                 .Idle => (),
-                .Error => {
-                    let _ = pty.Pty.try_wait(mut child)
-                    pty_fd = -1i32
-                    state.terminal.running = false
-                    state.terminal.exited = true
-                    state.terminal.status = "read error"
-                    rt.mark_dirty()
-                },
             }
         }
 
@@ -254,6 +707,82 @@ fn run_loop_with_pty(
                         rt.mark_dirty()
                     },
                     .None => (),
+                }
+            }
+        }
+
+        // Keep background SSH/shell PTYs drained and their emulators up to date.
+        if !quit {
+            let count: u64 = state.terminal.picker_count()
+            let item: u64 = 0u64
+            while item < count {
+                if item != active_item && hub.is_alive(item) {
+                    let chunks: u64 = 0u64
+                    while chunks < 8u64 {
+                        pty_buf.clear()
+                        match hub.read_now(item, mut pty_buf) {
+                            .Data => {
+                                if pty_buf.len() > 0u64 {
+                                    state.terminal.feed_session(item, pty_buf.view_of())
+                                    let replies: std.bytes.Bytes = state.terminal.take_session_replies(item)
+                                    if replies.len() > 0u64 {
+                                        let _ = hub.write(item, replies.view_of())
+                                    }
+                                    if state.terminal.open {
+                                        rt.mark_dirty()
+                                    }
+                                }
+                                chunks += 1u64
+                            },
+                            .Eof => {
+                                state.terminal.mark_session_exited(item, "exited")
+                                if state.terminal.open {
+                                    rt.mark_dirty()
+                                }
+                                break
+                            },
+                            .Error => {
+                                state.terminal.mark_session_exited(item, "read error")
+                                if state.terminal.open {
+                                    rt.mark_dirty()
+                                }
+                                break
+                            },
+                            .Idle => break,
+                        }
+                    }
+                }
+                item += 1u64
+            }
+        }
+
+        if !quit {
+            if probe.poll_results(mut state.terminal) {
+                rt.mark_dirty()
+            }
+            if !probe.is_busy() && state.terminal.probe_requested {
+                state.terminal.probe_requested = false
+                let snapshot: Vec<SshProfile> = Vec.new()
+                for i in 0..state.terminal.profiles.len() {
+                    snapshot.push(state.terminal.profiles[i].clone())
+                }
+                let serial: u64 = state.terminal.probe_serial
+                let spawned_probe = std.sys.Thread.spawn(
+                    move snapshot, std.sys.Thread.Options {}, probe_profiles_worker,
+                )
+                match spawned_probe {
+                    .Ok(handle) => {
+                        probe.install(move handle, serial)
+                        state.terminal.probe_inflight = true
+                    },
+                    .Err(_) => {
+                        for i in 0..state.terminal.profile_status.len() {
+                            state.terminal.profile_status[i] = .Unknown
+                        }
+                        state.terminal.probe_inflight = false
+                        state.terminal.probe_checked = true
+                        rt.mark_dirty()
+                    },
                 }
             }
         }
@@ -280,11 +809,10 @@ fn run_loop_with_pty(
         }
     }
 
-    let _ = pty.Pty.kill_and_close(move child)
     status
 }
 
-/// Runs the active application with a persistent PTY shell and the TUI event loop.
+/// Runs the active application with persistent local/SSH PTY sessions and the TUI event loop.
 pub fn run_app(
     mut state: State,
     mut rt: tui.Runtime<Msg>,
@@ -298,6 +826,8 @@ pub fn run_app(
     terminal.HostSys,
     terminal.TermWakeCtlSys,
     pty.PtySys,
+    std.sys.Dns,
+    std.sys.Threads,
 } {
     let h = tui.open_host(config)
     if !terminal.Host.is_tty(h) {
@@ -311,19 +841,28 @@ pub fn run_app(
         state.terminal.resize_grid(tr, tc)
     }
 
-    let spawned: Option<pty.Pty> = spawn_shell(state.root, state.terminal.rows, state.terminal.cols)
-    let .Some(child_in) = spawned else {
+    let profiles_path: str = ssh_profiles_path()
+    let loaded: SshProfilesLoad = load_ssh_profiles_file(profiles_path)
+    let load_error: str = loaded.error.clone()
+    state.terminal.set_profiles(move loaded.profiles, load_error)
+    state.terminal.profiles_path = profiles_path
+    if state.terminal.profiles_error.len() > 0u64 {
+        state.terminal.status = state.terminal.profiles_error.clone()
+    }
+
+    let hub: SessionHub = SessionHub.new()
+    let started: bool = spawn_into_hub(mut hub, state, 0u64)
+    if !started {
+        hub.close()
         let hc: i32 = terminal.Host.close(move h)
         return if hc != 0i32 { hc } else { 1i32 }
     }
-    let fd: i32 = match child_in.wait_handle() {
-        .PosixFd(fd) => fd,
-        _ => -1i32,
-    }
     state.terminal.running = true
     state.terminal.exited = false
-    state.terminal.status = ""
-    let status: i32 = run_loop_with_pty(mut state, mut rt, mut h, wake, move child_in, fd)
+    let probe: ProbeWorker = ProbeWorker.new()
+    let status: i32 = run_loop_with_pty(mut state, mut probe, mut hub, mut rt, mut h, wake)
+    probe.close()
+    hub.close()
     let hc: i32 = terminal.Host.close(move h)
     if hc != 0i32 { hc } else { status }
 }
