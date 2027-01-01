@@ -292,7 +292,6 @@ test "load_commit_content returns changed files and unified diff lines" {
 
         let s: State = State.open(root)
         assert s.git.history.len() == 2u64
-        s.mode = .Panel
         s.focus = .Git
         s.git_section = .History
         s.git_history_sel = 0u64

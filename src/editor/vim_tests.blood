@@ -21,7 +21,6 @@ fn editor_state(text: str, path: str) -> State {
         git_history_scroll: 0u64,
         git_section: .Changes,
         focus: .Editor,
-        mode: .Panel,
         show_help: false,
         pending_g: false,
         list_h: 10u64,
@@ -118,9 +117,6 @@ test "command line save and explorer open integration" {
         std.sys.write_text(path, "abc\n")?
 
         let s: State = State.open(root)
-        assert s.mode is .Panes
-        let _ = on_event(mut s, key(terminal.KEY_ENTER))
-        assert s.mode is .Panel
         let _ = on_event(mut s, key(terminal.KEY_ENTER))
         assert s.focus is .Editor
         assert s.editor.loaded
@@ -135,7 +131,6 @@ test "command line save and explorer open integration" {
         type_keys(mut s, [':', 'q', terminal.KEY_ENTER])
         assert !s.editor.loaded
         assert s.focus is .Explorer
-        assert s.mode is .Panel
     }
 }
 
@@ -146,7 +141,6 @@ test "autosave writes edits on normal action and insert escape" {
         let path: str = td.join("a.blood")?
         std.sys.write_text(path, "abc\n")?
         let s: State = State.open(std.r#test.TempDir.path(td))
-        let _ = on_event(mut s, key(terminal.KEY_ENTER))
         let _ = on_event(mut s, key(terminal.KEY_ENTER))
         assert s.focus is .Editor
 
@@ -176,9 +170,8 @@ test "preview follows explorer selection and Enter pins it" {
         std.sys.write_text(pb, "two\n")?
 
         let s: State = State.open(root)
-        let _ = on_event(mut s, key(terminal.KEY_ENTER))
+        s.sync_preview()
         assert s.focus is .Explorer
-        assert s.mode is .Panel
         assert s.editor.loaded
         assert s.editor.preview
         assert s.editor.buffer.path == pa
@@ -208,7 +201,6 @@ test "selecting a directory keeps the current preview" {
         std.sys.Fs.make_dir_all(std.path.join(root, "zdir"))?
 
         let s: State = State.open(root)
-        s.mode = .Panel
         s.focus = .Explorer
         let file_row: u64 = 0u64
         let dir_row: u64 = 0u64
@@ -225,6 +217,22 @@ test "selecting a directory keeps the current preview" {
         assert s.editor.preview
         assert s.editor.buffer.path == pa
         assert s.editor.buffer.lines[0] == "one"
+    }
+}
+
+test "question mark opens help in normal and types in insert" {
+    provide { std.sys.SystemFs, TreeSitterSys } {
+        let s: State = editor_state("abc", "")
+        let _ = on_event(mut s, key('?'))
+        assert s.show_help
+        let _ = on_event(mut s, key('j'))
+        assert !s.show_help
+        assert s.editor.buffer.cursor_row == 0u64
+
+        let s2: State = editor_state("abc", "")
+        type_keys(mut s2, ['i', '?'])
+        assert s2.editor.buffer.lines[0] == "?abc"
+        assert !s2.show_help
     }
 }
 

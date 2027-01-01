@@ -313,7 +313,6 @@ fn save_editor(mut s: State) -> bool needs { std.sys.Fs } {
 fn close_editor(mut s: State) {
     s.editor.close()
     s.focus = .Explorer
-    s.mode = .Panel
 }
 
 fn execute_command(mut s: State) -> tui.Action needs { std.sys.Fs, TreeSitterSys } {
@@ -445,7 +444,6 @@ fn execute_command(mut s: State) -> tui.Action needs { std.sys.Fs, TreeSitterSys
             .None => {
                 load_git_base(mut s.editor, s.root)
                 s.focus = .Editor
-                s.mode = .Panel
                 .Redraw
             },
         }
@@ -782,10 +780,6 @@ pub fn on_editor_key(mut s: State, code: u32, mods: u8) -> tui.Action needs { st
 
 fn handle_editor_key(mut s: State, code: u32, mods: u8) -> tui.Action needs { std.sys.Fs, TreeSitterSys } {
     if !s.editor.loaded {
-        if code == terminal.KEY_ESCAPE {
-            s.leave_panel()
-            return .Redraw
-        }
         return .None
     }
     let ctrl: bool = (mods & terminal.MOD_CTRL) != 0
@@ -826,14 +820,12 @@ fn handle_editor_key(mut s: State, code: u32, mods: u8) -> tui.Action needs { st
         return .Redraw
     }
     if code == terminal.KEY_ESCAPE {
-        if s.editor.count > 0u64 || !(s.editor.op is .Idle) || s.editor.awaiting_g
-            || s.editor.awaiting_bracket != 0u8 || s.editor.awaiting_space
-            || s.editor.awaiting_textobj != 0u8 || s.editor.awaiting_z
-        {
-            s.editor.reset_pending()
-        } else {
-            s.leave_panel()
-        }
+        s.editor.reset_pending()
+        return .Redraw
+    }
+    if code == '?' {
+        s.show_help = true
+        s.editor.reset_pending()
         return .Redraw
     }
     if ctrl && (code == 'r' || code == 'R') {

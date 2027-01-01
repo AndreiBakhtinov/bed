@@ -11,13 +11,6 @@ pub enum Focus {
     Git
 }
 
-/// Interaction mode: `Panes` selects a panel with h/l and Enter; `Panel` works inside it.
-@derive(Copy)
-pub enum Mode {
-    Panes
-    Panel
-}
-
 /// Active list inside the split Git panel.
 @derive(Copy, Eq)
 pub enum GitSection {
@@ -65,7 +58,6 @@ pub struct State {
     pub git_search_query: str = ""
     pub git_section: GitSection
     pub focus: Focus
-    pub mode: Mode
     pub explorer_visible: bool = true
     pub git_visible: bool = true
     pub show_help: bool
@@ -107,7 +99,6 @@ pub struct State {
     pub file_modal_title: str = ""
     pub file_modal_swap: EditorState = EditorState.new()
     pub file_modal_focus: Focus = .Explorer
-    pub file_modal_mode: Mode = .Panes
     pub lsp: LspState = LspState.new()
     pub editor: EditorState
     pub terminal: TerminalPane
@@ -143,7 +134,6 @@ pub fn State.open(root_arg: str) -> State needs { std.sys.Fs } {
         git_history_scroll: 0u64,
         git_section: .Changes,
         focus: .Explorer,
-        mode: .Panes,
         show_help: false,
         pending_g: false,
         list_h: 20u64,
@@ -385,7 +375,6 @@ pub fn State.tree_search_accept(mut s: State) needs { std.sys.Fs } {
         .None => {
             load_git_base(mut s.editor, s.root)
             s.focus = .Editor
-            s.mode = .Panel
             s.pending_g = false
         },
     }
@@ -411,7 +400,6 @@ pub fn State.activate_selected(mut s: State) needs { std.sys.Fs } {
             .None => {
                 load_git_base(mut s.editor, s.root)
                 s.focus = .Editor
-                s.mode = .Panel
                 s.pending_g = false
             },
         }
@@ -436,7 +424,6 @@ pub fn State.activate_selected(mut s: State) needs { std.sys.Fs } {
         .None => {
             load_git_base(mut s.editor, s.root)
             s.focus = .Editor
-            s.mode = .Panel
             s.pending_g = false
         },
     }
@@ -444,9 +431,6 @@ pub fn State.activate_selected(mut s: State) needs { std.sys.Fs } {
 
 /// While browsing files in Explorer or Git, previews the selected file in the editor pane.
 pub fn State.sync_preview(mut s: State) needs { std.sys.Fs } {
-    if !(s.mode is .Panel) {
-        return
-    }
     if s.focus is .Explorer {
         let .Some(node_idx) = s.explorer_node_at(s.tree_sel) else {
             return
@@ -1008,7 +992,6 @@ pub fn State.open_file_modal_selected(mut s: State) needs { std.sys.Fs } {
         }
     }
     let saved_focus: Focus = s.focus
-    let saved_mode: Mode = s.mode
     std.mem.swap<EditorState>(mut s.editor, mut s.file_modal_swap)
     match s.editor.open_path(full) {
         .Some(msg) => {
@@ -1016,7 +999,6 @@ pub fn State.open_file_modal_selected(mut s: State) needs { std.sys.Fs } {
             s.file_modal_swap.close()
             s.editor.message = msg
             s.focus = saved_focus
-            s.mode = saved_mode
         },
         .None => {
             load_git_base(mut s.editor, s.root)
@@ -1024,7 +1006,6 @@ pub fn State.open_file_modal_selected(mut s: State) needs { std.sys.Fs } {
             s.file_modal_path = s.editor.buffer.path.clone()
             s.file_modal_title = rel.clone()
             s.file_modal_focus = saved_focus
-            s.file_modal_mode = saved_mode
         },
     }
 }
@@ -1049,7 +1030,6 @@ pub fn State.close_file_modal(mut s: State) needs { std.sys.Fs } {
     std.mem.swap<EditorState>(mut s.editor, mut s.file_modal_swap)
     s.file_modal_swap.close()
     s.focus = s.file_modal_focus
-    s.mode = s.file_modal_mode
 }
 
 /// Path of the selected explorer node, or an empty string when the tree is empty.
@@ -1204,24 +1184,6 @@ pub fn State.toggle_git_panel(mut s: State) {
     }
 }
 
-/// Moves the pane cursor one panel left (clamped at Explorer).
-pub fn State.focus_left(mut s: State) {
-    s.focus = match s.focus {
-        .Explorer => .Explorer,
-        .Editor => if s.explorer_visible { .Explorer } else { .Editor },
-        .Git => .Editor,
-    }
-}
-
-/// Moves the pane cursor one panel right (clamped at Git).
-pub fn State.focus_right(mut s: State) {
-    s.focus = match s.focus {
-        .Explorer => .Editor,
-        .Editor => if s.git_visible { .Git } else { .Editor },
-        .Git => .Git,
-    }
-}
-
 /// Cycles keyboard focus between visible panels (Tab / Shift-Tab).
 pub fn State.cycle_focus(mut s: State, forward: bool) {
     if forward {
@@ -1253,18 +1215,6 @@ pub fn State.cycle_focus(mut s: State, forward: bool) {
             .Git => .Editor,
         }
     }
-}
-
-/// Commits the selected panel and switches to panel interaction mode.
-pub fn State.enter_panel(mut s: State) {
-    s.mode = .Panel
-    s.pending_g = false
-}
-
-/// Returns from panel interaction mode to panel selection mode.
-pub fn State.leave_panel(mut s: State) {
-    s.mode = .Panes
-    s.pending_g = false
 }
 
 /// Applies a fold toggle to the selected directory and refreshes derived visibility.

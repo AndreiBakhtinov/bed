@@ -1,4 +1,4 @@
-/// Key translation and state-transition tests for panel selection and panel interaction modes.
+/// Key translation and state-transition tests for focused panel interaction.
 namespace bed
 
 fn sample_state() -> State {
@@ -34,7 +34,6 @@ fn sample_state() -> State {
         git_history_scroll: 0u64,
         git_section: .Changes,
         focus: .Explorer,
-        mode: .Panes,
         show_help: false,
         pending_g: false,
         list_h: 10u64,
@@ -47,37 +46,12 @@ fn key_event(code: u32) -> terminal.Event {
     terminal.Event.Key { code: code, mods: 0u8, kind: terminal.KEY_PRESS }
 }
 
-test "pane selection with h/l, Enter commits, Escape returns" {
+test "focused panel keys work directly and Tab cycles focus" {
     provide { std.sys.SystemFs, TreeSitterSys } {
         let s: State = sample_state()
-        assert s.mode is .Panes
-
-        let _ = on_event(mut s, key_event('h'))
         assert s.focus is .Explorer
-        let _ = on_event(mut s, key_event('l'))
-        assert s.focus is .Editor
-        let _ = on_event(mut s, key_event('l'))
-        assert s.focus is .Git
-        let _ = on_event(mut s, key_event('l'))
-        assert s.focus is .Git
 
-        // j duplicates Enter in PANES mode: it commits the panel without moving its selection.
-        let _ = on_event(mut s, key_event('j'))
-        assert s.mode is .Panel
-        assert s.focus is .Git
-        assert s.git_sel == 0u64
-        let _ = on_event(mut s, key_event(terminal.KEY_ESCAPE))
-        assert s.mode is .Panes
-        assert s.focus is .Git
-
-        let _ = on_event(mut s, key_event(terminal.KEY_LEFT))
-        assert s.focus is .Editor
-        let _ = on_event(mut s, key_event('h'))
-        assert s.focus is .Explorer
-        let _ = on_event(mut s, key_event(terminal.KEY_ENTER))
-        assert s.mode is .Panel
-
-        // Explorer works normally after Enter.
+        // Explorer is focused immediately: j/k/G/gg move, h/l fold.
         let _ = on_event(mut s, key_event('j'))
         assert s.tree_sel == 1u64
         let _ = on_event(mut s, key_event('G'))
@@ -97,25 +71,25 @@ test "pane selection with h/l, Enter commits, Escape returns" {
         let _ = on_event(mut s, key_event('l'))
         assert s.visible.len() == 4u64
 
-        // Escape returns to pane selection; the committed panel stays selected.
-        let _ = on_event(mut s, key_event(terminal.KEY_ESCAPE))
-        assert s.mode is .Panes
+        // h/l no longer switch panels; Tab / Shift-Tab do.
+        let _ = on_event(mut s, key_event(terminal.KEY_TAB))
+        assert s.focus is .Editor
+        let _ = on_event(mut s, key_event('h'))
+        assert s.focus is .Editor
+        let _ = on_event(mut s, key_event('l'))
+        assert s.focus is .Editor
+        let _ = on_event(mut s, key_event(terminal.KEY_TAB))
+        assert s.focus is .Git
+        let _ = on_event(mut s, key_event(terminal.KEY_TAB))
         assert s.focus is .Explorer
 
-        let _ = on_event(mut s, key_event('l'))
-        assert s.focus is .Editor
-        let _ = on_event(mut s, key_event(terminal.KEY_ENTER))
-        assert s.mode is .Panel
-        let _ = on_event(mut s, key_event('h'))
-        assert s.mode is .Panel
-        assert s.focus is .Editor
-        let _ = on_event(mut s, key_event(terminal.KEY_ESCAPE))
-        assert s.mode is .Panes
-
-        let _ = on_event(mut s, key_event('l'))
+        let shift_tab: terminal.Event = terminal.Event.Key {
+            code: terminal.KEY_TAB,
+            mods: terminal.MOD_SHIFT,
+            kind: terminal.KEY_PRESS,
+        }
+        let _ = on_event(mut s, shift_tab)
         assert s.focus is .Git
-        let _ = on_event(mut s, key_event(terminal.KEY_ENTER))
-        assert s.mode is .Panel
         let _ = on_event(mut s, key_event('j'))
         assert s.git_sel == 1u64
         let _ = on_event(mut s, key_event('k'))
@@ -131,11 +105,8 @@ test "global help and g prefix inside a panel" {
         assert s.show_help
         let _ = on_event(mut s, key_event('j'))
         assert !s.show_help
-        assert s.mode is .Panes
         assert s.focus is .Explorer
 
-        let _ = on_event(mut s, key_event(terminal.KEY_ENTER))
-        assert s.mode is .Panel
         let _ = on_event(mut s, key_event('g'))
         assert s.pending_g
         let _ = on_event(mut s, key_event('j'))
@@ -172,7 +143,6 @@ test "tilde opens terminal overlay, keys forward to pty and Esc hides" {
 test "tilde opens terminal from explorer and git panels" {
     provide { std.sys.SystemFs, TreeSitterSys } {
         let s: State = sample_state()
-        s.mode = .Panel
         s.focus = .Explorer
         let _ = on_event(mut s, key_event('~'))
         assert s.terminal.open
@@ -180,7 +150,6 @@ test "tilde opens terminal from explorer and git panels" {
         assert !s.terminal.open
 
         let s2: State = sample_state()
-        s2.mode = .Panel
         s2.focus = .Git
         let _ = on_event(mut s2, key_event('~'))
         assert s2.terminal.open
@@ -190,7 +159,6 @@ test "tilde opens terminal from explorer and git panels" {
 test "git panel down and c keys navigate changes and history sections" {
     provide { std.sys.SystemFs, TreeSitterSys } {
         let s: State = sample_state()
-        s.mode = .Panel
         s.focus = .Git
         s.list_h = 5u64
         let _ = on_event(mut s, key_event('j'))
@@ -208,7 +176,6 @@ test "git panel down and c keys navigate changes and history sections" {
         assert s.git_history_sel == 2u64
         let _ = on_event(mut s, key_event(terminal.KEY_ENTER))
         assert s.focus is .Git
-        assert s.mode is .Panel
         assert s.commit_open
         assert s.commit_detail.hash == "ccccccc"
         let _ = on_event(mut s, key_event(terminal.KEY_ESCAPE))
@@ -231,7 +198,6 @@ test "git panel down and c keys navigate changes and history sections" {
 test "git panel c and h go directly to Changes and History" {
     provide { std.sys.SystemFs, TreeSitterSys } {
         let s: State = sample_state()
-        s.mode = .Panel
         s.focus = .Git
         let _ = on_event(mut s, key_event('h'))
         assert s.git_section is .History
@@ -255,7 +221,6 @@ test "git panel c and h go directly to Changes and History" {
 test "git changes d opens working tree diff overlay" {
     provide { std.sys.SystemFs, TreeSitterSys } {
         let s: State = sample_state()
-        s.mode = .Panel
         s.focus = .Git
         s.git_section = .Changes
         let _ = on_event(mut s, key_event('d'))
@@ -264,7 +229,6 @@ test "git changes d opens working tree diff overlay" {
         assert s.commit_content.error.len() > 0u64
         assert !s.editor.loaded
         assert s.focus is .Git
-        assert s.mode is .Panel
 
         s.commit_total_h = 20u64
         s.commit_viewport_h = 5u64
@@ -284,7 +248,6 @@ test "git changes d opens working tree diff overlay" {
 test "commit overlay opens on history Enter and scrolls without moving selection" {
     provide { std.sys.SystemFs, TreeSitterSys } {
         let s: State = sample_state()
-        s.mode = .Panel
         s.focus = .Git
         s.git_section = .History
         s.git_history_sel = 1u64
@@ -292,7 +255,6 @@ test "commit overlay opens on history Enter and scrolls without moving selection
         assert s.commit_open
         assert s.commit_detail.hash == "bbbbbbb"
         assert s.git_history_sel == 1u64
-        assert s.mode is .Panel
         assert !s.commit_zoom
         let _ = on_event(mut s, key_event('z'))
         assert s.commit_zoom
@@ -649,7 +611,6 @@ test "git panel slash searches history by tags and commit message" {
             GitCommit { hash: "bbbbbbb", summary: "docs update", message: "docs update", tags: ["release/v1"], day: "2024-01-01" },
             GitCommit { hash: "ccccccc", summary: "chore", message: "initial commit", day: "2023-12-31" },
         ]
-        s.mode = .Panel
         s.focus = .Git
         s.git_section = .Changes
         s.list_h = 20u64
@@ -714,7 +675,6 @@ test "explorer slash searches file names and opens the selected file" {
         s.root = root
         s.nodes = tree.nodes
         s.visible = rebuild_visible(s.nodes, s.collapsed)
-        s.mode = .Panel
         s.focus = .Explorer
         s.list_h = 20u64
 
@@ -734,13 +694,11 @@ test "explorer slash searches file names and opens the selected file" {
         assert s.editor.loaded
         assert s.editor.buffer.path == std.path.join(s.root, "src/ui.blood")
         assert s.focus is .Editor
-        assert s.mode is .Panel
 
         let s2: State = sample_state()
         s2.root = s.root.clone()
         s2.nodes = s.nodes.clone()
         s2.visible = rebuild_visible(s2.nodes, s2.collapsed)
-        s2.mode = .Panel
         s2.focus = .Explorer
         s2.list_h = 20u64
         let _ = on_event(mut s2, key_event('/'))
@@ -753,9 +711,9 @@ test "explorer slash searches file names and opens the selected file" {
     }
 }
 
-test "explorer slash opens search in panes mode without activation" {
+test "explorer slash opens search from default focus" {
     provide { std.sys.SystemEnv, std.sys.SystemFs, TreeSitterSys } {
-        let td: std.r#test.TempDir = std.r#test.TempDir.with_prefix("bed-tree-search-panes")?
+        let td: std.r#test.TempDir = std.r#test.TempDir.with_prefix("bed-tree-search-default")?
         defer std.r#test.TempDir.close_quiet(move td)
         let root: str = std.r#test.TempDir.path(td)
         std.sys.write_text(std.path.join(root, "main.blood"), "main\n")?
@@ -766,18 +724,15 @@ test "explorer slash opens search in panes mode without activation" {
         s.root = root
         s.nodes = tree.nodes
         s.visible = rebuild_visible(s.nodes, s.collapsed)
-        s.mode = .Panes
         s.focus = .Explorer
         s.list_h = 20u64
 
         let _ = on_event(mut s, key_event('/'))
         assert s.tree_search_open
-        assert s.mode is .Panes
         type_form_text(mut s, "notes")
         assert s.selected_path() == "notes.md"
         let _ = on_event(mut s, key_event(terminal.KEY_ESCAPE))
         assert !s.tree_search_open
-        assert s.mode is .Panes
 
         let _ = on_event(mut s, key_event('/'))
         type_form_text(mut s, "main")
@@ -787,7 +742,6 @@ test "explorer slash opens search in panes mode without activation" {
         assert s.editor.loaded
         assert s.editor.buffer.path == std.path.join(s.root, "main.blood")
         assert s.focus is .Editor
-        assert s.mode is .Panel
     }
 }
 
@@ -804,7 +758,6 @@ test "shift-enter opens selected explorer file in editable modal overlay" {
         s.root = root
         s.nodes = tree.nodes
         s.visible = rebuild_visible(s.nodes, s.collapsed)
-        s.mode = .Panes
         s.focus = .Explorer
         s.list_h = 20u64
         let shift_enter: terminal.Event = terminal.Event.Key {
@@ -820,7 +773,6 @@ test "shift-enter opens selected explorer file in editable modal overlay" {
         assert s.editor.buffer.path == path
         assert s.editor.buffer.lines.len() == 5u64
         assert s.editor.buffer.lines[0] == "let a = 1"
-        assert s.mode is .Panes
         assert s.focus is .Explorer
 
         // Vim motions work inside the modal editor.
@@ -842,13 +794,11 @@ test "shift-enter opens selected explorer file in editable modal overlay" {
         assert s.file_modal_path == ""
         assert !s.editor.loaded
         assert s.focus is .Explorer
-        assert s.mode is .Panes
 
         let s2: State = sample_state()
         s2.root = s.root.clone()
         s2.nodes = s.nodes.clone()
         s2.visible = rebuild_visible(s2.nodes, s2.collapsed)
-        s2.mode = .Panel
         s2.focus = .Explorer
         s2.list_h = 20u64
         let _ = on_event(mut s2, shift_enter)
@@ -857,7 +807,6 @@ test "shift-enter opens selected explorer file in editable modal overlay" {
         let _ = on_event(mut s2, key_event('q'))
         assert !s2.file_modal_open
         assert !s2.editor.loaded
-        assert s2.mode is .Panel
     }
 }
 
@@ -880,7 +829,6 @@ test "shift-enter opens selected git changes file in editable modal overlay" {
         let s: State = sample_state()
         s.root = root.clone()
         s.git.rows = rows.clone()
-        s.mode = .Panel
         s.focus = .Git
         s.git_section = .Changes
         s.list_h = 20u64
@@ -891,7 +839,6 @@ test "shift-enter opens selected git changes file in editable modal overlay" {
         assert s.editor.loaded
         assert s.editor.buffer.lines[0] == "line1"
         assert s.focus is .Git
-        assert s.mode is .Panel
 
         type_keys(mut s, ['i', 'Z', terminal.KEY_ESCAPE])
         assert s.file_modal_open
@@ -901,28 +848,23 @@ test "shift-enter opens selected git changes file in editable modal overlay" {
         assert !s.file_modal_open
         assert !s.editor.loaded
         assert s.focus is .Git
-        assert s.mode is .Panel
 
         let s2: State = sample_state()
         s2.root = root.clone()
         s2.git.rows = rows.clone()
-        s2.mode = .Panes
         s2.focus = .Git
         s2.git_section = .Changes
         s2.list_h = 20u64
         let _ = on_event(mut s2, shift_enter)
         assert s2.file_modal_open
         assert s2.editor.loaded
-        assert s2.mode is .Panes
         assert s2.focus is .Git
         let _ = on_event(mut s2, key_event('q'))
         assert !s2.file_modal_open
-        assert s2.mode is .Panes
 
         let s3: State = sample_state()
         s3.root = root
         s3.git.rows = rows
-        s3.mode = .Panel
         s3.focus = .Git
         s3.git_section = .History
         s3.list_h = 20u64
@@ -942,7 +884,6 @@ test "explorer z collapses all folders and Z expands all" {
             Node { path: "README.md", name: "README.md", depth: 0u64, is_dir: false },
         ]
         s.visible = rebuild_visible(s.nodes, s.collapsed)
-        s.mode = .Panel
         s.focus = .Explorer
         s.list_h = 20u64
         s.tree_sel = 2u64
@@ -967,33 +908,27 @@ test "explorer z collapses all folders and Z expands all" {
     }
 }
 
-test "git panel sections use down and c/h in PANES mode without activation" {
+test "git panel sections use down and c/h" {
     provide { std.sys.SystemFs, TreeSitterSys } {
         let s: State = sample_state()
-        s.mode = .Panes
         s.focus = .Git
         s.git_section = .Changes
         let _ = on_event(mut s, key_event(terminal.KEY_DOWN))
-        assert s.mode is .Panes
         assert s.git_section is .History
         let _ = on_event(mut s, key_event('c'))
-        assert s.mode is .Panes
         assert s.git_section is .Changes
         let _ = on_event(mut s, key_event('h'))
-        assert s.mode is .Panes
         assert s.git_section is .History
         let _ = on_event(mut s, key_event('c'))
         assert s.git_section is .Changes
     }
 }
 
-test "Tab cycles panels in PANES and PANEL modes" {
+test "Tab cycles panels and keeps working after explorer navigation" {
     provide { std.sys.SystemFs, TreeSitterSys } {
         let s: State = sample_state()
-        s.mode = .Panes
         s.focus = .Explorer
         let _ = on_event(mut s, key_event(terminal.KEY_TAB))
-        assert s.mode is .Panes
         assert s.focus is .Editor
         let _ = on_event(mut s, key_event(terminal.KEY_TAB))
         assert s.focus is .Git
@@ -1008,45 +943,38 @@ test "Tab cycles panels in PANES and PANEL modes" {
         let _ = on_event(mut s, shift_tab)
         assert s.focus is .Git
 
-        s.mode = .Panel
         s.focus = .Explorer
         let _ = on_event(mut s, key_event(terminal.KEY_TAB))
-        assert s.mode is .Panel
         assert s.focus is .Editor
         let _ = on_event(mut s, key_event(terminal.KEY_TAB))
         assert s.focus is .Git
         let _ = on_event(mut s, key_event(terminal.KEY_TAB))
         assert s.focus is .Explorer
 
-        // Tab still switches panels after navigating/folding inside Explorer in PANEL mode.
+        // Tab still switches panels after navigating/folding inside Explorer.
         let _ = on_event(mut s, key_event('h'))
         let _ = on_event(mut s, key_event('l'))
         let _ = on_event(mut s, key_event(terminal.KEY_TAB))
-        assert s.mode is .Panel
         assert s.focus is .Editor
     }
 }
 
-test "explorer z toggles all folders in PANES mode without activation" {
+test "explorer z toggles all folders" {
     provide { std.sys.SystemFs, TreeSitterSys } {
         let s: State = sample_state()
-        s.mode = .Panes
         s.focus = .Explorer
         let _ = on_event(mut s, key_event('z'))
-        assert s.mode is .Panes
         assert s.collapsed.contains_str("src")
         assert s.visible.len() == 2u64
         let _ = on_event(mut s, key_event('z'))
-        assert s.mode is .Panes
         assert !s.collapsed.contains_str("src")
         assert s.visible.len() == 4u64
     }
 }
 
-test "explorer and git gg/G jump in PANES mode without activation" {
+test "explorer and git gg/G jump" {
     provide { std.sys.SystemFs, TreeSitterSys } {
         let s: State = sample_state()
-        s.mode = .Panes
         s.focus = .Explorer
         let _ = on_event(mut s, key_event('G'))
         assert s.tree_sel == s.visible.len() - 1u64
@@ -1057,7 +985,6 @@ test "explorer and git gg/G jump in PANES mode without activation" {
         assert s.tree_sel == 0u64
 
         let s2: State = sample_state()
-        s2.mode = .Panes
         s2.focus = .Git
         let _ = on_event(mut s2, key_event('G'))
         assert s2.git_sel == 1u64
@@ -1087,7 +1014,6 @@ test "editable file modal traps keys but allows overlays search and paste" {
         s.root = root
         s.nodes = tree.nodes
         s.visible = rebuild_visible(s.nodes, s.collapsed)
-        s.mode = .Panel
         s.focus = .Explorer
         s.list_h = 20u64
         let file_idx: u64 = 0u64
@@ -1152,12 +1078,10 @@ test "ctrl-e and ctrl-g toggle side panels and focus skips hidden panels" {
         let s: State = sample_state()
         assert s.explorer_visible
         assert s.git_visible
-        s.mode = .Panes
         s.focus = .Explorer
         let _ = on_event(mut s, ctrl_e)
         assert !s.explorer_visible
         assert s.focus is .Editor
-        assert s.mode is .Panes
         let _ = on_event(mut s, ctrl_e)
         assert s.explorer_visible
         assert s.focus is .Editor
@@ -1170,23 +1094,13 @@ test "ctrl-e and ctrl-g toggle side panels and focus skips hidden panels" {
         assert s.git_visible
 
         // Focus navigation skips hidden panels.
-        s.explorer_visible = false
-        s.git_visible = true
-        s.focus = .Editor
-        let _ = on_event(mut s, key_event('h'))
-        assert s.focus is .Editor
-        let _ = on_event(mut s, key_event('l'))
-        assert s.focus is .Git
-        let _ = on_event(mut s, key_event(terminal.KEY_LEFT))
-        assert s.focus is .Editor
-
         s.explorer_visible = true
         s.git_visible = false
         s.focus = .Editor
-        let _ = on_event(mut s, key_event('l'))
-        assert s.focus is .Editor
-        let _ = on_event(mut s, key_event('h'))
+        let _ = on_event(mut s, key_event(terminal.KEY_TAB))
         assert s.focus is .Explorer
+        let _ = on_event(mut s, shift_tab)
+        assert s.focus is .Editor
 
         s.explorer_visible = false
         s.git_visible = true

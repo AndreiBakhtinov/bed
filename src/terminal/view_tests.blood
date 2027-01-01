@@ -18,7 +18,6 @@ fn terminal_view_state() -> State {
         git_history_scroll: 0u64,
         git_section: .Changes,
         focus: .Explorer,
-        mode: .Panes,
         show_help: false,
         pending_g: false,
         list_h: 10u64,

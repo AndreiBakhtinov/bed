@@ -33,26 +33,22 @@ make clean
 
 ## Keys (Vim-style)
 
-The editor starts in **PANES** mode: choose a panel, press `Enter` to work inside it, and `Esc`
-to return to panel selection.
+Keyboard focus is always active: `Tab` / `Shift-Tab` cycle between visible panels (Explorer,
+Editor, Git), and keys bind directly to the focused panel with no separate activation step.
 
-### PANES mode (default)
+### Panels
 
 | Keys | Action |
 |---|---|
-| `h` / `←`, `l` / `→` | Select panel (Explorer → Editor → Git, clamped at edges; in Git panel `h` selects History — use `←` to leave it) |
-| `Enter`, `j` | Commit selection and work in that panel |
-| `Shift-Enter` | Open selected Explorer file or Git Changes file in centered modal editor (in PANES or panel mode) |
-| `Ctrl-E` / `Ctrl-G` | Toggle Explorer / Git panel; freed width goes to Editor (works in any main mode, except terminal overlay) |
 | `Tab` / `Shift-Tab` | Cycle keyboard focus between visible panels (Explorer, Editor, Git) |
-| `g g` / `G` | Jump to top / bottom of the focused Explorer or Git panel |
-| `/` | Search file names in Explorer (works with Explorer selected, without activating the panel) |
+| `Ctrl-E` / `Ctrl-G` | Toggle Explorer / Git panel; freed width goes to Editor (except terminal overlay) |
+| `Shift-Enter` | Open selected Explorer file or Git Changes file in centered modal editor |
 | `~` / `` ` `` | Open centered terminal overlay (works in any non-input mode) |
 | `Alt+F` | Open fuzzy file finder (works outside editor Insert/Command input) |
 | `?` | Toggle key help overlay |
-| `q` | Quit |
+| `q` | Quit (in Explorer / Git) |
 
-### Inside a panel (Explorer / Git)
+### Explorer / Git panels
 
 Drag with the mouse inside a panel to select text and copy it immediately via OSC 52; the selection
 stays clamped to the panel where the drag started and a small `скопировано` badge appears in the
@@ -60,19 +56,18 @@ bottom bar. In the Editor, the line-number/diff gutter is excluded from the copi
 
 | Keys | Action |
 |---|---|
-| `Esc` | Return to PANES mode |
 | `j` / `k`, `↓` / `↑` | Move selection in the focused panel |
 | `h` / `←` | Collapse directory, or jump to parent directory (Explorer) |
 | `l` / `→` | Expand directory, or move to first child (Explorer) |
-| `z` | Toggle collapse/expand all folders (Explorer; works in PANES too, `Z` as well) |
+| `z` / `Z` | Toggle collapse/expand all folders (Explorer) |
 | `Enter`, `Space` | Toggle directory, or pin/open selected file in Editor (Explorer) |
 | `Shift-Enter` | Open selected Explorer file or Git Changes file in centered modal editor (`Esc`/`q` close in Normal mode; full Vim editing and `:w`) |
 | `d` | In Git Changes, open the centered working-tree diff overlay (uncommitted diffs vs `HEAD`) |
 | `Enter` | In Git History, open centered commit-details overlay |
 | `g g` / `G` | Jump to top / bottom |
 | `/` | Search in Explorer (file names) or Git History (tags / commit messages) |
-| `c` / `h` | In the Git panel, switch directly to **Changes** / **History** (also in PANES mode) |
-| `↓` | In the Git panel, toggle between **Changes** and **History** (also in PANES mode) |
+| `c` / `h` | In the Git panel, switch directly to **Changes** / **History** |
+| `↓` | In the Git panel, toggle between **Changes** and **History** |
 | `r` | Reload tree and Git status/history (Git also auto-refreshes on panel focus/Tab/terminal close) |
 | `?` | Toggle key help overlay |
 | `q` | Quit |
@@ -86,9 +81,8 @@ for recent commits reachable from `HEAD`
 (newest first, up to 200 commits; an unborn branch shows `no commits`). History is grouped into
 date sections (`── 2026-01-01 · 3 commits`) with a sticky current-date header while scrolling
 and tags rendered as compact yellow pills next to the
-short hash before the summary. Press `c` for Changes, `h` for History, or `↓` to toggle the sections
-(these work in PANES mode too); `j`/`k`, `g g`/`G`
-and scrolling apply to the selected section. In the Git panel `/` opens a History search over tags
+short hash before the summary. Press `c` for Changes, `h` for History, or `↓` to toggle the sections;
+`j`/`k`, `g g`/`G` and scrolling apply to the selected section. In the Git panel `/` opens a History search over tags
 and commit messages (case-insensitive; whitespace-separated terms must all match, across tags and
 the commit message); `↑`/`↓` move matches, `Enter` opens the selected commit, and `Esc` closes the
 search and restores the full history. History navigation never changes the editor preview.
@@ -114,8 +108,8 @@ tags are rendered as bright yellow pills in the metadata and in the history list
 `Tab`/`Shift-Tab`, between hunks with `n`/`p` (or `]`/`[`), resize with `z`, and close with
 `Esc`, `Enter` or `q`.
 The snapshot (changes, history and the editor diff baseline) refreshes automatically when
-closing the terminal overlay, when the app regains terminal focus, when entering the Git panel,
-and whenever panel focus or the Git section changes. The event loop also polls a cheap Git metadata fingerprint
+closing the terminal overlay, when the app regains terminal focus, when focus moves to the Git
+panel, and whenever panel focus or the Git section changes. The event loop also polls a cheap Git metadata fingerprint
 (`HEAD`, current branch ref, `packed-refs`, `index`) every 500 ms, so external commits, checkouts
 and staging updates appear automatically; a slower 5 s poll refreshes worktree-only status without
 walking commit history. History is reloaded only when Git metadata changes, and `r` performs a full
@@ -313,7 +307,7 @@ passed to `ssh` verbatim, so aliases from `~/.ssh/config` can also be used as `h
 
 ### Fuzzy file finder
 
-Press `Alt+F` (in PANES/PANEL modes, or anywhere outside editor Insert/Command input) to open a
+Press `Alt+F` (anywhere outside editor Insert/Command input) to open a
 centered Helix/Telescope-style file finder over the cached project tree (no filesystem walk
 while typing). It uses the pure-Blood `pkg/fuzzy` Smith-Waterman matcher with
 smart case, ranked top results (up to 200), matched-character highlighting, and `fzf`-style
@@ -329,8 +323,8 @@ highlighting reuses one matcher per frame, so typing stays responsive on large t
 ### File preview while browsing
 
 Moving the Explorer selection over files (`j/k`, `gg/G`, arrows, fold moves) immediately shows the
-file in the Editor pane as **Preview · path** while focus stays in Explorer. Press `/` with Explorer
-selected (in PANES or Explorer panel mode) to filter all project files by filename only
+file in the Editor pane as **Preview · path** while focus stays in Explorer. Press `/` while
+Explorer is focused to filter all project files by filename only
 (case-insensitive, whitespace-separated terms); `↑`/`↓` move matches, `Enter` opens the selected
 file, and `Esc` restores the tree. Selecting a directory
 keeps the last preview. `Enter` on the previewed file pins it as the active editable buffer and
@@ -341,13 +335,13 @@ Press `Shift-Enter` on a file in Explorer (including a file search result) or on
 Git **Changes** to open it for editing in a centered modal editor over the whole UI. The modal uses the full Vim key set and editor
 features (Insert/Visual/Command modes, `/`-less editor motions, operators, `:w`, autosave, LSP,
 Tree-sitter, folds and diagnostics) in a 4/5-screen window. In Normal mode `Esc` or `q` closes the
-modal (saving pending changes first) and restores the previously active editor, focus and panel
-mode; `Insert` `Esc` returns to Normal first.
+modal (saving pending changes first) and restores the previously active editor and focus;
+`Insert` `Esc` returns to Normal first.
 
 ### Editor (Vim modal)
 
-Open a file from Explorer (`Enter` on a file, or from its preview). `Esc` in Normal mode returns
-to PANES.
+Open a file from Explorer (`Enter` on a file, or from its preview). `Tab` switches focus between
+panels; `Esc` in Normal mode cancels pending input and motions.
 
 | Keys | Action |
 |---|---|
@@ -356,7 +350,7 @@ to PANES.
 | `g d`, `g r` | LSP go to definition / list references |
 | `Space r` | Start `:rename ` prompt for the symbol under the cursor |
 | `Ctrl-Space` (Insert) | Request LSP completion (also auto-triggered by server trigger chars) |
-| `Esc` | Insert/Visual/Command → Normal; Normal → PANES |
+| `Esc` | Insert/Visual/Command → Normal; Normal cancels pending input |
 | `h j k l`, `w b e`, `0 ^ $`, `g g` / `G` | Motions; counts work (`3j`, `2w`, …) |
 | `d c y` + motion | Delete / change / yank (`d w`, `c $`, `y j`, …) |
 | `d d`, `c c`, `y y` | Linewise delete / change / yank (counts work) |
@@ -507,5 +501,5 @@ bed/
   with every folder folded; `l`/`Enter` expands a folder and `z` toggles all folds. It skips `.git`,
   sorts folders first with case-insensitive natural names, and bounds cached entries at `MAX_NODES`.
 - Git status works without shelling out; outside a repository the panel degrades gracefully.
-- Headless tests cover folding, scrolling, navigation, pane switching, help state and rendering.
+- Headless tests cover folding, scrolling, navigation, panel focus switching, help state and rendering.
 - Roadmap and performance gates: [`PLAN.md`](PLAN.md).

@@ -550,7 +550,6 @@ pub fn State.lsp_jump_location(mut s: State, loc: LspLocation) -> bool needs { s
     s.editor.vim_mode = .Normal
     s.editor.reset_pending()
     s.focus = .Editor
-    s.mode = .Panel
     s.pending_g = false
     true
 }

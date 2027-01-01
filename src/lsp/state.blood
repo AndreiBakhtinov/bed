@@ -985,6 +985,5 @@ pub fn State.diag_list_accept(mut s: State) -> bool {
     Buffer.clamp_normal(mut s.editor.buffer)
     s.close_diag_list()
     s.focus = .Editor
-    s.mode = .Panel
     true
 }

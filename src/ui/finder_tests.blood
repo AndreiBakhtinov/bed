@@ -28,7 +28,6 @@ fn finder_state_with(root: str, nodes: Vec<Node>) -> State {
         git_history_scroll: 0u64,
         git_section: .Changes,
         focus: .Explorer,
-        mode: .Panes,
         show_help: false,
         pending_g: false,
         list_h: 10u64,
@@ -89,7 +88,6 @@ test "fuzzy finder accept opens the selected file and closes the overlay" {
         assert s.editor.loaded
         assert s.editor.buffer.path == std.path.join(root, "README.md")
         assert s.focus is .Editor
-        assert s.mode is .Panel
     }
 }
 

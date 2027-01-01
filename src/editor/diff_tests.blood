@@ -69,7 +69,6 @@ test "git panel selection previews changed file and Enter focuses it" {
         std.sys.write_text(path, "hello\n")?
 
         let s: State = State.open(root)
-        s.mode = .Panel
         s.focus = .Git
         let rows: Vec<GitRow> = [GitRow { code: " M", path: "a.blood", tone: TONE_WARN }]
         s.git = GitInfo { available: true, branch: "main", rows: rows, history: Vec.new(), message: "" }
@@ -80,7 +79,6 @@ test "git panel selection previews changed file and Enter focuses it" {
         assert s.editor.buffer.path == path
         let _ = on_event(mut s, key(terminal.KEY_ENTER))
         assert s.focus is .Editor
-        assert s.mode is .Panel
         assert !s.editor.preview
     }
 }

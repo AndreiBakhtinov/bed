@@ -427,24 +427,17 @@ fn focus_label(focus: Focus) -> str {
 }
 
 fn draw_status<Msg>(mut v: tui.View<Msg>, s: State, th: tui.Theme) {
-    let in_editor: bool = s.mode is .Panel && s.focus is .Editor && s.editor.loaded
-    let mode_label: str = if s.mode is .Panes {
-        "PANES"
-    } else if in_editor {
+    let in_editor: bool = s.focus is .Editor && s.editor.loaded
+    let mode_label: str = if in_editor {
         vim_mode_label(s.editor.vim_mode)
     } else {
         focus_label(s.focus)
     }
-    let focus_name: str = focus_label(s.focus)
     v.row_keyed("status", width: .Fill, height: .fixed(1), gap: 1, padding: .x(1), background: th.sunken) { mut v =>
         v.rich { mut v =>
             v.span("bed", tui.Style { foreground: th.title.foreground, attributes: th.title.attributes })
             v.span("  ")
             v.span(mode_label, tui.Style { foreground: th.accent.foreground, attributes: th.accent.attributes | ui.tokens.ATTR_BOLD })
-            if s.mode is .Panes {
-                v.span(" · ")
-                v.span(focus_name, tui.Style { foreground: th.title.foreground, attributes: th.title.attributes })
-            }
             if in_editor {
                 v.span("  ")
                 let name: str = display_path(s.root, s.editor.buffer.path)
@@ -503,7 +496,7 @@ fn draw_hint<Msg>(mut v: tui.View<Msg>, key: str, label: str, th: tui.Theme) {
 }
 
 fn draw_hints<Msg>(mut v: tui.View<Msg>, s: State, th: tui.Theme) {
-    let in_editor: bool = s.mode is .Panel && s.focus is .Editor && s.editor.loaded
+    let in_editor: bool = s.focus is .Editor && s.editor.loaded
     v.row_keyed("hints", width: .Fill, height: .fixed(1), gap: 2, padding: .x(1), background: th.sunken) { mut v =>
         if s.toast_text.len() > 0u64 {
             v.rich { mut v =>
@@ -573,7 +566,7 @@ fn draw_hints<Msg>(mut v: tui.View<Msg>, s: State, th: tui.Theme) {
                     draw_hint(mut v, "gg/G", "top/end", th)
                 },
                 .Normal => {
-                    draw_hint(mut v, "Esc", "panes", th)
+                    draw_hint(mut v, "Esc", "cancel", th)
                     draw_hint(mut v, "i/a", "insert", th)
                     draw_hint(mut v, "v", "visual", th)
                     draw_hint(mut v, ":", "command", th)
@@ -582,22 +575,8 @@ fn draw_hints<Msg>(mut v: tui.View<Msg>, s: State, th: tui.Theme) {
                 },
                 .Command => (),
             }
-        } else if s.mode is .Panes {
-            draw_hint(mut v, "h/l", "select panel", th)
-            draw_hint(mut v, "j/Enter", "work in panel", th)
-            draw_hint(mut v, "Tab", "switch panel", th)
-            if s.focus is .Git {
-                draw_hint(mut v, "c/h/↓", "changes/history", th)
-            }
-            if s.focus is .Explorer {
-                draw_hint(mut v, "z", "fold all", th)
-            }
-            draw_hint(mut v, "Alt-F", "find", th)
-            draw_hint(mut v, "~", "terminal", th)
-            draw_hint(mut v, "?", "help", th)
-            draw_hint(mut v, "q", "quit", th)
         } else {
-            draw_hint(mut v, "Esc", "panels", th)
+            draw_hint(mut v, "Tab", "switch panel", th)
             draw_hint(mut v, "j/k", "move", th)
             if s.focus is .Git {
                 draw_hint(mut v, "c/h/↓", "changes/history", th)
@@ -615,6 +594,7 @@ fn draw_hints<Msg>(mut v: tui.View<Msg>, s: State, th: tui.Theme) {
             }
             draw_hint(mut v, "gg/G", "top/end", th)
             draw_hint(mut v, "r", "refresh", th)
+            draw_hint(mut v, "Alt-F", "find", th)
             draw_hint(mut v, "?", "help", th)
             draw_hint(mut v, "q", "quit", th)
         }
@@ -639,16 +619,14 @@ fn draw_help<Msg>(mut v: tui.View<Msg>) {
     ) { mut v =>
         v.text("blood editor · keys", foreground: fg, bold: true)
         v.divider(foreground: fg, border: .Single, axis: .Horizontal)
-        v.text("PANES (default)", foreground: fg, bold: true)
-        v.text("h l / Tab select   j / Enter open   / search   q quit", foreground: fg)
+        v.text("PANELS", foreground: fg, bold: true)
+        v.text("Tab / Shift-Tab switch   j k move   h l fold   z all   / search", foreground: fg)
+        v.text("Enter open / commit   Shift-Enter modal   r refresh   q quit", foreground: fg)
         v.text("~ terminal · Ctrl-P profiles · Alt+1..9 switch", foreground: fg)
-        v.text("Alt+F fuzzy file finder", foreground: fg)
-        v.text("PANEL", foreground: fg, bold: true)
-        v.text("Esc panes   j k move   h l fold   z all   / search", foreground: fg)
+        v.text("Alt+F fuzzy file finder   g g / G top/end   drag to copy   ? help", foreground: fg)
         v.text("Shift-Enter edit in modal   Esc/q close in Normal   :w save", foreground: fg)
         v.text("Ctrl-E toggle Explorer   Ctrl-G toggle Git   freed space goes to Editor", foreground: fg)
         v.text("Git: c/h/↓ section  / search  d diff  Enter commit  Space open", foreground: fg)
-        v.text("g g / G top/end   r refresh   drag to copy   ? help", foreground: fg)
         v.text("EDITOR (Vim)", foreground: fg, bold: true)
         v.text("i a I A o O insert   Esc normal   Tab 4 spaces", foreground: fg)
         v.text("h j k l w b e 0 ^ $ motions (counts work)", foreground: fg)

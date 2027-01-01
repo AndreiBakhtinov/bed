@@ -127,7 +127,6 @@ test "inline blame debounces committed lines and shows uncommitted immediately" 
         assert s.editor.blame.current.oid == head
 
         // g b opens the commit-details overlay for the blamed line.
-        s.mode = .Panel
         s.focus = .Editor
         let _ = on_editor_key(mut s, 'g', 0u8)
         let _ = on_editor_key(mut s, 'b', 0u8)

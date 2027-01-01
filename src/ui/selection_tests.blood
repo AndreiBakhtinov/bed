@@ -25,7 +25,6 @@ test "selection extracts text and clamps to its panel bounds" {
 
 test "mouse selection is constrained to the panel under the pointer" {
     let s: State = render_state()
-    s.mode = .Panel
     s.focus = .Explorer
     let app = headless(100u16, 24u16)
     let _ = app.draw { mut v => draw(mut s, mut v) }
@@ -187,7 +186,6 @@ test "editor mouse selection excludes the line-number gutter" {
     s.editor.buffer = Buffer.from_text("/project/src/main.blood", "let answer = 42\nsecond line\n")
     s.editor.loaded = true
     s.editor.vim_mode = .Normal
-    s.mode = .Panel
     s.focus = .Editor
     let app = headless(100u16, 24u16)
     let _ = app.draw { mut v => draw(mut s, mut v) }
@@ -215,7 +213,6 @@ test "editor drag highlight excludes the line-number gutter" {
     s.editor.buffer = Buffer.from_text("/project/src/main.blood", "let answer = 42\nsecond line\n")
     s.editor.loaded = true
     s.editor.vim_mode = .Normal
-    s.mode = .Panel
     s.focus = .Editor
     let app = headless(100u16, 24u16)
     let _ = app.draw { mut v => draw(mut s, mut v) }

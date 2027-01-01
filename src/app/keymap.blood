@@ -62,8 +62,7 @@ fn submit_add_profile(mut s: State) needs { std.sys.Fs } {
 
 /// Maps one key event to an action. Ctrl-C is left to the TUI runtime for clean exit.
 ///
-/// `Panes` is the default mode: h/l select a panel and Enter activates it. `Panel` binds the
-/// focused panel's keys and Escape returns to `Panes`.
+/// Focus is always active: Tab / Shift-Tab switch panels and keys bind to the focused panel.
 pub fn on_event(mut s: State, ev: terminal.Event) -> tui.Action needs { std.sys.Fs, TreeSitterSys } {
     match ev {
         .Focus { gained } => {
@@ -477,7 +476,7 @@ pub fn on_event(mut s: State, ev: terminal.Event) -> tui.Action needs { std.sys.
         }
         return action
     }
-    let editor_input: bool = s.mode is .Panel && s.focus is .Editor
+    let editor_input: bool = s.focus is .Editor
         && (s.editor.vim_mode is .Insert || s.editor.vim_mode is .Command)
     if !editor_input && (mods & terminal.MOD_ALT) != 0u8 && (code == 'f' || code == 'F') {
         s.show_help = false
@@ -528,70 +527,6 @@ pub fn on_event(mut s: State, ev: terminal.Event) -> tui.Action needs { std.sys.
             return .Redraw
         }
     }
-    if s.mode is .Panes {
-        if code == 'q' {
-            return .Quit
-        }
-        if code == '?' {
-            s.show_help = true
-            return .Redraw
-        }
-        if code == '/' && s.focus is .Explorer {
-            s.show_help = false
-            s.open_tree_search()
-            s.sync_preview()
-            return .Redraw
-        }
-        if (s.focus is .Explorer || s.focus is .Git) && s.pending_g {
-            s.pending_g = false
-            if code == 'g' {
-                s.jump_top()
-                s.sync_preview()
-                return .Redraw
-            }
-            return .Redraw
-        }
-        if code == 'g' && (s.focus is .Explorer || s.focus is .Git) {
-            s.pending_g = true
-            return .None
-        }
-        if code == 'G' && (s.focus is .Explorer || s.focus is .Git) {
-            s.jump_bottom()
-            s.sync_preview()
-            return .Redraw
-        }
-        if code == 'h' || code == terminal.KEY_LEFT {
-            s.focus_left()
-            return .Redraw
-        }
-        if code == 'l' || code == terminal.KEY_RIGHT {
-            s.focus_right()
-            if s.focus is .Git {
-                s.refresh_git()
-            }
-            return .Redraw
-        }
-        if (code == 'z' || code == 'Z') && s.focus is .Explorer {
-            s.toggle_all_folder_folds()
-            s.sync_preview()
-            return .Redraw
-        }
-        if code == terminal.KEY_ENTER && (mods & terminal.MOD_SHIFT) != 0u8
-            && can_open_file_modal(s)
-        {
-            s.open_file_modal_selected()
-            return .Redraw
-        }
-        if code == terminal.KEY_ENTER || code == 'j' || code == terminal.KEY_DOWN {
-            if s.focus is .Git {
-                s.refresh_git()
-            }
-            s.enter_panel()
-            s.sync_preview()
-            return .Redraw
-        }
-        return .None
-    }
     if s.focus is .Editor {
         return on_editor_key(mut s, code, mods)
     }
@@ -600,10 +535,6 @@ pub fn on_event(mut s: State, ev: terminal.Event) -> tui.Action needs { std.sys.
     }
     if code == '?' {
         s.show_help = true
-        return .Redraw
-    }
-    if code == terminal.KEY_ESCAPE {
-        s.leave_panel()
         return .Redraw
     }
     if code == '/' && s.focus is .Git {
@@ -684,7 +615,7 @@ pub fn on_paste(mut s: State, bytes: [u8]) -> tui.Action {
         return .Redraw
     }
     let editor_insert: bool = s.editor.loaded && s.editor.vim_mode is .Insert
-        && (s.file_modal_open || (s.mode is .Panel && s.focus is .Editor))
+        && (s.file_modal_open || s.focus is .Editor)
     if editor_insert {
         s.lsp_completion_close()
         let text: str = std.text.from_utf8_lossy(bytes)

@@ -33,7 +33,6 @@ fn render_state() -> State {
         git_history_scroll: 0u64,
         git_section: .Changes,
         focus: .Explorer,
-        mode: .Panes,
         show_help: false,
         pending_g: false,
         list_h: 10u64,
@@ -65,23 +64,29 @@ test "draw renders explorer, editor and git panels" {
     assert app.contains("History · 2")
     assert app.contains("abc1234 split git panel")
     assert app.contains("def5678 initial commit")
-    assert app.contains("PANES")
-    assert app.contains("PANES · EXPLORER")
+    assert app.contains("EXPLORER")
     assert app.contains("2 changed")
-    assert app.contains("work in panel")
+    assert app.contains("switch panel")
+    assert app.contains("fold")
 }
 
-test "panel mode renders active editor and panel hints" {
+test "focused editor renders vim mode and hints" {
+    let path: str = "/project/src/main.blood"
+    let ed: EditorState = EditorState.new()
+    ed.buffer = Buffer.from_text(path, "let x = 1\n")
+    ed.loaded = true
+    ed.hl = HighlightState.new(path)
     let panel = State {
-        mode: .Panel,
+        editor: ed,
         focus: .Editor,
         ..render_state()
     }
     let app = headless(100u16, 24u16)
     app.draw { mut v => draw(mut panel, mut v) }
-    assert app.contains("EDITOR")
+    assert app.contains("NORMAL")
+    assert app.contains("insert")
     assert app.contains("Esc")
-    assert app.contains("fold")
+    assert app.contains("cancel")
 }
 
 test "draw shows clean and non-repo git states" {
@@ -108,7 +113,8 @@ test "help overlay opens with Helix help colors" {
     let app = headless(100u16, 24u16)
     app.draw { mut v => draw(mut state, mut v) }
     assert app.contains("blood editor · keys")
-    assert app.contains("PANES (default)")
+    assert app.contains("PANELS")
+    assert app.contains("Tab / Shift-Tab switch")
     let ansi: str = app.ansi_str()
     // ui.help background #7958dc -> SGR 48;2;121;88;220
     assert std.text.contains(ansi, "121;88;220")
@@ -123,7 +129,6 @@ test "modified buffer is highlighted in the explorer tree" {
     let state = State {
         editor: ed,
         focus: .Explorer,
-        mode: .Panel,
         ..render_state()
     }
     let app = headless(100u16, 24u16)
@@ -464,7 +469,6 @@ test "editor draws inline blame annotation on the current line" {
     let state: State = State {
         editor: ed,
         focus: .Editor,
-        mode: .Panel,
         ..render_state()
     }
     let app = headless(160u16, 20u16)
@@ -505,7 +509,6 @@ test "git history renders date sections and tag pills" {
     ]
     let state: State = State {
         git: GitInfo { available: true, branch: "main", rows: Vec.new(), history: history, message: "" },
-        mode: .Panel,
         focus: .Git,
         git_section: .History,
         ..render_state()
@@ -612,7 +615,6 @@ test "git history keeps a sticky date section header while scrolling" {
     ]
     let state: State = State {
         git: GitInfo { available: true, branch: "main", rows: Vec.new(), history: history, message: "" },
-        mode: .Panel,
         focus: .Git,
         git_section: .History,
         git_history_sel: 5u64,
@@ -631,7 +633,6 @@ test "git history search shows prompt and filters tags and messages" {
     ]
     let state: State = State {
         git: GitInfo { available: true, branch: "main", rows: Vec.new(), history: history.clone(), message: "" },
-        mode: .Panel,
         focus: .Git,
         git_section: .History,
         git_search_open: true,
@@ -647,7 +648,6 @@ test "git history search shows prompt and filters tags and messages" {
 
     let empty: State = State {
         git: GitInfo { available: true, branch: "main", rows: Vec.new(), history: history.clone(), message: "" },
-        mode: .Panel,
         focus: .Git,
         git_section: .History,
         git_search_open: true,
@@ -662,7 +662,6 @@ test "git history search shows prompt and filters tags and messages" {
 
 test "explorer search shows prompt and filters file names only" {
     let state: State = render_state()
-    state.mode = .Panel
     state.focus = .Explorer
     state.open_tree_search()
     state.tree_search_push("blood")

@@ -21,7 +21,6 @@ fn host_test_state(text: str, path: str) -> State {
         git_history_scroll: 0u64,
         git_section: .Changes,
         focus: .Editor,
-        mode: .Panel,
         show_help: false,
         pending_g: false,
         list_h: 10u64,

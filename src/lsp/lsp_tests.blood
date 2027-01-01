@@ -21,7 +21,6 @@ fn lsp_test_state(text: str, path: str) -> State {
         git_history_scroll: 0u64,
         git_section: .Changes,
         focus: .Editor,
-        mode: .Panel,
         show_help: false,
         pending_g: false,
         list_h: 10u64,
@@ -568,7 +567,6 @@ test "lsp normal and insert keybindings issue requests" {
         assert s.lsp.active_opened
 
         s.focus = .Editor
-        s.mode = .Panel
         s.editor.vim_mode = .Normal
         s.editor.buffer.cursor_row = 0u64
         s.editor.buffer.cursor_col = 0u64

@@ -232,7 +232,6 @@ pub fn State.finder_accept(mut s: State) needs { std.sys.Fs } {
         .None => {
             load_git_base(mut s.editor, s.root)
             s.focus = .Editor
-            s.mode = .Panel
             s.pending_g = false
         },
     }
