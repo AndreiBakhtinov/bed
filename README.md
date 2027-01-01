@@ -45,6 +45,7 @@ Editor, Git), and keys bind directly to the focused panel with no separate activ
 | `Shift-Enter` | Open selected Explorer file or Git Changes file in centered modal editor |
 | `~` / `` ` `` | Open centered terminal overlay (works in any non-input mode) |
 | `Alt+F` | Open fuzzy file finder (works outside editor Insert/Command input) |
+| `Alt+D` | Open working-tree diff overlay (same as `d` on Git Changes; outside editor Insert/Command input) |
 | `?` | Toggle key help overlay |
 | `q` | Quit (in Explorer / Git) |
 
@@ -94,7 +95,8 @@ each file's unified patch rendered with old/new line-number gutters, tinted `+`/
 highlighting by file extension, stronger inline highlights on the changed part of paired lines,
 accented hunk headers, and raised file headers with a status-tinted letter (subject to
 binary/large-file and truncation limits).
-Pressing `d` on the Git **Changes** section opens the same centered diff window for
+Pressing `d` on the Git **Changes** section (or `Alt+D` from anywhere outside editor
+Insert/Command input) opens the same centered diff window for
 **uncommitted changes** (working tree vs `HEAD`, including staged and unstaged edits plus
 untracked files as additions); `Enter`/`Space` still opens/pins the selected file in the editor.
 The overlay title shows the current branch, uses the same file summary/diff layout and navigation

@@ -245,6 +245,42 @@ test "git changes d opens working tree diff overlay" {
     }
 }
 
+test "Alt+D opens working tree diff from Explorer, Git and editor" {
+    provide { std.sys.SystemFs, TreeSitterSys } {
+        let alt_d: terminal.Event = terminal.Event.Key {
+            code: 'd',
+            mods: terminal.MOD_ALT,
+            kind: terminal.KEY_PRESS,
+        }
+        let s: State = sample_state()
+        s.focus = .Explorer
+        let _ = on_event(mut s, alt_d)
+        assert s.commit_open
+        assert s.commit_worktree
+        assert s.focus is .Explorer
+        let _ = on_event(mut s, key_event(terminal.KEY_ESCAPE))
+        assert !s.commit_open
+
+        s.focus = .Git
+        s.git_section = .History
+        let _ = on_event(mut s, alt_d)
+        assert s.commit_open
+        assert s.commit_worktree
+        assert s.focus is .Git
+        let _ = on_event(mut s, key_event(terminal.KEY_ESCAPE))
+        assert !s.commit_open
+
+        s.focus = .Editor
+        s.editor.vim_mode = .Normal
+        let _ = on_event(mut s, alt_d)
+        assert s.commit_open
+        assert s.commit_worktree
+        assert s.focus is .Editor
+        let _ = on_event(mut s, key_event('q'))
+        assert !s.commit_open
+    }
+}
+
 test "commit overlay opens on history Enter and scrolls without moving selection" {
     provide { std.sys.SystemFs, TreeSitterSys } {
         let s: State = sample_state()

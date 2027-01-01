@@ -483,6 +483,11 @@ pub fn on_event(mut s: State, ev: terminal.Event) -> tui.Action needs { std.sys.
         s.open_finder()
         return .Redraw
     }
+    if !editor_input && (mods & terminal.MOD_ALT) != 0u8 && (code == 'd' || code == 'D') {
+        s.show_help = false
+        s.open_worktree_view()
+        return .Redraw
+    }
     if !editor_input && (code == '~' || code == '`') {
         s.show_help = false
         s.terminal.request_open()

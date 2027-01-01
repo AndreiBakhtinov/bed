@@ -119,6 +119,8 @@ test "help overlay renders grouped two-column cheat sheet" {
     assert app.contains("LSP · AST · COMMANDS")
     assert app.contains("Tab / Shift-Tab")
     assert app.contains("Switch panel")
+    assert app.contains("Alt+D")
+    assert app.contains("Working-tree diff")
     assert app.contains("Save, quit, edit")
     assert app.contains("Alt+arrows AST · Drag to copy · Ctrl-Space completion")
     assert help_overlay_width(100u16) == 92u16

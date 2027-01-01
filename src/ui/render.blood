@@ -652,6 +652,7 @@ fn help_column_left<Msg>(mut v: tui.View<Msg>, fg: ui.tokens.PackedColor) {
         help_row(mut v, "r / q", "Refresh / quit", fg)
         help_row(mut v, "c / h / ↓", "Changes / History", fg)
         help_row(mut v, "d / Enter", "Diff / open", fg)
+        help_row(mut v, "Alt+D", "Working-tree diff", fg)
         help_heading(mut v, "OVERLAYS · FOLDS", fg)
         help_row(mut v, "~ / Alt-F", "Terminal / finder", fg)
         help_row(mut v, "Ctrl-P / Alt+1..9", "Profiles / switch", fg)
