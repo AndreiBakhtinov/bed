@@ -62,18 +62,25 @@ to return to panel selection.
 ### Git panel
 
 The right-hand Git panel is split in half: the top section lists working-tree **Changes**
-(`XY path`), and the bottom section shows **History** as `short-oid summary` rows for recent
-commits reachable from `HEAD` (newest first, up to 200 commits; an unborn branch shows
-`no commits`). Press `c` for Changes or `h` for History (`Tab` still toggles); `j`/`k`, `g g`/`G`
+(`XY path`), and the bottom section shows **History** for recent commits reachable from `HEAD`
+(newest first, up to 200 commits; an unborn branch shows `no commits`). History is grouped into
+date sections (`── 2026-01-01 · 3 commits`) with tags rendered as compact yellow pills next to the
+short hash before the summary. Press `c` for Changes or `h` for History (`Tab` still toggles); `j`/`k`, `g g`/`G`
 and scrolling apply to the selected section. History navigation never changes the editor preview.
 Pressing `Enter` on a History row opens a large centered commit-details window (4/5 of the screen
 by default, like the terminal overlay; `z` toggles maximized). It shows the full hash,
 author/committer identity and dates, parents, the complete commit message, then a **Files changed**
 summary (`status path (+N -M)` for every file, with totals), then a separate **Diffs** section with
-each file's colored unified patch (`+`/`-`, hunk headers, binary/large-file and truncation limits).
-The diff is loaded only when the window opens, bounded by file/blob/line caps. Scroll it with
-`j`/`k`, `PageUp`/`PageDown`, `Ctrl-u`/`Ctrl-d`, `g`/`G`; `z` resizes; close with `Esc`, `Enter`
-or `q`.
+each file's unified patch rendered with old/new line-number gutters, tinted `+`/`-` rows, syntax
+highlighting by file extension, stronger inline highlights on the changed part of paired lines,
+accented hunk headers, and raised file headers with a status-tinted letter (subject to
+binary/large-file and truncation limits).
+The diff is loaded only when the window opens, bounded by file/blob/line caps. Metadata,
+message, file statistics and individual file diffs are separated by full-width horizontal rules;
+tags are rendered as bright yellow pills in the metadata and in the history list. Scroll it with `j`/`k`,
+`PageUp`/`PageDown`, `Space`/`b`, `Ctrl-u`/`Ctrl-d`, `g`/`G`; jump between file diffs with
+`Tab`/`Shift-Tab`, between hunks with `n`/`p` (or `]`/`[`), resize with `z`, and close with
+`Esc`, `Enter` or `q`.
 The snapshot (changes, history and the editor diff baseline) refreshes automatically when
 closing the terminal overlay, when the app regains terminal focus, when entering the Git panel,
 and whenever `Tab` switches sections. The event loop also polls a cheap Git metadata fingerprint

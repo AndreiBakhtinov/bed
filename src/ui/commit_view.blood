@@ -9,12 +9,46 @@ const COMMIT_ROW_ADD: u8 = 4u8
 const COMMIT_ROW_DEL: u8 = 5u8
 const COMMIT_ROW_HUNK: u8 = 6u8
 const COMMIT_ROW_SECTION: u8 = 7u8
+const COMMIT_ROW_TAGS: u8 = 8u8
+const COMMIT_ROW_DIVIDER: u8 = 9u8
+const COMMIT_ROW_DIFF_CTX: u8 = 10u8
+const COMMIT_ROW_DIFF_ADD: u8 = 11u8
+const COMMIT_ROW_DIFF_DEL: u8 = 12u8
+const COMMIT_ROW_DIFF_HUNK: u8 = 13u8
+const COMMIT_ROW_DIFF_META: u8 = 14u8
+const COMMIT_ROW_FILE_HEADER: u8 = 15u8
+const COMMIT_ROW_ERROR: u8 = 16u8
 const COMMIT_PLUS_RGB: u32 = 0x35bf86u32
 const COMMIT_MINUS_RGB: u32 = 0xf22c86u32
 
 struct CommitRow {
     text: str
     kind: u8
+    first: bool = true
+    old_no: u64 = 0u64
+    new_no: u64 = 0u64
+    num_w: u64 = 0u64
+    emph_a: u64 = 0u64
+    emph_b: u64 = 0u64
+    status: str = ""
+    hi_off: u64 = 0u64
+    hi_len: u64 = 0u64
+}
+
+struct DiffLine {
+    kind: u8
+    text: str
+    old_no: u64 = 0u64
+    new_no: u64 = 0u64
+    emph_a: u64 = 0u64
+    emph_b: u64 = 0u64
+}
+
+pub struct CommitLayout {
+    pub rows: Vec<CommitRow>
+    pub spans: Vec<HiSpan>
+    pub file_rows: Vec<u64>
+    pub hunk_rows: Vec<u64>
 }
 
 pub fn commit_overlay_size(cols: u16, rows: u16, zoomed: bool) -> (u16, u16) {
@@ -86,8 +120,314 @@ fn push_commit_row(mut rows: Vec<CommitRow>, line: str, width: u64, kind: u8) {
     }
 }
 
-fn build_commit_rows(detail: GitCommit, content: GitCommitContent, width: u64) -> Vec<CommitRow> {
+fn push_commit_divider(mut rows: Vec<CommitRow>) {
+    rows.push(CommitRow { text: "", kind: COMMIT_ROW_DIVIDER })
+}
+
+fn push_file_header_row(
+    mut rows: Vec<CommitRow>, line: str, status: str, width: u64,
+) {
+    let segs: Vec<WrapSeg> = Vec.with_capacity(4u64)
+    wrap_line(line, width, mut segs)
+    for i in 0..segs.len() {
+        let sg: WrapSeg = segs[i]
+        rows.push(CommitRow {
+            text: line[sg.start..sg.end].clone(),
+            kind: COMMIT_ROW_FILE_HEADER,
+            first: i == 0u64,
+            status: if i == 0u64 { status.clone() } else { "" },
+        })
+    }
+}
+
+fn commit_digits(n: u64) -> u64 {
+    let d: u64 = 1u64
+    let v: u64 = n
+    while v >= 10u64 {
+        v /= 10u64
+        d += 1u64
+    }
+    d
+}
+
+fn diff_utf8_next(s: str, i: u64) -> u64 {
+    let n: u64 = s.len()
+    if i >= n {
+        return n
+    }
+    let b: u8 = s.byte(i)
+    let len: u64 = if b < 0x80u8 {
+        1u64
+    } else if b < 0xE0u8 {
+        2u64
+    } else if b < 0xF0u8 {
+        3u64
+    } else {
+        4u64
+    }
+    let next: u64 = i + len
+    if next > n { n } else { next }
+}
+
+fn diff_utf8_prev(s: str, from: u64) -> u64 {
+    let i: u64 = if from > s.len() { s.len() } else { from }
+    while i > 0u64 && (s.byte(i - 1u64) & 0xC0u8) == 0x80u8 {
+        i -= 1u64
+    }
+    if i > 0u64 { i - 1u64 } else { 0u64 }
+}
+
+/// Length in bytes of the shared UTF-8 prefix of `a` and `b`.
+fn diff_common_prefix(a: str, b: str) -> u64 {
+    let i: u64 = 0u64
+    let n: u64 = if a.len() < b.len() { a.len() } else { b.len() }
+    while i < n {
+        let na: u64 = diff_utf8_next(a, i)
+        let nb: u64 = diff_utf8_next(b, i)
+        if na != nb || a[i..na] != b[i..nb] {
+            break
+        }
+        i = na
+    }
+    i
+}
+
+/// Length in bytes of the shared UTF-8 suffix of `a` and `b`.
+fn diff_common_suffix(a: str, b: str) -> u64 {
+    let ai: u64 = a.len()
+    let bi: u64 = b.len()
+    let total: u64 = 0u64
+    while ai > 0u64 && bi > 0u64 {
+        let pa: u64 = diff_utf8_prev(a, ai)
+        let pb: u64 = diff_utf8_prev(b, bi)
+        if ai - pa != bi - pb || a[pa..ai] != b[pb..bi] {
+            break
+        }
+        total += ai - pa
+        ai = pa
+        bi = pb
+    }
+    total
+}
+
+fn diff_mark_pair(mut lines: Vec<DiffLine>, del_i: u64, add_i: u64) {
+    let old_text: str = lines[del_i].text
+    let new_text: str = lines[add_i].text
+    let prefix: u64 = diff_common_prefix(old_text, new_text)
+    let min_len: u64 = if old_text.len() < new_text.len() {
+        old_text.len()
+    } else {
+        new_text.len()
+    }
+    let room: u64 = if min_len > prefix { min_len - prefix } else { 0u64 }
+    let suffix0: u64 = diff_common_suffix(old_text, new_text)
+    let suffix: u64 = if suffix0 > room { room } else { suffix0 }
+    let old_end: u64 = old_text.len() - suffix
+    let new_end: u64 = new_text.len() - suffix
+    if old_end <= prefix && new_end <= prefix {
+        return
+    }
+    let old_changed: u64 = if old_end > prefix { old_end - prefix } else { 0u64 }
+    let new_changed: u64 = if new_end > prefix { new_end - prefix } else { 0u64 }
+    if old_changed == 0u64 && new_changed == 0u64 {
+        return
+    }
+    // Keep intra-line emphasis tasteful: only when enough of the line is shared.
+    let old_ok: bool = old_text.len() == 0u64 || old_changed * 4u64 <= old_text.len() * 3u64
+    let new_ok: bool = new_text.len() == 0u64 || new_changed * 4u64 <= new_text.len() * 3u64
+    if !(old_ok && new_ok) || prefix + suffix == 0u64 {
+        return
+    }
+    if old_changed > 0u64 {
+        lines[del_i].emph_a = prefix
+        lines[del_i].emph_b = old_end
+    }
+    if new_changed > 0u64 {
+        lines[add_i].emph_a = prefix
+        lines[add_i].emph_b = new_end
+    }
+}
+
+fn parse_hunk_starts(line: str) -> (u64, u64) {
+    if !std.text.starts_with(line, "@@ ") {
+        return (0u64, 0u64)
+    }
+    let i: u64 = 3u64
+    if i < line.len() && line.byte(i) == 45u8 {
+        i += 1u64
+    }
+    let old_start: u64 = 0u64
+    while i < line.len() {
+        let b: u8 = line.byte(i)
+        if b >= 48u8 && b <= 57u8 {
+            old_start = old_start * 10u64 + (b - 48u8).to_u64()
+            i += 1u64
+        } else {
+            break
+        }
+    }
+    while i < line.len() && line.byte(i) != 43u8 {
+        i += 1u64
+    }
+    if i < line.len() {
+        i += 1u64
+    }
+    let new_start: u64 = 0u64
+    while i < line.len() {
+        let b: u8 = line.byte(i)
+        if b >= 48u8 && b <= 57u8 {
+            new_start = new_start * 10u64 + (b - 48u8).to_u64()
+            i += 1u64
+        } else {
+            break
+        }
+    }
+    (old_start, new_start)
+}
+
+fn parse_patch_lines(patch: str) -> Vec<DiffLine> {
+    let out: Vec<DiffLine> = Vec.new()
+    let lines: Vec<str> = std.text.lines(patch)
+    let old_no: u64 = 0u64
+    let new_no: u64 = 0u64
+    let in_hunk: bool = false
+    for line in lines {
+        if std.text.starts_with(line, "@@") {
+            let (os, ns) = parse_hunk_starts(line)
+            old_no = os
+            new_no = ns
+            in_hunk = true
+            out.push(DiffLine { kind: COMMIT_ROW_DIFF_HUNK, text: line.clone() })
+        } else if !in_hunk {
+            out.push(DiffLine { kind: COMMIT_ROW_DIFF_META, text: line.clone() })
+        } else if std.text.starts_with(line, "\\") {
+            out.push(DiffLine { kind: COMMIT_ROW_DIFF_META, text: line.clone() })
+        } else if std.text.starts_with(line, "+") {
+            out.push(DiffLine {
+                kind: COMMIT_ROW_DIFF_ADD,
+                text: line[1u64..line.len()].clone(),
+                old_no: 0u64,
+                new_no: new_no,
+            })
+            new_no += 1u64
+        } else if std.text.starts_with(line, "-") {
+            out.push(DiffLine {
+                kind: COMMIT_ROW_DIFF_DEL,
+                text: line[1u64..line.len()].clone(),
+                old_no: old_no,
+                new_no: 0u64,
+            })
+            old_no += 1u64
+        } else if std.text.starts_with(line, " ") {
+            out.push(DiffLine {
+                kind: COMMIT_ROW_DIFF_CTX,
+                text: line[1u64..line.len()].clone(),
+                old_no: old_no,
+                new_no: new_no,
+            })
+            old_no += 1u64
+            new_no += 1u64
+        } else if line.len() == 0u64 {
+            out.push(DiffLine {
+                kind: COMMIT_ROW_DIFF_CTX,
+                text: "",
+                old_no: old_no,
+                new_no: new_no,
+            })
+            old_no += 1u64
+            new_no += 1u64
+        } else {
+            out.push(DiffLine { kind: COMMIT_ROW_DIFF_META, text: line.clone() })
+        }
+    }
+    // Pair each contiguous deletion block with the following addition block to
+    // highlight the changed middle of corresponding lines.
+    let n: u64 = out.len()
+    let i: u64 = 0u64
+    while i < n {
+        if out[i].kind != COMMIT_ROW_DIFF_DEL {
+            i += 1u64
+            continue
+        }
+        let d0: u64 = i
+        while i < n && out[i].kind == COMMIT_ROW_DIFF_DEL {
+            i += 1u64
+        }
+        let d1: u64 = i
+        let a0: u64 = i
+        while i < n && out[i].kind == COMMIT_ROW_DIFF_ADD {
+            i += 1u64
+        }
+        let a1: u64 = i
+        let dc: u64 = d1 - d0
+        let ac: u64 = a1 - a0
+        let pairs: u64 = if dc < ac { dc } else { ac }
+        for p in 0..pairs {
+            diff_mark_pair(mut out, d0 + p, a0 + p)
+        }
+    }
+    out
+}
+
+fn diff_gutter_width(num_w: u64) -> u64 {
+    num_w * 2u64 + 5u64
+}
+
+fn diff_content_width(width: u64, num_w: u64) -> u64 {
+    let gutter: u64 = diff_gutter_width(num_w)
+    if width > gutter { width - gutter } else { 1u64 }
+}
+
+fn push_diff_row(
+    mut rows: Vec<CommitRow>, mut hi: Vec<HiSpan>, line: str, line_hi: [HiSpan],
+    kind: u8, old_no: u64, new_no: u64, num_w: u64, width: u64,
+    emph_a: u64, emph_b: u64,
+) {
+    let content_w: u64 = diff_content_width(width, num_w)
+    let segs: Vec<WrapSeg> = Vec.with_capacity(4u64)
+    wrap_line(line, content_w, mut segs)
+    for i in 0..segs.len() {
+        let sg: WrapSeg = segs[i]
+        let sa: u64 = 0u64
+        let sb: u64 = 0u64
+        if emph_b > emph_a && emph_a < sg.end && emph_b > sg.start {
+            let lo: u64 = if emph_a > sg.start { emph_a } else { sg.start }
+            let hb: u64 = if emph_b < sg.end { emph_b } else { sg.end }
+            sa = lo - sg.start
+            sb = hb - sg.start
+        }
+        let off: u64 = hi.len()
+        for sp in line_hi {
+            if sp.end <= sg.start || sp.start >= sg.end {
+                continue
+            }
+            let lo: u64 = if sp.start > sg.start { sp.start } else { sg.start }
+            let hb: u64 = if sp.end < sg.end { sp.end } else { sg.end }
+            if lo < hb {
+                push_hi(mut hi, lo - sg.start, hb - sg.start, sp.fg, sp.attrs)
+            }
+        }
+        let hlen: u64 = hi.len() - off
+        rows.push(CommitRow {
+            text: line[sg.start..sg.end].clone(),
+            kind: kind,
+            first: i == 0u64,
+            old_no: old_no,
+            new_no: new_no,
+            num_w: num_w,
+            emph_a: sa,
+            emph_b: sb,
+            hi_off: off,
+            hi_len: hlen,
+        })
+    }
+}
+
+fn build_commit_rows(detail: GitCommit, content: GitCommitContent, width: u64) -> CommitLayout {
     let rows: Vec<CommitRow> = Vec.new()
+    let spans: Vec<HiSpan> = Vec.new()
+    let file_rows: Vec<u64> = Vec.new()
+    let hunk_rows: Vec<u64> = Vec.new()
     let oid: str = if detail.oid.len() > 0u64 {
         detail.oid.clone()
     } else if detail.hash.len() > 0u64 {
@@ -123,7 +463,15 @@ fn build_commit_rows(detail: GitCommit, content: GitCommitContent, width: u64) -
     }
     let parents: str = if detail.parents.len() > 0u64 { detail.parents.clone() } else { "(root)" }
     push_commit_row(mut rows, "Parents: ${parents}", width, COMMIT_ROW_META)
-    rows.push(CommitRow { text: "", kind: COMMIT_ROW_MESSAGE })
+    if detail.tags.len() > 0u64 {
+        let tag_line = ""
+        for i in 0..detail.tags.len() {
+            if i > 0u64 { tag_line.push(" ") }
+            tag_line.push(detail.tags[i])
+        }
+        rows.push(CommitRow { text: tag_line, kind: COMMIT_ROW_TAGS })
+    }
+    push_commit_divider(mut rows)
 
     let raw_msg: str = if detail.message.len() > 0u64 {
         detail.message.clone()
@@ -139,10 +487,9 @@ fn build_commit_rows(detail: GitCommit, content: GitCommitContent, width: u64) -
             push_commit_row(mut rows, line, width, COMMIT_ROW_MESSAGE)
         }
     }
-
-    rows.push(CommitRow { text: "", kind: COMMIT_ROW_MESSAGE })
+    push_commit_divider(mut rows)
     if content.error.len() > 0u64 {
-        push_commit_row(mut rows, "Diff error: ${content.error}", width, COMMIT_ROW_DEL)
+        push_commit_row(mut rows, "Diff error: ${content.error}", width, COMMIT_ROW_ERROR)
     } else if content.files.len() == 0u64 {
         push_commit_row(mut rows, "No file changes", width, COMMIT_ROW_META)
     } else {
@@ -159,10 +506,13 @@ fn build_commit_rows(detail: GitCommit, content: GitCommitContent, width: u64) -
             }
             push_commit_row(mut rows, "${f.status} ${f.path}${stats}", width, COMMIT_ROW_FILE)
         }
-        rows.push(CommitRow { text: "", kind: COMMIT_ROW_MESSAGE })
+        push_commit_divider(mut rows)
         let diff_heading: str = "Diffs · ${n_files} ${word}"
         push_commit_row(mut rows, diff_heading, width, COMMIT_ROW_SECTION)
         for i in 0..n_files {
+            if i > 0u64 {
+                push_commit_divider(mut rows)
+            }
             let f: GitCommitFile = content.files[i]
             let stats: str = if f.added > 0u64 || f.deleted > 0u64 {
                 " (+${f.added} -${f.deleted})"
@@ -170,38 +520,293 @@ fn build_commit_rows(detail: GitCommit, content: GitCommitContent, width: u64) -
                 ""
             }
             let file_title: str = "── ${f.status} ${f.path}${stats}"
-            push_commit_row(mut rows, file_title, width, COMMIT_ROW_FILE)
+            file_rows.push(rows.len())
+            push_file_header_row(mut rows, file_title, f.status, width)
             if f.patch.len() > 0u64 {
-                let plines: Vec<str> = std.text.lines(f.patch)
-                for line in plines {
-                    let kind: u8 = if std.text.starts_with(line, "@@") {
-                        COMMIT_ROW_HUNK
-                    } else if std.text.starts_with(line, "+") {
-                        COMMIT_ROW_ADD
-                    } else if std.text.starts_with(line, "-") {
-                        COMMIT_ROW_DEL
-                    } else if std.text.starts_with(line, "Binary ")
-                        || std.text.starts_with(line, "old mode ")
-                        || std.text.starts_with(line, "new mode ")
-                        || std.text.starts_with(line, "new file mode ")
-                        || std.text.starts_with(line, "deleted file mode ")
-                    {
-                        COMMIT_ROW_META
-                    } else {
-                        COMMIT_ROW_MESSAGE
+                let parsed: Vec<DiffLine> = parse_patch_lines(f.patch)
+                let max_no: u64 = 1u64
+                for dl in parsed {
+                    if dl.old_no > max_no { max_no = dl.old_no }
+                    if dl.new_no > max_no { max_no = dl.new_no }
+                }
+                let nw0: u64 = commit_digits(max_no)
+                let num_w: u64 = if nw0 < 3u64 { 3u64 } else { nw0 }
+                let ext: str = extension_hint(f.path)
+                let old_lex = syntax.start(ext)
+                let new_lex = syntax.start(ext)
+                let scratch: Vec<syntax.Span> = Vec.with_capacity(64u64)
+                let line_hi: Vec<HiSpan> = Vec.with_capacity(32u64)
+                for dl in parsed {
+                    if dl.kind == COMMIT_ROW_DIFF_HUNK {
+                        old_lex = syntax.start(ext)
+                        new_lex = syntax.start(ext)
+                        hunk_rows.push(rows.len())
+                        push_commit_row(mut rows, dl.text, width, COMMIT_ROW_DIFF_HUNK)
+                        continue
                     }
-                    push_commit_row(mut rows, line, width, kind)
+                    if dl.kind == COMMIT_ROW_DIFF_META {
+                        push_commit_row(mut rows, dl.text, width, COMMIT_ROW_DIFF_META)
+                        continue
+                    }
+                    scratch.clear()
+                    if dl.kind == COMMIT_ROW_DIFF_ADD {
+                        syntax.lex_line(mut new_lex, dl.text, mut scratch)
+                    } else if dl.kind == COMMIT_ROW_DIFF_DEL {
+                        syntax.lex_line(mut old_lex, dl.text, mut scratch)
+                    } else {
+                        syntax.lex_line(mut old_lex, dl.text, mut scratch)
+                        scratch.clear()
+                        syntax.lex_line(mut new_lex, dl.text, mut scratch)
+                    }
+                    line_hi.clear()
+                    let cur: u64 = 0u64
+                    for sp in scratch {
+                        if sp.start > cur {
+                            push_hi(
+                                mut line_hi,
+                                cur,
+                                sp.start,
+                                ui.tokens.PackedColor.hex(tone_rgb(.Plain)),
+                                0u16,
+                            )
+                        }
+                        push_hi(
+                            mut line_hi,
+                            sp.start,
+                            sp.end,
+                            ui.tokens.PackedColor.hex(tone_rgb(sp.tone)),
+                            0u16,
+                        )
+                        cur = sp.end
+                    }
+                    if cur < dl.text.len() {
+                        push_hi(
+                            mut line_hi,
+                            cur,
+                            dl.text.len(),
+                            ui.tokens.PackedColor.hex(tone_rgb(.Plain)),
+                            0u16,
+                        )
+                    }
+                    push_diff_row(
+                        mut rows,
+                        mut spans,
+                        dl.text,
+                        line_hi.view_of(),
+                        dl.kind,
+                        dl.old_no,
+                        dl.new_no,
+                        num_w,
+                        width,
+                        dl.emph_a,
+                        dl.emph_b,
+                    )
                 }
             } else {
                 push_commit_row(mut rows, "(no textual diff)", width, COMMIT_ROW_META)
             }
-            rows.push(CommitRow { text: "", kind: COMMIT_ROW_MESSAGE })
         }
         if content.truncated {
             push_commit_row(mut rows, "(diff truncated)", width, COMMIT_ROW_META)
         }
     }
-    rows
+    CommitLayout { rows: rows, spans: spans, file_rows: file_rows, hunk_rows: hunk_rows }
+}
+
+fn diff_line_number_text(no: u64, width: u64) -> str {
+    if no == 0u64 {
+        return std.text.repeat(" ", width)
+    }
+    let text: str = "${no}"
+    if text.len() >= width {
+        return text
+    }
+    let out: str = std.text.repeat(" ", width - text.len())
+    out.push(text)
+    out
+}
+
+fn emit_diff_text<Msg>(
+    mut v: tui.View<Msg>, text: str, spans: [HiSpan], emph_a: u64, emph_b: u64,
+    base_fg: ui.tokens.PackedColor, base_attrs: u16, emph_bg: ui.tokens.PackedColor,
+    th: tui.Theme,
+) {
+    let n: u64 = text.len()
+    if n == 0u64 {
+        return
+    }
+    let emph_on: bool = emph_b > emph_a && emph_a < n
+    let pos: u64 = 0u64
+    let si: u64 = 0u64
+    while pos < n {
+        let cur_fg: ui.tokens.PackedColor = base_fg
+        let cur_attrs: u16 = base_attrs
+        let next: u64 = n
+        while si < spans.len() && spans[si].end <= pos {
+            si += 1u64
+        }
+        if si < spans.len() {
+            let sp: HiSpan = spans[si]
+            if sp.start <= pos {
+                cur_fg = sp.fg
+                cur_attrs = sp.attrs | base_attrs
+                if sp.end > pos && sp.end < next {
+                    next = sp.end
+                }
+            } else if sp.start < next {
+                next = sp.start
+            }
+        }
+        if next <= pos {
+            next = n
+        }
+        if emph_on {
+            if pos < emph_a && emph_a < next {
+                next = emph_a
+            } else if pos >= emph_a && pos < emph_b && emph_b < next {
+                next = emph_b
+            }
+        }
+        let in_emph: bool = emph_on && pos >= emph_a && pos < emph_b
+        let fg: ui.tokens.PackedColor = if in_emph { th.title.foreground } else { cur_fg }
+        let attrs: u16 = if in_emph { cur_attrs | ui.tokens.ATTR_BOLD } else { cur_attrs }
+        let bg: ui.tokens.PackedColor = if in_emph {
+            emph_bg
+        } else {
+            ui.tokens.PackedColor.default()
+        }
+        v.span(
+            text[pos..next],
+            tui.Style { foreground: fg, background: bg, attributes: attrs },
+        )
+        pos = next
+        if si < spans.len() && pos >= spans[si].end {
+            si += 1u64
+        }
+    }
+}
+
+fn draw_commit_diff_row<Msg>(
+    mut v: tui.View<Msg>, row: CommitRow, all_spans: [HiSpan], th: tui.Theme,
+) {
+    let plus: ui.tokens.PackedColor = ui.tokens.PackedColor.hex(COMMIT_PLUS_RGB)
+    let minus: ui.tokens.PackedColor = ui.tokens.PackedColor.hex(COMMIT_MINUS_RGB)
+    let base: ui.tokens.PackedColor = th.sunken
+    let kind: u8 = row.kind
+    let bg: ui.tokens.PackedColor = if kind == COMMIT_ROW_DIFF_ADD {
+        ui.tokens.PackedColor.tint(base, plus, 34u8)
+    } else if kind == COMMIT_ROW_DIFF_DEL {
+        ui.tokens.PackedColor.tint(base, minus, 34u8)
+    } else if kind == COMMIT_ROW_DIFF_HUNK {
+        ui.tokens.PackedColor.tint(base, th.border_focus, 72u8)
+    } else {
+        base
+    }
+    let emph_bg: ui.tokens.PackedColor = if kind == COMMIT_ROW_DIFF_ADD {
+        ui.tokens.PackedColor.tint(base, plus, 118u8)
+    } else {
+        ui.tokens.PackedColor.tint(base, minus, 118u8)
+    }
+    if kind == COMMIT_ROW_DIFF_HUNK {
+        v.rich(width: .Fill, height: .fixed(1), background: bg) { mut v =>
+            v.span(" ")
+            v.span(
+                row.text,
+                tui.Style {
+                    foreground: th.accent.foreground,
+                    attributes: ui.tokens.ATTR_BOLD,
+                },
+            )
+        }
+        return
+    }
+    if kind == COMMIT_ROW_DIFF_META {
+        v.rich(width: .Fill, height: .fixed(1), background: bg) { mut v =>
+            v.span("  ")
+            v.span(
+                row.text,
+                tui.Style {
+                    foreground: th.quiet.foreground,
+                    attributes: th.quiet.attributes | ui.tokens.ATTR_ITALIC,
+                },
+            )
+        }
+        return
+    }
+    let content_fg: ui.tokens.PackedColor = if kind == COMMIT_ROW_DIFF_CTX {
+        th.quiet.foreground
+    } else {
+        th.text.foreground
+    }
+    let content_attrs: u16 = if kind == COMMIT_ROW_DIFF_CTX {
+        th.quiet.attributes
+    } else {
+        0u16
+    }
+    let sign: str = if kind == COMMIT_ROW_DIFF_ADD {
+        "+"
+    } else if kind == COMMIT_ROW_DIFF_DEL {
+        "-"
+    } else {
+        " "
+    }
+    let sign_fg: ui.tokens.PackedColor = if kind == COMMIT_ROW_DIFF_ADD {
+        plus
+    } else if kind == COMMIT_ROW_DIFF_DEL {
+        minus
+    } else {
+        th.faint.foreground
+    }
+    let sign_attrs: u16 = if kind == COMMIT_ROW_DIFF_ADD || kind == COMMIT_ROW_DIFF_DEL {
+        ui.tokens.ATTR_BOLD
+    } else {
+        0u16
+    }
+    let nw: u64 = row.num_w
+    let gutter_w: u64 = diff_gutter_width(nw)
+    v.rich(width: .Fill, height: .fixed(1), background: bg) { mut v =>
+        if row.first {
+            let old_txt: str = diff_line_number_text(row.old_no, nw)
+            let new_txt: str = diff_line_number_text(row.new_no, nw)
+            v.span(old_txt, tui.Style {
+                foreground: th.faint.foreground,
+                attributes: 0u16,
+            })
+            v.span(" ", tui.Style { foreground: th.faint.foreground, attributes: 0u16 })
+            v.span(new_txt, tui.Style {
+                foreground: th.faint.foreground,
+                attributes: 0u16,
+            })
+            v.span(" │ ", tui.Style {
+                foreground: th.faint.foreground,
+                attributes: 0u16,
+            })
+            v.span(sign, tui.Style { foreground: sign_fg, attributes: sign_attrs })
+        } else {
+            v.span(
+                std.text.repeat(" ", gutter_w),
+                tui.Style { foreground: th.faint.foreground, attributes: 0u16 },
+            )
+        }
+        let row_spans: [HiSpan] = if row.hi_len > 0u64
+            && row.hi_off + row.hi_len <= all_spans.len()
+        {
+            all_spans[row.hi_off..row.hi_off + row.hi_len]
+        } else {
+            []
+        }
+        emit_diff_text(
+            mut v,
+            row.text,
+            row_spans,
+            row.emph_a,
+            row.emph_b,
+            content_fg,
+            content_attrs,
+            emph_bg,
+            th,
+        )
+    }
 }
 
 pub fn draw_commit_overlay<Msg>(mut v: tui.View<Msg>, mut s: State, th: tui.Theme) {
@@ -212,10 +817,19 @@ pub fn draw_commit_overlay<Msg>(mut v: tui.View<Msg>, mut s: State, th: tui.Them
     let inner_w: u64 = if ow.to_u64() > 4u64 { ow.to_u64() - 4u64 } else { 1u64 }
     let inner_h: u64 = if oh.to_u64() > 4u64 { oh.to_u64() - 4u64 } else { 0u64 }
     let body_h: u64 = if inner_h > 2u64 { inner_h - 2u64 } else { 0u64 }
-    let rows: Vec<CommitRow> = build_commit_rows(s.commit_detail, s.commit_content, inner_w)
+    if s.commit_layout_w != inner_w {
+        let layout: CommitLayout = build_commit_rows(s.commit_detail, s.commit_content, inner_w)
+        s.commit_rows = layout.rows
+        s.commit_spans = layout.spans
+        s.commit_file_rows = layout.file_rows
+        s.commit_hunk_rows = layout.hunk_rows
+        s.commit_layout_w = inner_w
+    }
+    let row_count: u64 = s.commit_rows.len()
+    let all_spans: [HiSpan] = s.commit_spans.view_of()
     s.commit_viewport_h = body_h
-    s.commit_total_h = rows.len()
-    let max_scroll: u64 = if rows.len() > body_h { rows.len() - body_h } else { 0u64 }
+    s.commit_total_h = row_count
+    let max_scroll: u64 = if row_count > body_h { row_count - body_h } else { 0u64 }
     if s.commit_scroll > max_scroll {
         s.commit_scroll = max_scroll
     }
@@ -228,13 +842,13 @@ pub fn draw_commit_overlay<Msg>(mut v: tui.View<Msg>, mut s: State, th: tui.Them
         "commit"
     }
     let title: str = "Commit · ${short}"
-    let end_line: u64 = if scroll + body_h < rows.len() { scroll + body_h } else { rows.len() }
-    let progress: str = if rows.len() > body_h {
-        "${scroll + 1u64}-${end_line}/${rows.len()}"
+    let end_line: u64 = if scroll + body_h < row_count { scroll + body_h } else { row_count }
+    let progress: str = if row_count > body_h {
+        "${scroll + 1u64}-${end_line}/${row_count}"
     } else {
-        "${rows.len()} lines"
+        "${row_count} lines"
     }
-    let hint: str = "${progress} · Esc close · z resize · j/k scroll"
+    let hint: str = "${progress} · Esc close · z resize · Tab file · n/p hunk"
     v.overlay(
         "commit-details",
         tui.Overlay {
@@ -260,32 +874,106 @@ pub fn draw_commit_overlay<Msg>(mut v: tui.View<Msg>, mut s: State, th: tui.Them
         }
         for i in 0..body_h {
             let idx: u64 = scroll + i
-            if idx >= rows.len() {
+            if idx >= row_count {
                 break
             }
-            let row: CommitRow = rows[idx]
-            let fg: ui.tokens.PackedColor = match row.kind {
-                COMMIT_ROW_HASH => th.title.foreground,
-                COMMIT_ROW_SECTION => th.ok.foreground,
-                COMMIT_ROW_META => th.quiet.foreground,
-                COMMIT_ROW_FILE => th.accent.foreground,
-                COMMIT_ROW_ADD => ui.tokens.PackedColor.hex(COMMIT_PLUS_RGB),
-                COMMIT_ROW_DEL => ui.tokens.PackedColor.hex(COMMIT_MINUS_RGB),
-                COMMIT_ROW_HUNK => th.accent.foreground,
-                _ => th.text.foreground,
+            let row: CommitRow = s.commit_rows[idx]
+            if row.kind == COMMIT_ROW_DIVIDER {
+                v.divider(foreground: th.border, border: .Single, axis: .Horizontal)
+            } else if row.kind == COMMIT_ROW_TAGS {
+                let tags: Vec<str> = std.text.split(row.text, " ")
+                v.rich(width: .Fill, height: .fixed(1)) { mut v =>
+                    v.span(
+                        "Tags: ",
+                        tui.Style { foreground: th.quiet.foreground, attributes: th.quiet.attributes },
+                    )
+                    for ti in 0..tags.len() {
+                        if tags[ti].len() > 0u64 {
+                            v.span(
+                                " ${tags[ti]} ",
+                                tui.Style {
+                                    foreground: th.sunken,
+                                    background: th.warn.foreground,
+                                    attributes: ui.tokens.ATTR_BOLD,
+                                },
+                            )
+                        }
+                    }
+                }
+            } else if row.kind == COMMIT_ROW_FILE_HEADER {
+                let prefix_len: u64 = 7u64
+                let can_tint: bool = row.first && row.status.len() == 1u64
+                    && row.text.len() >= prefix_len + 1u64
+                    && std.text.starts_with(row.text, "── ")
+                v.rich(width: .Fill, height: .fixed(1), background: th.raised) { mut v =>
+                    if can_tint {
+                        let status_color: ui.tokens.PackedColor = match row.status {
+                            "A" => ui.tokens.PackedColor.hex(COMMIT_PLUS_RGB),
+                            "D" => ui.tokens.PackedColor.hex(COMMIT_MINUS_RGB),
+                            "M" => th.warn.foreground,
+                            _ => th.accent.foreground,
+                        }
+                        v.span(
+                            row.text[0u64..prefix_len],
+                            tui.Style {
+                                foreground: th.faint.foreground,
+                                attributes: 0u16,
+                            },
+                        )
+                        v.span(
+                            row.text[prefix_len..prefix_len + 1u64],
+                            tui.Style {
+                                foreground: status_color,
+                                attributes: ui.tokens.ATTR_BOLD,
+                            },
+                        )
+                        v.span(
+                            row.text[prefix_len + 1u64..row.text.len()],
+                            tui.Style {
+                                foreground: th.accent.foreground,
+                                attributes: ui.tokens.ATTR_BOLD,
+                            },
+                        )
+                    } else {
+                        v.span(
+                            row.text,
+                            tui.Style {
+                                foreground: th.accent.foreground,
+                                attributes: ui.tokens.ATTR_BOLD,
+                            },
+                        )
+                    }
+                }
+            } else if row.kind == COMMIT_ROW_DIFF_CTX
+                || row.kind == COMMIT_ROW_DIFF_ADD
+                || row.kind == COMMIT_ROW_DIFF_DEL
+                || row.kind == COMMIT_ROW_DIFF_HUNK
+                || row.kind == COMMIT_ROW_DIFF_META
+            {
+                draw_commit_diff_row(mut v, row, all_spans, th)
+            } else {
+                let fg: ui.tokens.PackedColor = match row.kind {
+                    COMMIT_ROW_HASH => th.title.foreground,
+                    COMMIT_ROW_SECTION => th.ok.foreground,
+                    COMMIT_ROW_META => th.quiet.foreground,
+                    COMMIT_ROW_FILE => th.accent.foreground,
+                    COMMIT_ROW_ERROR => ui.tokens.PackedColor.hex(COMMIT_MINUS_RGB),
+                    _ => th.text.foreground,
+                }
+                let attrs: u16 = match row.kind {
+                    COMMIT_ROW_HASH | COMMIT_ROW_SECTION | COMMIT_ROW_FILE => th.title.attributes,
+                    COMMIT_ROW_META => th.quiet.attributes,
+                    COMMIT_ROW_ERROR => ui.tokens.ATTR_BOLD,
+                    _ => th.text.attributes,
+                }
+                v.text(
+                    row.text,
+                    width: .Fill,
+                    height: .fixed(1),
+                    foreground: fg,
+                    attributes: attrs,
+                )
             }
-            let attrs: u16 = match row.kind {
-                COMMIT_ROW_HASH | COMMIT_ROW_SECTION | COMMIT_ROW_FILE | COMMIT_ROW_HUNK => th.title.attributes,
-                COMMIT_ROW_META => th.quiet.attributes,
-                _ => th.text.attributes,
-            }
-            v.text(
-                row.text,
-                width: .Fill,
-                height: .fixed(1),
-                foreground: fg,
-                attributes: attrs,
-            )
         }
     }
 }

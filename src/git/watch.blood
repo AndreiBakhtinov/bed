@@ -26,6 +26,7 @@ pub fn git_watch_signature(root: str) -> str needs { std.sys.Fs } {
     let head_raw: str = std.sys.Fs.read_text(head_path.clone()) ?? ""
     let head_text: str = head_raw.trim()
     let packed_path: str = std.path.join_in(flavor, repo.common_dir, "packed-refs")
+    let tags_path: str = std.path.join_in(flavor, repo.common_dir, "refs/tags")
     let out = "H:"
     out.push(head_text)
     out.push("|HF:")
@@ -34,6 +35,8 @@ pub fn git_watch_signature(root: str) -> str needs { std.sys.Fs } {
     out.push(watch_stat_key(repo.index_path()))
     out.push("|PF:")
     out.push(watch_stat_key(packed_path))
+    out.push("|TD:")
+    out.push(watch_stat_key(tags_path))
     if std.text.starts_with(head_text, "ref: ") {
         let target: str = head_text[5u64..head_text.len()].clone()
         let ref_path: str = std.path.join_in(flavor, repo.common_dir, target)

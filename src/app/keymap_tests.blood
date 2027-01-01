@@ -200,7 +200,7 @@ test "git panel Tab toggles changes/history and navigates each section" {
         assert s.git_section is .History
         let _ = on_event(mut s, key_event('j'))
         assert s.git_history_sel == 1u64
-        assert s.git_history_scroll == 1u64
+        assert s.git_history_scroll == 2u64
         assert s.git_sel == 1u64
         assert !s.editor.loaded
 
@@ -219,7 +219,7 @@ test "git panel Tab toggles changes/history and navigates each section" {
         let _ = on_event(mut s, key_event('g'))
         let _ = on_event(mut s, key_event('g'))
         assert s.git_history_sel == 0u64
-        assert s.git_history_scroll == 0u64
+        assert s.git_history_scroll == 1u64
 
         let _ = on_event(mut s, key_event(terminal.KEY_TAB))
         assert s.git_section is .Changes
@@ -573,5 +573,41 @@ test "ssh picker edits existing profile and preserves options" {
         assert loaded.profiles[0].options.len() == 2u64
         assert loaded.profiles[0].options[1] == "ServerAliveInterval=30"
         assert loaded.profiles[1].name == "dev"
+    }
+}
+
+test "commit overlay jumps between file sections and hunks" {
+    provide { std.sys.SystemFs } {
+        let s: State = sample_state()
+        s.commit_open = true
+        s.commit_total_h = 100u64
+        s.commit_viewport_h = 10u64
+        s.commit_file_rows = [20u64, 50u64]
+        s.commit_hunk_rows = [25u64, 55u64]
+
+        let _ = on_event(mut s, key_event(terminal.KEY_TAB))
+        assert s.commit_scroll == 20u64
+        let _ = on_event(mut s, key_event(terminal.KEY_TAB))
+        assert s.commit_scroll == 50u64
+        let shift_tab: terminal.Event = terminal.Event.Key {
+            code: terminal.KEY_TAB,
+            mods: terminal.MOD_SHIFT,
+            kind: terminal.KEY_PRESS,
+        }
+        let _ = on_event(mut s, shift_tab)
+        assert s.commit_scroll == 20u64
+
+        let _ = on_event(mut s, key_event('n'))
+        assert s.commit_scroll == 25u64
+        let _ = on_event(mut s, key_event(']'))
+        assert s.commit_scroll == 55u64
+        let _ = on_event(mut s, key_event('p'))
+        assert s.commit_scroll == 25u64
+        let _ = on_event(mut s, key_event('['))
+        assert s.commit_scroll == 25u64
+        let _ = on_event(mut s, key_event('G'))
+        assert s.commit_scroll == 90u64
+        let _ = on_event(mut s, key_event('b'))
+        assert s.commit_scroll == 81u64
     }
 }

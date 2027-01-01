@@ -19,6 +19,110 @@ pub struct GitCommit {
     pub committer_time: i64 = 0i64
     pub committer_tz: i32 = 0i32
     pub parents: str = ""
+    pub day: str = ""
+    pub tags: Vec<str> = Vec.new()
+}
+
+/// Display row kinds for the flattened history list (date section headers + commits).
+pub const HISTORY_ROW_DATE: u8 = 0u8
+pub const HISTORY_ROW_COMMIT: u8 = 1u8
+
+@derive(Copy)
+pub struct HistoryEntry {
+    pub kind: u8
+    pub commit_index: u64
+    pub count: u64
+}
+
+pub fn history_day_from(ts: i64, tz_min: i32) -> str {
+    let t: std.time.Timestamp = std.time.Timestamp { ns: ts * 1_000_000_000i64 }
+    let dt: std.time.DateTime = std.time.at_offset(t, tz_min.to_i64() * 60i64)
+    std.time.format_civil(dt, "%Y-%m-%d")
+}
+
+pub fn history_day_key(commit: GitCommit) -> str {
+    if commit.day.len() > 0u64 {
+        return commit.day.clone()
+    }
+    history_day_from(commit.author_time, commit.author_tz)
+}
+
+/// Flattens history into per-date section headers followed by commit rows.
+pub fn build_history_entries(history: [GitCommit]) -> Vec<HistoryEntry> {
+    let out: Vec<HistoryEntry> = Vec.with_capacity(history.len() + 8u64)
+    let i: u64 = 0u64
+    while i < history.len() {
+        let day: str = history_day_key(history[i])
+        let start: u64 = i
+        let j: u64 = i + 1u64
+        while j < history.len() && history_day_key(history[j]) == day {
+            j += 1u64
+        }
+        out.push(HistoryEntry {
+            kind: HISTORY_ROW_DATE,
+            commit_index: start,
+            count: j - start,
+        })
+        for k in start..j {
+            out.push(HistoryEntry { kind: HISTORY_ROW_COMMIT, commit_index: k, count: 0u64 })
+        }
+        i = j
+    }
+    out
+}
+
+pub fn history_total_display_rows(history: [GitCommit]) -> u64 {
+    build_history_entries(history).len()
+}
+
+pub fn history_selected_display_row(history: [GitCommit], commit_index: u64) -> u64 {
+    let rows: Vec<HistoryEntry> = build_history_entries(history)
+    for i in 0..rows.len() {
+        if rows[i].kind == HISTORY_ROW_COMMIT && rows[i].commit_index == commit_index {
+            return i
+        }
+    }
+    0u64
+}
+
+fn collect_tags_by_commit(repo: git.Repo, mut store: git.object.Store) -> std.Map<str, Vec<str>> needs { std.sys.Fs } {
+    let out: std.Map<str, Vec<str>> = std.Map.new()
+    let refs: Vec<git.refs.Ref> = git.refs.list_tags(repo) ?? Vec.new()
+    for r in refs {
+        let prefix: str = "refs/tags/"
+        if !std.text.starts_with(r.name, prefix) {
+            continue
+        }
+        let target: Option<git.Oid> = match r.target {
+            .Direct { oid } => .Some(oid),
+            .Symbolic { .. } => .None,
+        }
+        let .Some(oid) = target else { continue }
+        let commit_oid: Option<git.Oid> = try {
+            let (peeled, _) = git.object.Store.peel_to_commit(mut store, oid)?
+            .Some(peeled)
+        } catch {
+            git.Error.NotARepo | git.Error.BadGitFile | git.Error.InvalidOid
+                | git.Error.ObjectNotFound | git.Error.AmbiguousPrefix
+                | git.Error.BadObject { .. } | git.Error.BadPack { .. }
+                | git.Error.BadPackIndex { .. } | git.Error.BadDelta { .. }
+                | git.Error.DeltaDepthExceeded | git.Error.DeltaCycle
+                | git.Error.ObjectTooLarge { .. } | git.Error.ChecksumMismatch
+                | git.Error.DecompressFailed | git.Error.RefNotFound | git.Error.BadRef
+                | git.Error.RefLoop | git.Error.BadRevSpec | git.Error.PathNotFound
+                | git.Error.UnsupportedFormat | git.Error.Index { .. }
+                | std.sys.IoError { .. } => .None,
+        }
+        let .Some(peeled_oid) = commit_oid else { continue }
+        let key: str = peeled_oid.to_hex()
+        let list: Vec<str> = match out.lookup(key) {
+            .Some(existing) => existing,
+            .None => Vec.new(),
+        }
+        list.push(r.name[prefix.len()..r.name.len()].clone())
+        out.insert(key, list)
+    }
+    out
 }
 
 /// Walks commits reachable from `HEAD` newest-first; an unborn `HEAD` yields an empty list.
@@ -28,6 +132,7 @@ pub fn history_for_repo(repo: git.Repo) -> Vec<GitCommit> needs { std.sys.Fs } f
         return Vec.new()
     }
     let store: git.object.Store = git.object.Store.open(repo)?
+    let tags_by_commit: std.Map<str, Vec<str>> = collect_tags_by_commit(repo, mut store)
     let walk: git.rev.Walk = git.rev.Walk.new(git.rev.WalkOptions {
         max_count: GIT_HISTORY_LIMIT,
     })
@@ -41,10 +146,15 @@ pub fn history_for_repo(repo: git.Repo) -> Vec<GitCommit> needs { std.sys.Fs } f
             if pi > 0u64 { parents.push(" ") }
             parents.push(git.Oid.short_hex(commit.parents[pi], 7u64))
         }
+        let oid_hex: str = e.oid.to_hex()
+        let tags: Vec<str> = match tags_by_commit.lookup(oid_hex.clone()) {
+            .Some(list) => list,
+            .None => Vec.new(),
+        }
         out.push(GitCommit {
             hash: git.Oid.short_hex(e.oid, 7u64),
             summary: commit.summary.clone(),
-            oid: e.oid.to_hex(),
+            oid: oid_hex,
             message: commit.message.clone(),
             author_name: commit.author.name.clone(),
             author_email: commit.author.email.clone(),
@@ -55,6 +165,8 @@ pub fn history_for_repo(repo: git.Repo) -> Vec<GitCommit> needs { std.sys.Fs } f
             committer_time: commit.committer.timestamp,
             committer_tz: commit.committer.tz_offset_min,
             parents: parents,
+            day: history_day_from(commit.author.timestamp, commit.author.tz_offset_min),
+            tags: tags,
         })
     }
     out

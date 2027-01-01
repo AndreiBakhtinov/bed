@@ -57,6 +57,11 @@ pub struct State {
     pub commit_total_h: u64 = 0u64
     pub commit_content: GitCommitContent = GitCommitContent {}
     pub commit_zoom: bool = false
+    pub commit_file_rows: Vec<u64> = Vec.new()
+    pub commit_hunk_rows: Vec<u64> = Vec.new()
+    pub commit_rows: Vec<CommitRow> = Vec.new()
+    pub commit_spans: Vec<HiSpan> = Vec.new()
+    pub commit_layout_w: u64 = 0u64
     pub finder_open: bool = false
     pub finder_query: str = ""
     pub finder_sel: u64 = 0u64
@@ -225,6 +230,18 @@ pub fn State.refresh(mut s: State) needs { std.sys.Fs } {
     s.refresh_git()
 }
 
+/// Keeps the selected history commit visible in the flattened date-section/commit row list.
+pub fn State.fit_history_scroll(mut s: State) {
+    let (_, history_h) = git_split_rows(s.list_h)
+    let total: u64 = history_total_display_rows(s.git.history)
+    let sel_row: u64 = if s.git.history.len() == 0u64 {
+        0u64
+    } else {
+        history_selected_display_row(s.git.history, s.git_history_sel)
+    }
+    s.git_history_scroll = fit_scroll(sel_row, s.git_history_scroll, total, history_h)
+}
+
 fn fit_git_selection(mut s: State) {
     let (changes_h, history_h) = git_split_rows(s.list_h)
     let gn = s.git.rows.len()
@@ -240,7 +257,7 @@ fn fit_git_selection(mut s: State) {
     } else if s.git_history_sel >= hn {
         s.git_history_sel = hn - 1u64
     }
-    s.git_history_scroll = fit_scroll(s.git_history_sel, s.git_history_scroll, hn, history_h)
+    s.fit_history_scroll()
 }
 
 fn git_status_equal(a: GitInfo, b: GitInfo) -> bool {
@@ -267,8 +284,13 @@ fn git_info_equal(a: GitInfo, b: GitInfo) -> bool {
     for i in 0..a.history.len() {
         let ha: GitCommit = a.history[i]
         let hb: GitCommit = b.history[i]
-        if ha.hash != hb.hash || ha.summary != hb.summary {
+        if ha.hash != hb.hash || ha.summary != hb.summary || ha.tags.len() != hb.tags.len() {
             return false
+        }
+        for j in 0..ha.tags.len() {
+            if ha.tags[j] != hb.tags[j] {
+                return false
+            }
         }
     }
     true
@@ -327,11 +349,9 @@ pub fn State.select_git_section(mut s: State, section: GitSection) {
     }
     s.git_section = section
     s.pending_g = false
-    let (changes_h, history_h) = git_split_rows(s.list_h)
+    let (changes_h, _history_h) = git_split_rows(s.list_h)
     if s.git_section is .History {
-        s.git_history_scroll = fit_scroll(
-            s.git_history_sel, s.git_history_scroll, s.git.history.len(), history_h,
-        )
+        s.fit_history_scroll()
     } else {
         s.git_scroll = fit_scroll(s.git_sel, s.git_scroll, s.git.rows.len(), changes_h)
     }
@@ -365,12 +385,22 @@ pub fn State.open_commit_view(mut s: State) needs { std.sys.Fs } {
     s.commit_viewport_h = 0u64
     s.commit_total_h = 0u64
     s.commit_zoom = false
+    s.commit_file_rows = Vec.new()
+    s.commit_hunk_rows = Vec.new()
+    s.commit_rows = Vec.new()
+    s.commit_spans = Vec.new()
+    s.commit_layout_w = 0u64
 }
 
 pub fn State.close_commit_view(mut s: State) {
     s.commit_open = false
     s.commit_scroll = 0u64
     s.commit_zoom = false
+    s.commit_file_rows = Vec.new()
+    s.commit_hunk_rows = Vec.new()
+    s.commit_rows = Vec.new()
+    s.commit_spans = Vec.new()
+    s.commit_layout_w = 0u64
 }
 
 /// Toggles the commit-details window between its large default and maximized size.
@@ -398,6 +428,64 @@ pub fn State.scroll_commit_view(mut s: State, down: bool, amount: u64) {
         s.commit_scroll = 0u64
     } else {
         s.commit_scroll -= amount
+    }
+}
+
+fn commit_jump_row(rows: [u64], current: u64, next: bool) -> Option<u64> {
+    if next {
+        for i in 0..rows.len() {
+            if rows[i] > current {
+                return .Some(rows[i])
+            }
+        }
+    } else {
+        let found: Option<u64> = .None
+        for i in 0..rows.len() {
+            if rows[i] < current {
+                found = .Some(rows[i])
+            }
+        }
+        return found
+    }
+    .None
+}
+
+fn commit_clamp_scroll(mut s: State) {
+    let max_scroll: u64 = if s.commit_total_h > s.commit_viewport_h {
+        s.commit_total_h - s.commit_viewport_h
+    } else {
+        0u64
+    }
+    if s.commit_scroll > max_scroll {
+        s.commit_scroll = max_scroll
+    }
+}
+
+/// Jumps to the next/previous file diff section in the commit-details window.
+pub fn State.commit_jump_file(mut s: State, next: bool) {
+    if !s.commit_open {
+        return
+    }
+    match commit_jump_row(s.commit_file_rows, s.commit_scroll, next) {
+        .Some(row) => {
+            s.commit_scroll = row
+            commit_clamp_scroll(mut s)
+        },
+        .None => (),
+    }
+}
+
+/// Jumps to the next/previous `@@` hunk in the commit-details window.
+pub fn State.commit_jump_hunk(mut s: State, next: bool) {
+    if !s.commit_open {
+        return
+    }
+    match commit_jump_row(s.commit_hunk_rows, s.commit_scroll, next) {
+        .Some(row) => {
+            s.commit_scroll = row
+            commit_clamp_scroll(mut s)
+        },
+        .None => (),
     }
 }
 
@@ -432,7 +520,7 @@ pub fn State.move_selection(mut s: State, down: bool) {
             s.tree_scroll = fit_scroll(s.tree_sel, s.tree_scroll, n, s.list_h)
         },
         .Git => {
-            let (changes_h, history_h) = git_split_rows(s.list_h)
+            let (changes_h, _history_h) = git_split_rows(s.list_h)
             if s.git_section is .History {
                 let n = s.git.history.len()
                 if n == 0u64 {
@@ -445,9 +533,7 @@ pub fn State.move_selection(mut s: State, down: bool) {
                 } else if s.git_history_sel > 0u64 {
                     s.git_history_sel -= 1u64
                 }
-                s.git_history_scroll = fit_scroll(
-                    s.git_history_sel, s.git_history_scroll, n, history_h,
-                )
+                s.fit_history_scroll()
             } else {
                 let n = s.git.rows.len()
                 if n == 0u64 {
@@ -477,14 +563,12 @@ pub fn State.jump_bottom(mut s: State) {
             }
         },
         .Git => {
-            let (changes_h, history_h) = git_split_rows(s.list_h)
+            let (changes_h, _history_h) = git_split_rows(s.list_h)
             if s.git_section is .History {
                 let n = s.git.history.len()
                 if n > 0u64 {
                     s.git_history_sel = n - 1u64
-                    s.git_history_scroll = fit_scroll(
-                        s.git_history_sel, s.git_history_scroll, n, history_h,
-                    )
+                    s.fit_history_scroll()
                 }
             } else {
                 let n = s.git.rows.len()
@@ -507,7 +591,7 @@ pub fn State.jump_top(mut s: State) {
         .Git => {
             if s.git_section is .History {
                 s.git_history_sel = 0u64
-                s.git_history_scroll = 0u64
+                s.fit_history_scroll()
             } else {
                 s.git_sel = 0u64
                 s.git_scroll = 0u64

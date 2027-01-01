@@ -163,6 +163,7 @@ test "commit details overlay renders metadata, message and scrolls" {
         committer_time: 1700000000i64,
         committer_tz: 180i32,
         parents: "def5678",
+        tags: ["v1.0", "latest"],
     }
     let state: State = State {
         commit_open: true,
@@ -176,6 +177,11 @@ test "commit details overlay renders metadata, message and scrolls" {
     assert app.contains("Author: Ada Lovelace <ada@example.com>")
     assert app.contains("AuthorDate: 2023-11-15 01:13:20 +0300")
     assert app.contains("Parents: def5678")
+    assert app.contains("Tags:")
+    assert app.contains("v1.0")
+    assert app.contains("latest")
+    assert std.text.contains(app.ansi_str(), "255;205;28")
+    assert app.contains("────────")
     assert app.contains("body line")
     assert app.contains("Esc close")
     assert !app.contains("CommitDate:")
@@ -240,6 +246,8 @@ test "commit details overlay renders file summary first then colored diffs" {
     app.draw { mut v => draw(mut state, mut v) }
     assert app.contains("Files changed · 2 files  +3 -1")
     assert app.contains("Diffs · 2 files")
+    assert state.commit_file_rows.len() == 2u64
+    assert state.commit_hunk_rows.len() == 2u64
     assert app.contains("M src/a.blood (+2 -1)")
     assert app.contains("A src/b.blood (+1 -0)")
     let screen_text: str = app.text()
@@ -255,7 +263,128 @@ test "commit details overlay renders file summary first then colored diffs" {
     assert app2.contains("+new")
     assert app2.contains("-old")
     assert app2.contains("+added")
+    assert app2.contains("│ -old")
+    assert app2.contains("│ +new")
+    assert app2.contains("│ +added")
     let ansi: str = app2.ansi_str()
     assert std.text.contains(ansi, "53;191;134")
     assert std.text.contains(ansi, "242;44;134")
+    // subtle green/red row backgrounds over the sunken overlay
+    assert std.text.contains(ansi, "48;2;42;45;62")
+    assert std.text.contains(ansi, "48;2;67;26;62")
+}
+
+test "git history renders date sections and tag pills" {
+    let history: Vec<GitCommit> = [
+        GitCommit {
+            hash: "aaa1111",
+            summary: "ship",
+            author_time: 1700086400i64,
+            author_tz: 0i32,
+            day: "2023-11-15",
+            tags: ["v2", "rc"],
+        },
+        GitCommit {
+            hash: "bbb2222",
+            summary: "previous work",
+            author_time: 1700000000i64,
+            author_tz: 0i32,
+            day: "2023-11-14",
+        },
+    ]
+    let state: State = State {
+        git: GitInfo { available: true, branch: "main", rows: Vec.new(), history: history, message: "" },
+        mode: .Panel,
+        focus: .Git,
+        git_section: .History,
+        ..render_state()
+    }
+    let app = headless(100u16, 24u16)
+    app.draw { mut v => draw(mut state, mut v) }
+    assert app.contains("2023-11-15")
+    assert app.contains("2023-11-14")
+    assert app.contains("aaa1111")
+    assert app.contains("v2")
+    assert app.contains("rc")
+    assert app.contains("ship")
+    let ansi: str = app.ansi_str()
+    // tag pill uses Helix warn yellow #ffcd1c
+    assert std.text.contains(ansi, "255;205;28")
+}
+
+test "commit diff tracks line numbers and emphasizes changed spans" {
+    let files: Vec<GitCommitFile> = [
+        GitCommitFile {
+            path: "src/a.blood",
+            status: "M",
+            added: 1u64,
+            deleted: 1u64,
+            patch: "@@ -10,2 +12,2 @@ fn demo()\n context\n-old alpha\n+new alpha\n",
+        },
+    ]
+    let content: GitCommitContent = GitCommitContent {
+        files: files,
+        added: 1u64,
+        deleted: 1u64,
+    }
+    let detail: GitCommit = GitCommit {
+        hash: "abc1234",
+        summary: "tweak",
+        message: "tweak",
+    }
+    let state: State = State {
+        commit_open: true,
+        commit_detail: detail,
+        commit_content: content,
+        commit_scroll: std.u64.MAX,
+        ..render_state()
+    }
+    let app = headless(100u16, 24u16)
+    app.draw { mut v => draw(mut state, mut v) }
+    assert app.contains("@@ -10,2 +12,2 @@ fn demo()")
+    assert app.contains("│  context")
+    assert app.contains("│ -old alpha")
+    assert app.contains("│ +new alpha")
+    let ansi: str = app.ansi_str()
+    // hunk header tint over sunken background
+    assert std.text.contains(ansi, "48;2;60;36;104")
+    // stronger red/green background on the changed "old" -> "new" span
+    assert std.text.contains(ansi, "48;2;133;33;89")
+    assert std.text.contains(ansi, "48;2;46;101;89")
+}
+
+test "commit diff syntax highlights code tokens" {
+    let files: Vec<GitCommitFile> = [
+        GitCommitFile {
+            path: "src/a.blood",
+            status: "M",
+            added: 2u64,
+            deleted: 0u64,
+            patch: "@@ -0,0 +1,2 @@\n+// note\n+pub fn f() {}\n",
+        },
+    ]
+    let content: GitCommitContent = GitCommitContent {
+        files: files,
+        added: 2u64,
+        deleted: 0u64,
+    }
+    let detail: GitCommit = GitCommit {
+        hash: "abc1234",
+        summary: "add fn",
+        message: "add fn",
+    }
+    let state: State = State {
+        commit_open: true,
+        commit_detail: detail,
+        commit_content: content,
+        commit_scroll: std.u64.MAX,
+        ..render_state()
+    }
+    let app = headless(100u16, 24u16)
+    app.draw { mut v => draw(mut state, mut v) }
+    assert app.contains("│ +// note")
+    assert app.contains("│ +pub fn f() {}")
+    let ansi: str = app.ansi_str()
+    // Helix comment tone #697c81
+    assert std.text.contains(ansi, "105;124;129")
 }

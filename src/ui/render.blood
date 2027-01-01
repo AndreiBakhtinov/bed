@@ -95,8 +95,34 @@ fn draw_git_commit_row<Msg>(
     let summary_attrs: u16 = if selected { th.title.attributes } else { th.text.attributes }
     v.rich(width: .Fill, height: .fixed(1), background: bg) { mut v =>
         v.span(commit.hash, tui.Style { foreground: hash_fg, attributes: hash_attrs })
+        for i in 0..commit.tags.len() {
+            v.span(" ")
+            v.span(
+                " ${commit.tags[i]} ",
+                tui.Style {
+                    foreground: th.base,
+                    background: th.warn.foreground,
+                    attributes: ui.tokens.ATTR_BOLD,
+                },
+            )
+        }
         v.span(" ")
         v.span(commit.summary, tui.Style { foreground: summary_fg, attributes: summary_attrs })
+    }
+}
+
+fn draw_git_history_date<Msg>(
+    mut v: tui.View<Msg>, day: str, count: u64, th: tui.Theme,
+) {
+    let word: str = if count == 1u64 { "commit" } else { "commits" }
+    let count_txt: str = " · ${count} ${word}"
+    v.rich(width: .Fill, height: .fixed(1), background: th.sunken) { mut v =>
+        v.span("── ", tui.Style { foreground: th.faint.foreground, attributes: 0u16 })
+        v.span(
+            day,
+            tui.Style { foreground: th.accent.foreground, attributes: ui.tokens.ATTR_BOLD },
+        )
+        v.span(count_txt, tui.Style { foreground: th.faint.foreground, attributes: 0u16 })
     }
 }
 
@@ -214,10 +240,18 @@ fn draw_git<Msg>(mut v: tui.View<Msg>, s: State, th: tui.Theme) {
                     }
                 }
             } else if history_h > 0u64 {
-                let end: u64 = min_u64(s.git_history_scroll + history_h, s.git.history.len())
+                let entries: Vec<HistoryEntry> = build_history_entries(s.git.history)
+                let end: u64 = min_u64(s.git_history_scroll + history_h, entries.len())
                 for slot in s.git_history_scroll..end {
-                    let selected: bool = s.git_section is .History && slot == s.git_history_sel
-                    draw_git_commit_row(mut v, s.git.history[slot], selected, th)
+                    let entry: HistoryEntry = entries[slot]
+                    if entry.kind == HISTORY_ROW_DATE {
+                        let day: str = history_day_key(s.git.history[entry.commit_index])
+                        draw_git_history_date(mut v, day, entry.count, th)
+                    } else {
+                        let selected: bool = s.git_section is .History
+                            && entry.commit_index == s.git_history_sel
+                        draw_git_commit_row(mut v, s.git.history[entry.commit_index], selected, th)
+                    }
                 }
             }
         } else if s.list_h > 0u64 {
@@ -414,9 +448,7 @@ pub fn draw(mut s: State, mut v: tui.View<Msg>) {
     s.tree_scroll = fit_scroll(s.tree_sel, s.tree_scroll, s.visible.len(), list_h)
     let (git_changes_h, git_history_h) = git_split_rows(list_h)
     s.git_scroll = fit_scroll(s.git_sel, s.git_scroll, s.git.rows.len(), git_changes_h)
-    s.git_history_scroll = fit_scroll(
-        s.git_history_sel, s.git_history_scroll, s.git.history.len(), git_history_h,
-    )
+    s.fit_history_scroll()
     let total_lines: u64 = if s.editor.loaded && s.editor.buffer.lines.len() > 0u64 {
         s.editor.buffer.lines.len()
     } else {

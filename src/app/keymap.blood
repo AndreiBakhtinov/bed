@@ -248,12 +248,18 @@ pub fn on_event(mut s: State, ev: terminal.Event) -> tui.Action needs { std.sys.
             s.scroll_commit_view(true, std.u64.MAX)
         } else if code == 'z' || code == 'Z' {
             s.toggle_commit_zoom()
-        } else if code == terminal.KEY_PAGE_DOWN
+        } else if code == terminal.KEY_TAB {
+            s.commit_jump_file((mods & terminal.MOD_SHIFT) == 0u8)
+        } else if code == 'n' || code == ']' {
+            s.commit_jump_hunk(true)
+        } else if code == 'p' || code == '[' {
+            s.commit_jump_hunk(false)
+        } else if code == terminal.KEY_PAGE_DOWN || code == ' '
             || ((mods & terminal.MOD_CTRL) != 0 && (code == 'd' || code == 'D'))
         {
             let page: u64 = if s.commit_viewport_h > 1u64 { s.commit_viewport_h - 1u64 } else { 1u64 }
             s.scroll_commit_view(true, page)
-        } else if code == terminal.KEY_PAGE_UP
+        } else if code == terminal.KEY_PAGE_UP || code == 'b'
             || ((mods & terminal.MOD_CTRL) != 0 && (code == 'u' || code == 'U'))
         {
             let page: u64 = if s.commit_viewport_h > 1u64 { s.commit_viewport_h - 1u64 } else { 1u64 }

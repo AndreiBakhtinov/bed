@@ -309,3 +309,51 @@ test "load_commit_content returns changed files and unified diff lines" {
         assert s.commit_content.added == 1u64
     }
 }
+
+test "history_for_repo attaches tags and day sections" {
+    provide { std.sys.SystemEnv, std.sys.SystemFs } {
+        let td: std.r#test.TempDir = std.r#test.TempDir.with_prefix("bed-tags")?
+        defer std.r#test.TempDir.close_quiet(move td)
+        let root: str = std.r#test.TempDir.path(td)
+        let git_dir: str = init_test_repo(root)?
+        let first: str = write_test_commit(git_dir, .None, "first", 1700000000u64)?
+        let second: str = write_test_commit(git_dir, .Some(first.clone()), "second", 1700086400u64)?
+        std.sys.write_text(std.path.join(git_dir, "refs/heads/main"), "${second}\n")?
+
+        let tags_dir: str = std.path.join(git_dir, "refs/tags")
+        std.sys.Fs.make_dir_all(tags_dir)?
+        std.sys.write_text(std.path.join(tags_dir, "v1.0"), "${first}\n")?
+        let tag_oid: str = write_loose_object(
+            git_dir,
+            "tag",
+            "object ${second}\ntype commit\ntag v2.0\ntagger Test <t@example.com> 1700086400 +0000\n\nrelease\n",
+        )?
+        std.sys.write_text(std.path.join(tags_dir, "v2.0"), "${tag_oid}\n")?
+
+        let repo: git.Repo = git.open(root)?
+        let history: Vec<GitCommit> = history_for_repo(repo)?
+        assert history.len() == 2u64
+        assert history[0].summary == "second"
+        assert history[0].day == "2023-11-15"
+        assert history[0].tags.len() == 1u64
+        assert history[0].tags[0] == "v2.0"
+        assert history[1].summary == "first"
+        assert history[1].day == "2023-11-14"
+        assert history[1].tags.len() == 1u64
+        assert history[1].tags[0] == "v1.0"
+
+        let entries: Vec<HistoryEntry> = build_history_entries(history)
+        assert entries.len() == 4u64
+        assert entries[0].kind == HISTORY_ROW_DATE
+        assert entries[0].commit_index == 0u64
+        assert entries[0].count == 1u64
+        assert entries[1].kind == HISTORY_ROW_COMMIT
+        assert entries[1].commit_index == 0u64
+        assert entries[2].kind == HISTORY_ROW_DATE
+        assert entries[2].commit_index == 1u64
+        assert entries[3].kind == HISTORY_ROW_COMMIT
+        assert entries[3].commit_index == 1u64
+        assert history_selected_display_row(history, 1u64) == 3u64
+        assert history_total_display_rows(history) == 4u64
+    }
+}
