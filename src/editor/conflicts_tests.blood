@@ -1,0 +1,131 @@
+/// Merge-conflict scanning, resolution, navigation and overlay rendering tests.
+namespace bed
+
+fn conflict_state(text: str) -> State {
+    let ed: EditorState = EditorState.new()
+    ed.buffer = Buffer.from_text("/project/conflict.txt", text)
+    ed.loaded = true
+    ed.hl = HighlightState.new("/project/conflict.txt")
+    State {
+        root: "/project",
+        nodes: Vec.new(),
+        truncated: false,
+        collapsed: std.Set.new(),
+        visible: Vec.new(),
+        tree_sel: 0u64,
+        tree_scroll: 0u64,
+        git: unavailable(),
+        git_sel: 0u64,
+        git_scroll: 0u64,
+        git_history_sel: 0u64,
+        git_history_scroll: 0u64,
+        git_section: .Changes,
+        focus: .Editor,
+        show_help: false,
+        pending_g: false,
+        list_h: 10u64,
+        editor: ed,
+        terminal: TerminalPane.new(),
+    }
+}
+
+const CONFLICT_TEXT: str = "before\n<<<<<<< HEAD\nours line\n=======\ntheirs line\n>>>>>>> feature\nafter\n"
+
+test "conflict scanner finds ours theirs and optional base sections" {
+    let lines: Vec<str> = ["x", "<<<<<<< HEAD", "ours", "||||||| base", "base1", "base2", "=======", "theirs", ">>>>>>> feature", "y"]
+    let hunks: Vec<ConflictHunk> = scan_conflicts(lines.view_of())
+    assert hunks.len() == 1u64
+    let h: ConflictHunk = hunks[0]
+    assert h.start_row == 1u64 && h.end_row == 8u64
+    assert h.ours_start == 2u64 && h.ours_end == 3u64
+    assert h.base_present
+    assert h.base_start == 4u64 && h.base_end == 6u64
+    assert h.theirs_start == 7u64 && h.theirs_end == 8u64
+    assert h.ours_label == "HEAD"
+    assert h.base_label == "base"
+    assert h.theirs_label == "feature"
+}
+
+test "conflict overlay resolves ours theirs both and base" {
+    provide { std.sys.SystemFs, TreeSitterSys } {
+        let s: State = conflict_state(CONFLICT_TEXT)
+        let alt_c: terminal.Event = terminal.Event.Key {
+            code: 'c', mods: terminal.MOD_ALT, kind: terminal.KEY_PRESS,
+        }
+        let _ = on_event(mut s, alt_c)
+        assert s.conflicts_open
+        assert s.conflicts.len() == 1u64
+        let app = tui.TestApp.new<Msg>(100u16, 24u16)
+        app.rt.set_theme(helix_theme(std.sys.ColorDepth.Truecolor))
+        app.draw { mut v => draw(mut s, mut v) }
+        assert app.contains("Conflicts · conflict.txt · 1/1")
+        assert app.contains("OURS · HEAD")
+        assert app.contains("THEIRS · feature")
+        assert app.contains("ours line")
+        assert app.contains("theirs line")
+        assert app.contains("resolve")
+
+        let o: terminal.Event = terminal.Event.Key {
+            code: 'o', mods: 0u8, kind: terminal.KEY_PRESS,
+        }
+        let _ = on_event(mut s, o)
+        assert !s.conflicts_open
+        assert s.editor.buffer.lines.len() == 3u64
+        assert s.editor.buffer.lines[1] == "ours line"
+
+        let s2: State = conflict_state(CONFLICT_TEXT)
+        s2.open_conflicts()
+        let _ = s2.conflicts_resolve(CONFLICT_CHOICE_THEIRS)
+        assert s2.editor.buffer.lines[1] == "theirs line"
+        assert !s2.conflicts_open
+
+        let s3: State = conflict_state(CONFLICT_TEXT)
+        s3.open_conflicts()
+        let _ = s3.conflicts_resolve(CONFLICT_CHOICE_BOTH)
+        assert s3.editor.buffer.lines.len() == 4u64
+        assert s3.editor.buffer.lines[1] == "ours line"
+        assert s3.editor.buffer.lines[2] == "theirs line"
+
+        let s4: State = conflict_state("<<<<<<< HEAD\na\n||||||| base\nb\n=======\nc\n>>>>>>> x\n")
+        s4.open_conflicts()
+        let _ = s4.conflicts_resolve(CONFLICT_CHOICE_BASE)
+        assert s4.editor.buffer.lines[0] == "b"
+
+        let s5: State = conflict_state("before\n<<<<<<< HEAD\n=======\ntheirs\n>>>>>>> x\nafter\n")
+        s5.open_conflicts()
+        let _ = s5.conflicts_resolve(CONFLICT_CHOICE_OURS)
+        assert s5.editor.buffer.lines.len() == 2u64
+        assert s5.editor.buffer.lines[0] == "before"
+        assert s5.editor.buffer.lines[1] == "after"
+    }
+}
+
+test "conflict navigation and diff3 rendering show all sides" {
+    provide { std.sys.SystemFs, TreeSitterSys } {
+        let text: str = "<<<<<<< HEAD\na\n=======\nb\n>>>>>>> x\nmid\n<<<<<<< HEAD\nc\n=======\nd\n>>>>>>> y\n"
+        let s: State = conflict_state(text)
+        s.open_conflicts()
+        assert s.conflicts.len() == 2u64
+        let _ = on_event(mut s, terminal.Event.Key { code: 'n', mods: 0u8, kind: terminal.KEY_PRESS })
+        assert s.conflicts_sel == 1u64
+        let _ = on_event(mut s, terminal.Event.Key { code: 'p', mods: 0u8, kind: terminal.KEY_PRESS })
+        assert s.conflicts_sel == 0u64
+        s.close_conflicts()
+
+        let s2: State = conflict_state(text)
+        let _ = on_event(mut s2, terminal.Event.Key { code: ']', mods: 0u8, kind: terminal.KEY_PRESS })
+        let _ = on_event(mut s2, terminal.Event.Key { code: 'm', mods: 0u8, kind: terminal.KEY_PRESS })
+        assert s2.editor.buffer.cursor_row == 6u64
+        let _ = on_event(mut s2, terminal.Event.Key { code: '[', mods: 0u8, kind: terminal.KEY_PRESS })
+        let _ = on_event(mut s2, terminal.Event.Key { code: 'm', mods: 0u8, kind: terminal.KEY_PRESS })
+        assert s2.editor.buffer.cursor_row == 0u64
+
+        let diff3: State = conflict_state("<<<<<<< HEAD\na\n||||||| base\nbase-line\n=======\nc\n>>>>>>> x\n")
+        diff3.open_conflicts()
+        let app = tui.TestApp.new<Msg>(100u16, 24u16)
+        app.rt.set_theme(helix_theme(std.sys.ColorDepth.Truecolor))
+        app.draw { mut v => draw(mut diff3, mut v) }
+        assert app.contains("BASE · base")
+        assert app.contains("base-line")
+    }
+}

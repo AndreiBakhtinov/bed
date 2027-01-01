@@ -310,6 +310,48 @@ pub fn on_event(mut s: State, ev: terminal.Event) -> tui.Action needs { std.sys.
         }
         return .None
     }
+    if s.conflicts_open {
+        let ctrl: bool = (mods & terminal.MOD_CTRL) != 0u8
+        if code == terminal.KEY_ESCAPE || code == 'q' {
+            s.close_conflicts()
+            return .Redraw
+        }
+        if code == 'o' || code == 'O' {
+            let _ = s.conflicts_resolve(CONFLICT_CHOICE_OURS)
+            return .Redraw
+        }
+        if code == 't' || code == 'T' {
+            let _ = s.conflicts_resolve(CONFLICT_CHOICE_THEIRS)
+            return .Redraw
+        }
+        if code == 'b' {
+            let _ = s.conflicts_resolve(CONFLICT_CHOICE_BOTH)
+            return .Redraw
+        }
+        if code == 'B' {
+            let _ = s.conflicts_resolve(CONFLICT_CHOICE_BASE)
+            return .Redraw
+        }
+        if code == 'n' || code == 'j' || code == terminal.KEY_DOWN {
+            s.conflicts_move(true)
+            return .Redraw
+        }
+        if code == 'p' || code == 'k' || code == terminal.KEY_UP {
+            s.conflicts_move(false)
+            return .Redraw
+        }
+        if code == terminal.KEY_PAGE_DOWN || (ctrl && (code == 'd' || code == 'D')) {
+            let page: u64 = if s.conflicts_viewport_h > 1u64 { s.conflicts_viewport_h - 1u64 } else { 8u64 }
+            s.conflicts_scroll_view(true, page)
+            return .Redraw
+        }
+        if code == terminal.KEY_PAGE_UP || (ctrl && (code == 'u' || code == 'U')) {
+            let page: u64 = if s.conflicts_viewport_h > 1u64 { s.conflicts_viewport_h - 1u64 } else { 8u64 }
+            s.conflicts_scroll_view(false, page)
+            return .Redraw
+        }
+        return .None
+    }
     if s.commit_open {
         if code == terminal.KEY_ESCAPE || code == terminal.KEY_ENTER || code == 'q' {
             s.close_commit_view()
@@ -639,6 +681,11 @@ pub fn on_event(mut s: State, ev: terminal.Event) -> tui.Action needs { std.sys.
     if !editor_input && (mods & terminal.MOD_ALT) != 0u8 && (code == 'd' || code == 'D') {
         s.show_help = false
         s.open_worktree_view()
+        return .Redraw
+    }
+    if !editor_input && (mods & terminal.MOD_ALT) != 0u8 && (code == 'c' || code == 'C') {
+        s.show_help = false
+        s.open_conflicts()
         return .Redraw
     }
     if !editor_input && (mods & terminal.MOD_ALT) != 0u8 && (code == 'h' || code == 'H') {

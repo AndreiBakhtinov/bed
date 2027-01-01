@@ -355,6 +355,10 @@ fn execute_command(mut s: State) -> tui.Action needs { std.sys.Fs, TreeSitterSys
         s.open_diag_list()
         return .Redraw
     }
+    if cmd == "conflicts" || cmd == "conflict" {
+        s.open_conflicts()
+        return .Redraw
+    }
     if cmd == "help" || cmd == "h" {
         s.show_help = true
         return .Redraw
@@ -984,6 +988,10 @@ fn handle_editor_key(mut s: State, code: u32, mods: u8) -> tui.Action needs { st
         } else if code == 't' {
             if !s.ast_jump_type(next) {
                 s.editor.message = "no types"
+            }
+        } else if code == 'm' {
+            if !s.jump_conflict(next) {
+                s.editor.message = "no conflicts"
             }
         }
         s.editor.reset_pending()

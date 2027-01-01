@@ -84,6 +84,14 @@ pub struct State {
     pub history_modal_search_open: bool = false
     pub history_modal_query: str = ""
     pub history_modal_tag_mode: bool = false
+    pub conflicts_open: bool = false
+    pub conflicts: Vec<ConflictHunk> = Vec.new()
+    pub conflicts_sel: u64 = 0u64
+    pub conflicts_scroll: u64 = 0u64
+    pub conflicts_list_scroll: u64 = 0u64
+    pub conflicts_viewport_h: u64 = 0u64
+    pub conflicts_path: str = ""
+    pub conflicts_message: str = ""
     pub git_global_ignore: Option<str> = .None
     pub finder_open: bool = false
     pub finder_query: str = ""

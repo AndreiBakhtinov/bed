@@ -470,6 +470,10 @@ pub fn draw_editor_row<Msg>(
         },
         .None => (),
     }
+    let conflict_marker: bool = std.text.starts_with(line, "<<<<<<<")
+        || std.text.starts_with(line, "|||||||")
+        || std.text.starts_with(line, "=======")
+        || std.text.starts_with(line, ">>>>>>>")
     let sign: str = if mark != DIFF_NONE {
         match mark {
             DIFF_ADD => "+",
@@ -477,6 +481,8 @@ pub fn draw_editor_row<Msg>(
             DIFF_DEL => "-",
             _ => " ",
         }
+    } else if conflict_marker {
+        "!"
     } else if diag_sev is .Some {
         "●"
     } else {
@@ -489,13 +495,15 @@ pub fn draw_editor_row<Msg>(
             DIFF_DEL => ui.tokens.PackedColor.hex(0xf22c86u32),
             _ => comet,
         }
+    } else if conflict_marker {
+        th.danger.foreground
     } else {
         match diag_sev {
             .Some(sev) => diag_color(th, sev),
             .None => comet,
         }
     }
-    let sign_bold: bool = mark != DIFF_NONE || diag_sev is .Some
+    let sign_bold: bool = mark != DIFF_NONE || conflict_marker || diag_sev is .Some
     let idx: u64 = row - s.editor.scroll_row
     let base_spans: [HiSpan] = if idx < s.editor.view_spans.len() {
         s.editor.view_spans[idx].view_of()

@@ -1,0 +1,310 @@
+/// Merge-conflict marker scanning and resolution for the active buffer.
+namespace bed
+
+pub const CONFLICT_CHOICE_OURS: u8 = 0u8
+pub const CONFLICT_CHOICE_THEIRS: u8 = 1u8
+pub const CONFLICT_CHOICE_BOTH: u8 = 2u8
+pub const CONFLICT_CHOICE_BASE: u8 = 3u8
+
+pub struct ConflictHunk {
+    pub start_row: u64
+    pub end_row: u64
+    pub ours_start: u64
+    pub ours_end: u64
+    pub base_start: u64
+    pub base_end: u64
+    pub base_present: bool
+    pub theirs_start: u64
+    pub theirs_end: u64
+    pub ours_label: str = ""
+    pub base_label: str = ""
+    pub theirs_label: str = ""
+}
+
+fn conflict_label(line: str, prefix_len: u64) -> str {
+    if line.len() <= prefix_len {
+        return ""
+    }
+    std.text.trim(line[prefix_len..line.len()]).clone()
+}
+
+/// Finds all Git conflict blocks (`<<<<<<<`, optional `|||||||`, `=======`, `>>>>>>>`).
+pub fn scan_conflicts(lines: [str]) -> Vec<ConflictHunk> {
+    let out: Vec<ConflictHunk> = Vec.new()
+    let n: u64 = lines.len()
+    let i: u64 = 0u64
+    while i < n {
+        if !std.text.starts_with(lines[i], "<<<<<<<") {
+            i += 1u64
+            continue
+        }
+        let start: u64 = i
+        let base_marker: Option<u64> = .None
+        let sep: Option<u64> = .None
+        let end: Option<u64> = .None
+        let j: u64 = i + 1u64
+        while j < n {
+            let line: str = lines[j]
+            if sep is .None && base_marker is .None && std.text.starts_with(line, "|||||||") {
+                base_marker = .Some(j)
+            } else if sep is .None && std.text.starts_with(line, "=======") {
+                sep = .Some(j)
+            } else if std.text.starts_with(line, ">>>>>>>") {
+                end = .Some(j)
+                break
+            }
+            j += 1u64
+        }
+        let .Some(sep_row) = sep else {
+            i += 1u64
+            continue
+        }
+        let .Some(end_row) = end else {
+            i += 1u64
+            continue
+        }
+        let base_present: bool = base_marker is .Some
+        let ours_end: u64 = match base_marker {
+            .Some(brow) => brow,
+            .None => sep_row,
+        }
+        let base_start: u64 = match base_marker {
+            .Some(brow) => brow + 1u64,
+            .None => 0u64,
+        }
+        let base_end: u64 = match base_marker {
+            .Some(_) => sep_row,
+            .None => 0u64,
+        }
+        let theirs_start: u64 = sep_row + 1u64
+        let base_label: str = match base_marker {
+            .Some(brow) => conflict_label(lines[brow], 7u64),
+            .None => "",
+        }
+        out.push(ConflictHunk {
+            start_row: start,
+            end_row: end_row,
+            ours_start: start + 1u64,
+            ours_end: ours_end,
+            base_start: base_start,
+            base_end: base_end,
+            base_present: base_present,
+            theirs_start: theirs_start,
+            theirs_end: end_row,
+            ours_label: conflict_label(lines[start], 7u64),
+            base_label: base_label,
+            theirs_label: conflict_label(lines[end_row], 7u64),
+        })
+        i = end_row + 1u64
+    }
+    out
+}
+
+fn conflict_join(lines: [str], start: u64, end: u64) -> str {
+    let out = ""
+    let i: u64 = start
+    while i < end && i < lines.len() {
+        if i > start {
+            out.push("\n")
+        }
+        out.push(lines[i])
+        i += 1u64
+    }
+    out
+}
+
+pub fn State.conflicts_rescan(mut s: State) {
+    s.conflicts = scan_conflicts(s.editor.buffer.lines.view_of())
+    let n: u64 = s.conflicts.len()
+    if n == 0u64 {
+        s.conflicts_sel = 0u64
+        s.conflicts_scroll = 0u64
+        s.conflicts_list_scroll = 0u64
+    } else if s.conflicts_sel >= n {
+        s.conflicts_sel = n - 1u64
+    }
+}
+
+pub fn State.open_conflicts(mut s: State) {
+    if !s.editor.loaded {
+        s.editor.message = "open a file with merge conflicts"
+        return
+    }
+    s.conflicts_rescan()
+    if s.conflicts.len() == 0u64 {
+        s.editor.message = "no merge conflicts"
+        return
+    }
+    s.conflicts_open = true
+    s.conflicts_sel = 0u64
+    s.conflicts_scroll = 0u64
+    s.conflicts_list_scroll = 0u64
+    s.conflicts_viewport_h = 0u64
+    s.conflicts_path = s.editor.buffer.path.clone()
+    s.conflicts_message = ""
+}
+
+pub fn State.close_conflicts(mut s: State) {
+    s.conflicts_open = false
+    s.conflicts_sel = 0u64
+    s.conflicts_scroll = 0u64
+    s.conflicts_list_scroll = 0u64
+    s.conflicts_viewport_h = 0u64
+    s.conflicts_message = ""
+}
+
+fn conflict_clamp_list(mut s: State) {
+    let h: u64 = if s.conflicts_viewport_h > 0u64 { s.conflicts_viewport_h } else { 1u64 }
+    s.conflicts_list_scroll = fit_scroll(
+        s.conflicts_sel, s.conflicts_list_scroll, s.conflicts.len(), h,
+    )
+}
+
+pub fn State.conflicts_move(mut s: State, down: bool) {
+    if !s.conflicts_open || s.conflicts.len() == 0u64 {
+        return
+    }
+    let n: u64 = s.conflicts.len()
+    if down {
+        if s.conflicts_sel + 1u64 < n {
+            s.conflicts_sel += 1u64
+        }
+    } else if s.conflicts_sel > 0u64 {
+        s.conflicts_sel -= 1u64
+    }
+    s.conflicts_scroll = 0u64
+    conflict_clamp_list(mut s)
+}
+
+pub fn State.conflicts_scroll_view(mut s: State, down: bool, amount: u64) {
+    if !s.conflicts_open {
+        return
+    }
+    if down {
+        s.conflicts_scroll += amount
+    } else if amount >= s.conflicts_scroll {
+        s.conflicts_scroll = 0u64
+    } else {
+        s.conflicts_scroll -= amount
+    }
+}
+
+/// Replaces the selected conflict with one resolution and rescans the buffer.
+pub fn State.conflicts_resolve(mut s: State, choice: u8) -> bool needs { std.sys.Fs } {
+    if !s.conflicts_open || s.conflicts.len() == 0u64
+        || s.conflicts_sel >= s.conflicts.len()
+    {
+        return false
+    }
+    let h: ConflictHunk = s.conflicts[s.conflicts_sel]
+    if choice == CONFLICT_CHOICE_BASE && !h.base_present {
+        s.conflicts_message = "this conflict has no base section"
+        return false
+    }
+    let lines = s.editor.buffer.lines.view_of()
+    if h.end_row >= lines.len() {
+        return false
+    }
+    let ours: str = conflict_join(lines, h.ours_start, h.ours_end)
+    let theirs: str = conflict_join(lines, h.theirs_start, h.theirs_end)
+    let base: str = conflict_join(lines, h.base_start, h.base_end)
+    let replacement: str = match choice {
+        CONFLICT_CHOICE_OURS => ours,
+        CONFLICT_CHOICE_THEIRS => theirs,
+        CONFLICT_CHOICE_BOTH => {
+            if ours.len() == 0u64 {
+                theirs
+            } else if theirs.len() == 0u64 {
+                ours
+            } else {
+                let both = ours.clone()
+                both.push("\n")
+                both.push(theirs)
+                both
+            }
+        },
+        CONFLICT_CHOICE_BASE => base,
+        _ => return false,
+    }
+    let end_len: u64 = lines[h.end_row].len()
+    if replacement.len() == 0u64 {
+        if h.end_row + 1u64 < lines.len() {
+            Buffer.replace_range(
+                mut s.editor.buffer, h.start_row, 0u64, h.end_row + 1u64, 0u64, "",
+            )
+        } else if h.start_row > 0u64 {
+            let prev_len: u64 = lines[h.start_row - 1u64].len()
+            Buffer.replace_range(
+                mut s.editor.buffer, h.start_row - 1u64, prev_len, h.end_row, end_len, "",
+            )
+        } else {
+            Buffer.replace_range(
+                mut s.editor.buffer, h.start_row, 0u64, h.end_row, end_len, "",
+            )
+        }
+    } else {
+        Buffer.replace_range(
+            mut s.editor.buffer, h.start_row, 0u64, h.end_row, end_len, replacement,
+        )
+    }
+    s.conflicts_message = ""
+    s.conflicts_rescan()
+    let closed: bool = s.conflicts.len() == 0u64
+    if closed {
+        s.close_conflicts()
+        s.editor.message = "all conflicts resolved"
+    } else {
+        s.conflicts_scroll = 0u64
+        conflict_clamp_list(mut s)
+    }
+    match Buffer.save(mut s.editor.buffer) {
+        .Some(msg) => {
+            if closed {
+                s.editor.message = msg
+            } else {
+                s.conflicts_message = msg
+            }
+        },
+        .None => (),
+    }
+    true
+}
+
+pub fn State.jump_conflict(mut s: State, next: bool) -> bool {
+    if !s.editor.loaded {
+        return false
+    }
+    let hunks: Vec<ConflictHunk> = scan_conflicts(s.editor.buffer.lines.view_of())
+    if hunks.len() == 0u64 {
+        return false
+    }
+    let row: u64 = s.editor.buffer.cursor_row
+    let found: Option<u64> = .None
+    if next {
+        for i in 0..hunks.len() {
+            if hunks[i].start_row > row {
+                found = .Some(hunks[i].start_row)
+                break
+            }
+        }
+        if found is .None {
+            found = .Some(hunks[0u64].start_row)
+        }
+    } else {
+        let i: u64 = hunks.len()
+        while i > 0u64 {
+            i -= 1u64
+            if hunks[i].start_row < row {
+                found = .Some(hunks[i].start_row)
+                break
+            }
+        }
+        if found is .None {
+            found = .Some(hunks[hunks.len() - 1u64].start_row)
+        }
+    }
+    let .Some(target) = found else { return false }
+    Buffer.set_cursor(mut s.editor.buffer, target, 0u64)
+    s.adjust_cursor_for_folds(false)
+    true
+}

@@ -509,6 +509,11 @@ fn draw_hints<Msg>(mut v: tui.View<Msg>, s: State, th: tui.Theme) {
                     },
                 )
             }
+        } else if s.conflicts_open {
+            draw_hint(mut v, "o/t", "ours/theirs", th)
+            draw_hint(mut v, "b/B", "both/base", th)
+            draw_hint(mut v, "n/p", "conflict", th)
+            draw_hint(mut v, "Esc", "close", th)
         } else if s.grep_open || s.finder_open {
             draw_hint(mut v, "Tab", "files/content", th)
             draw_hint(mut v, "Enter", "open", th)
@@ -677,11 +682,11 @@ fn help_column_left<Msg>(mut v: tui.View<Msg>, fg: ui.tokens.PackedColor) {
         help_row(mut v, "c / h / ↓", "Changes / History", fg)
         help_row(mut v, "d · Alt+D", "Working-tree diff", fg)
         help_row(mut v, "Enter · Alt+H", "Open / history", fg)
-        help_row(mut v, "Alt+T", "TODO list", fg)
+        help_row(mut v, "Alt+C", "Merge conflicts", fg)
         help_heading(mut v, "OVERLAYS · FOLDS", fg)
         help_row(mut v, "~ / Alt-F", "Terminal / picker", fg)
         help_row(mut v, "Ctrl-P / Alt+1..9", "Profiles / switch", fg)
-        help_row(mut v, "? / Esc", "Help / close", fg)
+        help_row(mut v, "Alt+T · ? / Esc", "TODO list / help / close", fg)
         help_row(mut v, "z a/o/c · z R/M", "Fold toggles", fg)
     }
 }
@@ -876,6 +881,9 @@ pub fn draw(mut s: State, mut v: tui.View<Msg>) {
     }
     if s.commit_open {
         draw_commit_overlay(mut v, mut s, th)
+    }
+    if s.conflicts_open {
+        draw_conflict_overlay(mut v, mut s, th)
     }
     if s.finder_open {
         draw_finder_overlay(mut v, mut s, th)
