@@ -344,13 +344,13 @@ fn indent_guides(line: str) -> Vec<u64> {
     out
 }
 
-fn draw_editor_row<Msg>(
+pub fn draw_editor_row<Msg>(
     mut v: tui.View<Msg>, s: State, vr: ViewRow, num_w: u64, th: tui.Theme, diag_ix: Option<u64>,
+    focused: bool,
 ) {
     let row: u64 = vr.line
     let line: str = s.editor.buffer.lines[row]
     let current: bool = row == s.editor.buffer.cursor_row
-    let focused: bool = s.focus is .Editor
     let row_bg: ui.tokens.PackedColor = if current && focused { th.raised } else { ui.tokens.PackedColor.default() }
     let comet: ui.tokens.PackedColor = ui.tokens.PackedColor.hex(0x5a5977u32)
     let linenum_color: ui.tokens.PackedColor = if current && focused { th.title.foreground } else { comet }
@@ -584,7 +584,7 @@ pub fn draw_editor<Msg>(mut v: tui.View<Msg>, s: State, th: tui.Theme) {
             let diag_ix: Option<u64> = lsp_doc_index_for_path(s.lsp, s.editor.buffer.path)
             for i in 0..s.editor.view_rows.len() {
                 let vr: ViewRow = s.editor.view_rows[i]
-                draw_editor_row(mut v, s, vr, num_w, th, diag_ix)
+                draw_editor_row(mut v, s, vr, num_w, th, diag_ix, s.focus is .Editor)
             }
         }
     }

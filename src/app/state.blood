@@ -98,6 +98,12 @@ pub struct State {
     pub diag_sel: u64 = 0u64
     pub diag_scroll: u64 = 0u64
     pub diag_viewport_h: u64 = 0u64
+    pub file_modal_open: bool = false
+    pub file_modal_path: str = ""
+    pub file_modal_title: str = ""
+    pub file_modal_swap: EditorState = EditorState.new()
+    pub file_modal_focus: Focus = .Explorer
+    pub file_modal_mode: Mode = .Panes
     pub lsp: LspState = LspState.new()
     pub editor: EditorState
     pub terminal: TerminalPane
@@ -881,6 +887,76 @@ pub fn State.commit_jump_hunk(mut s: State, next: bool) {
         },
         .None => (),
     }
+}
+
+/// Opens the currently selected Explorer file for editing in a centered modal editor overlay.
+/// The active editor is swapped into `file_modal_swap` and restored on close.
+pub fn State.open_file_modal_selected(mut s: State) needs { std.sys.Fs } {
+    if !(s.focus is .Explorer) || s.file_modal_open {
+        return
+    }
+    let .Some(node_idx) = s.explorer_node_at(s.tree_sel) else {
+        return
+    }
+    if node_idx >= s.nodes.len() {
+        return
+    }
+    let node: Node = s.nodes[node_idx]
+    if node.is_dir {
+        return
+    }
+    let full: str = std.path.join(s.root, node.path)
+    if s.editor.loaded && s.editor.buffer.path == full && s.editor.buffer.modified {
+        match Buffer.save(mut s.editor.buffer) {
+            .Some(msg) => {
+                s.editor.message = msg
+                return
+            },
+            .None => (),
+        }
+    }
+    let saved_focus: Focus = s.focus
+    let saved_mode: Mode = s.mode
+    std.mem.swap<EditorState>(mut s.editor, mut s.file_modal_swap)
+    match s.editor.open_path(full) {
+        .Some(msg) => {
+            std.mem.swap<EditorState>(mut s.editor, mut s.file_modal_swap)
+            s.file_modal_swap.close()
+            s.editor.message = msg
+            s.focus = saved_focus
+            s.mode = saved_mode
+        },
+        .None => {
+            s.file_modal_open = true
+            s.file_modal_path = s.editor.buffer.path.clone()
+            s.file_modal_title = node.path.clone()
+            s.file_modal_focus = saved_focus
+            s.file_modal_mode = saved_mode
+        },
+    }
+}
+
+/// Saves the modal editor if needed, restores the previous editor and closes the overlay.
+pub fn State.close_file_modal(mut s: State) needs { std.sys.Fs } {
+    if !s.file_modal_open {
+        return
+    }
+    if s.editor.loaded && s.editor.buffer.modified {
+        match Buffer.save(mut s.editor.buffer) {
+            .Some(msg) => {
+                s.editor.message = msg
+                return
+            },
+            .None => (),
+        }
+    }
+    s.file_modal_open = false
+    s.file_modal_path = ""
+    s.file_modal_title = ""
+    std.mem.swap<EditorState>(mut s.editor, mut s.file_modal_swap)
+    s.file_modal_swap.close()
+    s.focus = s.file_modal_focus
+    s.mode = s.file_modal_mode
 }
 
 /// Path of the selected explorer node, or an empty string when the tree is empty.

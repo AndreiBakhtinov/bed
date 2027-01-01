@@ -588,6 +588,7 @@ fn draw_help<Msg>(mut v: tui.View<Msg>) {
         v.text("Alt+F fuzzy file finder", foreground: fg)
         v.text("PANEL", foreground: fg, bold: true)
         v.text("Esc panes   j k move   h l fold   z all   / search", foreground: fg)
+        v.text("Shift-Enter edit in modal   Esc/q close in Normal   :w save", foreground: fg)
         v.text("Git: c/h/↓ section  / search  Enter commit", foreground: fg)
         v.text("g g / G top/end   r refresh   drag to copy   ? help", foreground: fg)
         v.text("EDITOR (Vim)", foreground: fg, bold: true)
@@ -613,6 +614,10 @@ fn min_u64(a: u64, b: u64) -> u64 {
 
 /// Draws one complete frame from cached state.
 pub fn draw(mut s: State, mut v: tui.View<Msg>) {
+    let modal_active: bool = s.file_modal_open
+    if modal_active {
+        std.mem.swap<EditorState>(mut s.editor, mut s.file_modal_swap)
+    }
     let rows: u64 = v.height().to_u64()
     let list_h: u64 = if rows > 6u64 { rows - 6u64 } else { 0u64 }
     s.list_h = list_h
@@ -639,6 +644,12 @@ pub fn draw(mut s: State, mut v: tui.View<Msg>) {
         }
         draw_status(mut v, s, th)
         draw_hints(mut v, s, th)
+    }
+    if modal_active {
+        std.mem.swap<EditorState>(mut s.editor, mut s.file_modal_swap)
+    }
+    if s.file_modal_open {
+        draw_file_modal_overlay(mut v, mut s, th)
     }
     if s.terminal.open {
         draw_terminal_overlay(mut v, s, th)

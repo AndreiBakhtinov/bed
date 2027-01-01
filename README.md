@@ -42,6 +42,7 @@ to return to panel selection.
 |---|---|
 | `h` / `←`, `l` / `→` | Select panel (Explorer → Editor → Git, clamped at edges; in Git panel `h` selects History — use `←` to leave it) |
 | `Enter`, `j` | Commit selection and work in that panel |
+| `Shift-Enter` | Open selected Explorer file in centered modal editor (in PANES or Explorer panel mode) |
 | `Tab` / `Shift-Tab` | Cycle keyboard focus between Explorer, Editor and Git panels |
 | `g g` / `G` | Jump to top / bottom of the focused Explorer or Git panel |
 | `/` | Search file names in Explorer (works with Explorer selected, without activating the panel) |
@@ -64,6 +65,7 @@ bottom bar. In the Editor, the line-number/diff gutter is excluded from the copi
 | `l` / `→` | Expand directory, or move to first child (Explorer) |
 | `z` | Toggle collapse/expand all folders (Explorer; works in PANES too, `Z` as well) |
 | `Enter`, `Space` | Toggle directory, or pin/open selected file in Editor (Explorer) |
+| `Shift-Enter` | Open selected file in centered modal editor (`Esc`/`q` close in Normal mode; full Vim editing and `:w`) |
 | `Enter` | In Git History, open centered commit-details overlay |
 | `g g` / `G` | Jump to top / bottom |
 | `/` | Search in Explorer (file names) or Git History (tags / commit messages) |
@@ -324,6 +326,13 @@ keeps the last preview. `Enter` on the previewed file pins it as the active edit
 moves focus to Editor. A modified buffer is flushed before switching preview; if saving fails the
 preview does not change and the error is shown.
 
+Press `Shift-Enter` on a file in Explorer (including a file search result) to open it for editing
+in a centered modal editor over the whole UI. The modal uses the full Vim key set and editor
+features (Insert/Visual/Command modes, `/`-less editor motions, operators, `:w`, autosave, LSP,
+Tree-sitter, folds and diagnostics) in a 4/5-screen window. In Normal mode `Esc` or `q` closes the
+modal (saving pending changes first) and restores the previously active editor, focus and panel
+mode; `Insert` `Esc` returns to Normal first.
+
 ### Editor (Vim modal)
 
 Open a file from Explorer (`Enter` on a file, or from its preview). `Esc` in Normal mode returns
@@ -444,6 +453,7 @@ bed/
         ├── render.blood        # panes, statusline, hints, overlay (pkg/tui)
         ├── commit_view.blood   # centered commit-details overlay with scrolling
         ├── diag_view.blood     # LSP diagnostics overlay list
+        ├── file_modal.blood    # centered editable modal editor overlay
         ├── lsp_view.blood      # hover, locations and completion overlays
         ├── render_tests.blood
         ├── editor_view.blood   # line numbers, cursorline, cursor, selection, code spans

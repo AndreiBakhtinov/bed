@@ -762,6 +762,76 @@ test "explorer slash opens search in panes mode without activation" {
     }
 }
 
+test "shift-enter opens selected explorer file in editable modal overlay" {
+    provide { std.sys.SystemEnv, std.sys.SystemFs, TreeSitterSys } {
+        let td: std.r#test.TempDir = std.r#test.TempDir.with_prefix("bed-file-modal")?
+        defer std.r#test.TempDir.close_quiet(move td)
+        let root: str = std.r#test.TempDir.path(td)
+        let path: str = td.join("sample.blood")?
+        std.sys.write_text(path, "let a = 1\nlet b = 2\nlet c = 3\nlet d = 4\nlet e = 5\n")?
+        let tree: TreeData = load_tree(root)
+
+        let s: State = sample_state()
+        s.root = root
+        s.nodes = tree.nodes
+        s.visible = rebuild_visible(s.nodes, s.collapsed)
+        s.mode = .Panes
+        s.focus = .Explorer
+        s.list_h = 20u64
+        let shift_enter: terminal.Event = terminal.Event.Key {
+            code: terminal.KEY_ENTER,
+            mods: terminal.MOD_SHIFT,
+            kind: terminal.KEY_PRESS,
+        }
+        let _ = on_event(mut s, shift_enter)
+        assert s.file_modal_open
+        assert s.file_modal_path == path
+        assert s.file_modal_title == "sample.blood"
+        assert s.editor.loaded
+        assert s.editor.buffer.path == path
+        assert s.editor.buffer.lines.len() == 5u64
+        assert s.editor.buffer.lines[0] == "let a = 1"
+        assert s.mode is .Panes
+        assert s.focus is .Explorer
+
+        // Vim motions work inside the modal editor.
+        let _ = on_event(mut s, key_event('j'))
+        assert s.editor.buffer.cursor_row == 1u64
+        let _ = on_event(mut s, key_event('G'))
+        assert s.editor.buffer.cursor_row == 4u64
+        let _ = on_event(mut s, key_event('g'))
+        let _ = on_event(mut s, key_event('g'))
+        assert s.editor.buffer.cursor_row == 0u64
+
+        // Editing works and is autosaved; Insert Esc leaves Insert, Normal Esc closes modal.
+        type_keys(mut s, ['i', 'X', terminal.KEY_ESCAPE])
+        assert s.file_modal_open
+        assert s.editor.buffer.lines[0] == "Xlet a = 1"
+        assert std.sys.Fs.read_text(path)? == "Xlet a = 1\nlet b = 2\nlet c = 3\nlet d = 4\nlet e = 5\n"
+        let _ = on_event(mut s, key_event(terminal.KEY_ESCAPE))
+        assert !s.file_modal_open
+        assert s.file_modal_path == ""
+        assert !s.editor.loaded
+        assert s.focus is .Explorer
+        assert s.mode is .Panes
+
+        let s2: State = sample_state()
+        s2.root = s.root.clone()
+        s2.nodes = s.nodes.clone()
+        s2.visible = rebuild_visible(s2.nodes, s2.collapsed)
+        s2.mode = .Panel
+        s2.focus = .Explorer
+        s2.list_h = 20u64
+        let _ = on_event(mut s2, shift_enter)
+        assert s2.file_modal_open
+        assert s2.editor.loaded
+        let _ = on_event(mut s2, key_event('q'))
+        assert !s2.file_modal_open
+        assert !s2.editor.loaded
+        assert s2.mode is .Panel
+    }
+}
+
 test "explorer z collapses all folders and Z expands all" {
     provide { std.sys.SystemFs, TreeSitterSys } {
         let s: State = sample_state()
@@ -896,5 +966,69 @@ test "explorer and git gg/G jump in PANES mode without activation" {
         let _ = on_event(mut s2, key_event('g'))
         assert s2.git_sel == 0u64
         assert !s2.pending_g
+    }
+}
+
+test "editable file modal traps keys but allows overlays search and paste" {
+    provide { std.sys.SystemEnv, std.sys.SystemFs, TreeSitterSys } {
+        let td: std.r#test.TempDir = std.r#test.TempDir.with_prefix("bed-file-modal-keys")?
+        defer std.r#test.TempDir.close_quiet(move td)
+        let root: str = std.r#test.TempDir.path(td)
+        let path: str = td.join("sample.blood")?
+        std.sys.write_text(path, "abc\n")?
+        let tree: TreeData = load_tree(root)
+        let shift_enter: terminal.Event = terminal.Event.Key {
+            code: terminal.KEY_ENTER,
+            mods: terminal.MOD_SHIFT,
+            kind: terminal.KEY_PRESS,
+        }
+
+        // Opening from an Explorer search result closes the search overlay.
+        let s: State = sample_state()
+        s.root = root
+        s.nodes = tree.nodes
+        s.visible = rebuild_visible(s.nodes, s.collapsed)
+        s.mode = .Panel
+        s.focus = .Explorer
+        s.list_h = 20u64
+        let file_idx: u64 = 0u64
+        for i in 0..s.nodes.len() {
+            if s.nodes[i].path == "sample.blood" {
+                file_idx = i
+            }
+        }
+        s.tree_search_open = true
+        s.tree_search_query = "sample"
+        let results: Vec<u64> = [file_idx]
+        s.tree_search_results = results
+        s.tree_sel = 0u64
+        let _ = on_event(mut s, shift_enter)
+        assert s.file_modal_open
+        assert !s.tree_search_open
+        assert s.editor.buffer.lines[0] == "abc"
+
+        // An LSP overlay opened from the modal editor takes priority over modal keys.
+        s.lsp.hover_open = true
+        s.lsp.hover_text = "line1\nline2\nline3"
+        s.editor.buffer.cursor_row = 0u64
+        let _ = on_event(mut s, key_event('j'))
+        assert s.lsp.hover_scroll == 1u64
+        assert s.editor.buffer.cursor_row == 0u64
+        let _ = on_event(mut s, key_event(terminal.KEY_ESCAPE))
+        assert !s.lsp.hover_open
+        assert s.file_modal_open
+
+        // Bracketed paste inserts into the modal editor while in Insert mode.
+        s.editor.vim_mode = .Insert
+        s.editor.buffer.cursor_row = 0u64
+        s.editor.buffer.cursor_col = 0u64
+        let _ = on_paste(mut s, b"PASTE")
+        assert s.editor.buffer.lines[0] == "PASTEabc"
+        assert s.file_modal_open
+        let _ = on_event(mut s, key_event(terminal.KEY_ESCAPE))
+        assert s.file_modal_open
+        let _ = on_event(mut s, key_event(terminal.KEY_ESCAPE))
+        assert !s.file_modal_open
+        assert std.sys.Fs.read_text(path)? == "PASTEabc\n"
     }
 }

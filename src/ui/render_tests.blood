@@ -470,6 +470,29 @@ test "explorer search shows prompt and filters file names only" {
     assert app2.contains("no matches")
 }
 
+test "file modal overlay renders editable centered editor with syntax tones" {
+    let state: State = render_state()
+    state.file_modal_open = true
+    state.file_modal_path = "/project/src/main.blood"
+    state.file_modal_title = "src/main.blood"
+    state.editor = EditorState.new()
+    state.editor.buffer = Buffer.from_text("/project/src/main.blood", "let answer = 42\n// note\n")
+    state.editor.loaded = true
+    state.editor.hl = HighlightState.new("/project/src/main.blood")
+    let app = headless(100u16, 20u16)
+    app.draw { mut v => draw(mut state, mut v) }
+    assert app.contains("Edit · src/main.blood")
+    assert app.contains("NORMAL · Esc close")
+    assert app.contains("let answer = 42")
+    assert app.contains("// note")
+    assert app.contains("Esc close · :w save")
+    let ansi: str = app.ansi_str()
+    // Helix comment tone #697c81
+    assert std.text.contains(ansi, "105;124;129")
+    // Helix number tone #e8dca0
+    assert std.text.contains(ansi, "232;220;160")
+}
+
 test "State.open starts with all folders folded" {
     provide { std.sys.SystemEnv, std.sys.SystemFs } {
         let td: std.r#test.TempDir = std.r#test.TempDir.with_prefix("bed-fold-default")?

@@ -397,6 +397,13 @@ pub fn on_event(mut s: State, ev: terminal.Event) -> tui.Action needs { std.sys.
             return .Redraw
         }
         if code == terminal.KEY_ENTER || code == '\n' {
+            if (mods & terminal.MOD_SHIFT) != 0u8 && s.focus is .Explorer {
+                s.open_file_modal_selected()
+                if s.file_modal_open {
+                    s.close_tree_search()
+                }
+                return .Redraw
+            }
             s.tree_search_accept()
             return .Redraw
         }
@@ -427,6 +434,28 @@ pub fn on_event(mut s: State, ev: terminal.Event) -> tui.Action needs { std.sys.
             return .Redraw
         }
         return .None
+    }
+    if s.file_modal_open {
+        let pending: bool = !(s.editor.op is .Idle) || s.editor.awaiting_g
+            || s.editor.awaiting_bracket != 0u8 || s.editor.awaiting_space
+            || s.editor.awaiting_textobj != 0u8 || s.editor.awaiting_z
+            || s.editor.count > 0u64
+        if s.editor.vim_mode is .Normal && !pending
+            && (code == terminal.KEY_ESCAPE || code == 'q')
+        {
+            s.close_file_modal()
+            return .Redraw
+        }
+        let action: tui.Action = on_editor_key(mut s, code, mods)
+        if s.file_modal_open {
+            if !s.editor.loaded {
+                s.close_file_modal()
+            } else {
+                s.file_modal_path = s.editor.buffer.path.clone()
+                s.file_modal_title = display_path(s.root, s.editor.buffer.path)
+            }
+        }
+        return action
     }
     let editor_input: bool = s.mode is .Panel && s.focus is .Editor
         && (s.editor.vim_mode is .Insert || s.editor.vim_mode is .Command)
@@ -521,6 +550,12 @@ pub fn on_event(mut s: State, ev: terminal.Event) -> tui.Action needs { std.sys.
             s.sync_preview()
             return .Redraw
         }
+        if code == terminal.KEY_ENTER && (mods & terminal.MOD_SHIFT) != 0u8
+            && s.focus is .Explorer
+        {
+            s.open_file_modal_selected()
+            return .Redraw
+        }
         if code == terminal.KEY_ENTER || code == 'j' || code == terminal.KEY_DOWN {
             if s.focus is .Git {
                 s.refresh_git()
@@ -597,6 +632,12 @@ pub fn on_event(mut s: State, ev: terminal.Event) -> tui.Action needs { std.sys.
         s.sync_preview()
         return .Redraw
     }
+    if code == terminal.KEY_ENTER && (mods & terminal.MOD_SHIFT) != 0u8
+        && s.focus is .Explorer
+    {
+        s.open_file_modal_selected()
+        return .Redraw
+    }
     if code == terminal.KEY_ENTER || code == ' ' {
         s.activate_selected()
         return .Redraw
@@ -616,7 +657,9 @@ pub fn on_paste(mut s: State, bytes: [u8]) -> tui.Action {
         s.terminal.encode_paste(text)
         return .Redraw
     }
-    if s.mode is .Panel && s.focus is .Editor && s.editor.loaded && s.editor.vim_mode is .Insert {
+    let editor_insert: bool = s.editor.loaded && s.editor.vim_mode is .Insert
+        && (s.file_modal_open || (s.mode is .Panel && s.focus is .Editor))
+    if editor_insert {
         s.lsp_completion_close()
         let text: str = std.text.from_utf8_lossy(bytes)
         Buffer.insert_str(mut s.editor.buffer, text)

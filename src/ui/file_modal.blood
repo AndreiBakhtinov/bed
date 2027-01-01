@@ -1,0 +1,127 @@
+/// Centered read-only file viewer overlay opened from Explorer with Shift+Enter.
+namespace bed
+
+pub fn file_modal_overlay_size(cols: u16, rows: u16) -> (u16, u16) {
+    let c: u64 = cols.to_u64()
+    let r: u64 = rows.to_u64()
+    let max_w: u64 = if c > 2u64 { c - 2u64 } else { c }
+    let max_h: u64 = if r > 2u64 { r - 2u64 } else { r }
+    let want_w: u64 = (c * 4u64) / 5u64
+    let want_h: u64 = (r * 4u64) / 5u64
+    let w0: u64 = if want_w > max_w {
+        max_w
+    } else if want_w < 48u64 && max_w >= 48u64 {
+        48u64
+    } else {
+        want_w
+    }
+    let h0: u64 = if want_h > max_h {
+        max_h
+    } else if want_h < 10u64 && max_h >= 10u64 {
+        10u64
+    } else {
+        want_h
+    }
+    let w: u64 = if w0 < 1u64 { 1u64 } else { w0 }
+    let h: u64 = if h0 < 1u64 { 1u64 } else { h0 }
+    (w.to_u16(), h.to_u16())
+}
+
+fn file_modal_digits(n: u64) -> u64 {
+    let d: u64 = 1u64
+    let v: u64 = n
+    while v >= 10u64 {
+        v /= 10u64
+        d += 1u64
+    }
+    d
+}
+
+fn file_modal_number_width(total: u64) -> u64 {
+    let d: u64 = file_modal_digits(total)
+    if d < 3u64 { 3u64 } else { d }
+}
+
+fn file_modal_gutter(row: u64, width: u64) -> str {
+    let num: str = "${row + 1u64}"
+    let out = ""
+    let pad: u64 = if width > num.len() { width - num.len() } else { 0u64 }
+    for _ in 0..pad {
+        out.push(" ")
+    }
+    out.push(num)
+    out.push(" │ ")
+    out
+}
+
+pub fn draw_file_modal_overlay<Msg>(mut v: tui.View<Msg>, mut s: State, th: tui.Theme) {
+    if !s.file_modal_open {
+        return
+    }
+    let (ow, oh) = file_modal_overlay_size(v.width(), v.height())
+    let inner_w: u64 = if ow.to_u64() > 4u64 { ow.to_u64() - 4u64 } else { 1u64 }
+    let inner_h: u64 = if oh.to_u64() > 4u64 { oh.to_u64() - 4u64 } else { 0u64 }
+    let body_h: u64 = if inner_h > 3u64 { inner_h - 3u64 } else { 0u64 }
+    let total_lines: u64 = s.editor.buffer.lines.len()
+    let num_w: u64 = file_modal_number_width(total_lines)
+    let wrap_cols: u64 = if inner_w > num_w + 4u64 { inner_w - num_w - 4u64 } else { 1u64 }
+    if body_h > 0u64 {
+        s.editor.prepare_view(body_h, wrap_cols)
+    } else {
+        s.editor.view_rows.clear()
+    }
+    let title: str = if s.editor.buffer.modified {
+        "Edit · ${s.file_modal_title} [+]"
+    } else {
+        "Edit · ${s.file_modal_title}"
+    }
+    let mode_label: str = vim_mode_label(s.editor.vim_mode)
+    let hint: str = "${mode_label} · Esc close"
+    let diag_ix: Option<u64> = lsp_doc_index_for_path(s.lsp, s.editor.buffer.path)
+    v.overlay(
+        "file-modal",
+        tui.Overlay {
+            anchor: .Center,
+            width: .fixed(ow),
+            height: .fixed(oh),
+            border: .Rounded,
+            border_color: th.border_focus,
+            background: th.sunken,
+            padding: .all(1),
+            trap_focus: false,
+        },
+    ) { mut v =>
+        if inner_h > 0u64 {
+            v.row_keyed("file-modal-head", width: .Fill, height: .fixed(1), background: th.raised) { mut v =>
+                v.text(title, foreground: th.title.foreground, attributes: th.title.attributes, bold: true)
+                v.spacer(.Fill, .fixed(1))
+                v.text(hint, foreground: th.quiet.foreground, attributes: th.quiet.attributes)
+            }
+        }
+        if inner_h > 1u64 {
+            v.divider(foreground: th.border, border: .Single, axis: .Horizontal)
+        }
+        if body_h > 0u64 {
+            for i in 0..s.editor.view_rows.len() {
+                let vr: ViewRow = s.editor.view_rows[i]
+                draw_editor_row(mut v, s, vr, num_w, th, diag_ix, true)
+            }
+        }
+        if inner_h > 2u64 {
+            v.row_keyed("file-modal-foot", width: .Fill, height: .fixed(1), padding: .x(1), background: th.sunken) { mut v =>
+                if s.editor.vim_mode is .Command {
+                    let cmdline: str = ":${s.editor.cmd}▌"
+                    v.text(cmdline, foreground: th.text.foreground, attributes: th.text.attributes)
+                } else if s.editor.message.len() > 0u64 {
+                    v.text(s.editor.message, foreground: th.warn.foreground, attributes: th.warn.attributes)
+                } else {
+                    v.text(
+                        "Esc close · :w save · j/k move · i insert",
+                        foreground: th.quiet.foreground,
+                        attributes: th.quiet.attributes,
+                    )
+                }
+            }
+        }
+    }
+}
