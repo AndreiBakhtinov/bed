@@ -759,3 +759,22 @@ test "explorer z collapses all folders and Z expands all" {
         assert s.visible.len() == 5u64
     }
 }
+
+test "git panel Tab toggles sections in PANES mode without activation" {
+    provide { std.sys.SystemFs } {
+        let s: State = sample_state()
+        s.mode = .Panes
+        s.focus = .Git
+        s.git_section = .Changes
+        let _ = on_event(mut s, key_event(terminal.KEY_TAB))
+        assert s.mode is .Panes
+        assert s.git_section is .History
+        let _ = on_event(mut s, key_event(terminal.KEY_TAB))
+        assert s.mode is .Panes
+        assert s.git_section is .Changes
+
+        s.focus = .Editor
+        let _ = on_event(mut s, key_event(terminal.KEY_TAB))
+        assert s.git_section is .Changes
+    }
+}

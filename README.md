@@ -60,7 +60,7 @@ bottom bar. In the Editor, the line-number/diff gutter is excluded from the copi
 | `g g` / `G` | Jump to top / bottom |
 | `/` | Search in Explorer (file names) or Git History (tags / commit messages) |
 | `c` / `h` | In the Git panel, switch directly to **Changes** / **History** |
-| `Tab` | In the Git panel, toggle between **Changes** and **History** |
+| `Tab` | In the Git panel, toggle between **Changes** and **History** (also before activation, in PANES mode) |
 | `r` | Reload tree and Git status/history (Git also auto-refreshes on panel focus/Tab/terminal close) |
 | `?` | Toggle key help overlay |
 | `q` | Quit |

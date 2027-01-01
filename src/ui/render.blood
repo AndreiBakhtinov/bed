@@ -503,6 +503,9 @@ fn draw_hints<Msg>(mut v: tui.View<Msg>, s: State, th: tui.Theme) {
         } else if s.mode is .Panes {
             draw_hint(mut v, "h/l", "select panel", th)
             draw_hint(mut v, "j/Enter", "work in panel", th)
+            if s.focus is .Git {
+                draw_hint(mut v, "Tab", "changes/history", th)
+            }
             draw_hint(mut v, "Alt-F", "find", th)
             draw_hint(mut v, "~", "terminal", th)
             draw_hint(mut v, "?", "help", th)

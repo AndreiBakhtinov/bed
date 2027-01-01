@@ -377,6 +377,11 @@ pub fn on_event(mut s: State, ev: terminal.Event) -> tui.Action needs { std.sys.
             }
             return .Redraw
         }
+        if code == terminal.KEY_TAB && s.focus is .Git {
+            s.refresh_git()
+            s.toggle_git_section()
+            return .Redraw
+        }
         if code == terminal.KEY_ENTER || code == 'j' || code == terminal.KEY_DOWN {
             if s.focus is .Git {
                 s.refresh_git()
