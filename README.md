@@ -182,8 +182,8 @@ passed to `ssh` verbatim, so aliases from `~/.ssh/config` can also be used as `h
 ### Fuzzy file finder
 
 Press `Alt+F` (in PANES/PANEL modes, or anywhere outside editor Insert/Command input) to open a
-centered Helix/Telescope-style file finder over the cached project tree (`.gitignore`-aware, no
-filesystem walk while typing). It uses the pure-Blood `pkg/fuzzy` Smith-Waterman matcher with
+centered Helix/Telescope-style file finder over the cached project tree (no filesystem walk
+while typing). It uses the pure-Blood `pkg/fuzzy` Smith-Waterman matcher with
 smart case, ranked top results (up to 200), matched-character highlighting, and `fzf`-style
 multi-term/extended queries (`src main`, `'exact`, `^prefix`, `suffix$`, `!negate`). Searches run
 on a background worker thread with a warm matcher; stale results are discarded by query serial and
@@ -312,7 +312,9 @@ bed/
 
 - No filesystem or Git I/O while drawing; a frame renders only cached model data, and only the
   visible list rows are emitted (cost depends on terminal height, not project size).
-- Explorer respects `.gitignore`/`.ignore`, skips `.git`, and bounds cached entries at `MAX_NODES`.
+- Explorer shows all project files immediately (hidden and `.gitignore`-ignored paths included),
+  skips `.git`, sorts folders first with case-insensitive natural names, and bounds cached entries
+  at `MAX_NODES`.
 - Git status works without shelling out; outside a repository the panel degrades gracefully.
 - Headless tests cover folding, scrolling, navigation, pane switching, help state and rendering.
 - Roadmap and performance gates: [`PLAN.md`](PLAN.md).

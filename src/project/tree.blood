@@ -15,7 +15,7 @@ pub struct Node {
     pub is_dir: bool
 }
 
-/// Result of scanning the project root with `.gitignore` rules applied.
+/// Result of scanning the project root.
 pub struct TreeData {
     pub nodes: Vec<Node>
     pub truncated: bool
@@ -32,15 +32,148 @@ fn path_depth(path: str) -> u64 {
     depth
 }
 
-/// Scans `root` in sorted pre-order, honoring `.gitignore`/`.ignore` via `pkg/walk`.
+fn tree_is_digit(b: u8) -> bool {
+    b >= 48u8 && b <= 57u8
+}
+
+/// Case-insensitive natural comparison for one path segment (numbers compare numerically).
+fn tree_natural_cmp(a: str, b: str) -> std.Ordering {
+    let ia: u64 = 0u64
+    let ib: u64 = 0u64
+    let la: u64 = a.len()
+    let lb: u64 = b.len()
+    while ia < la && ib < lb {
+        let ca: u8 = a.byte(ia)
+        let cb: u8 = b.byte(ib)
+        if tree_is_digit(ca) && tree_is_digit(cb) {
+            let sa: u64 = ia
+            let sb: u64 = ib
+            let za: u64 = ia
+            while za < la && a.byte(za) == 48u8 {
+                za += 1u64
+            }
+            let zb: u64 = ib
+            while zb < lb && b.byte(zb) == 48u8 {
+                zb += 1u64
+            }
+            let da: u64 = za
+            let db: u64 = zb
+            while da < la && tree_is_digit(a.byte(da)) {
+                da += 1u64
+            }
+            while db < lb && tree_is_digit(b.byte(db)) {
+                db += 1u64
+            }
+            let siga: u64 = da - za
+            let sigb: u64 = db - zb
+            if siga != sigb {
+                return if siga < sigb { .Less } else { .Greater }
+            }
+            let k: u64 = 0u64
+            while k < siga {
+                let xa: u8 = a.byte(za + k)
+                let xb: u8 = b.byte(zb + k)
+                if xa != xb {
+                    return if xa < xb { .Less } else { .Greater }
+                }
+                k += 1u64
+            }
+            let rawa: u64 = da - sa
+            let rawb: u64 = db - sb
+            if rawa != rawb {
+                return if rawa < rawb { .Less } else { .Greater }
+            }
+            ia = da
+            ib = db
+        } else {
+            if ca != cb {
+                return if ca < cb { .Less } else { .Greater }
+            }
+            ia += 1u64
+            ib += 1u64
+        }
+    }
+    if ia < la {
+        return .Greater
+    }
+    if ib < lb {
+        return .Less
+    }
+    .Equal
+}
+
+/// Pre-order comparator: folders before files at every level, natural case-insensitive names.
+fn tree_node_order(a: Node, b: Node, la: str, lb: str) -> std.Ordering {
+    let ia: u64 = 0u64
+    let ib: u64 = 0u64
+    let na: u64 = la.len()
+    let nb: u64 = lb.len()
+    while ia < na && ib < nb {
+        let ea: u64 = ia
+        while ea < na && la.byte(ea) != 47u8 {
+            ea += 1u64
+        }
+        let eb: u64 = ib
+        while eb < nb && lb.byte(eb) != 47u8 {
+            eb += 1u64
+        }
+        let last_a: bool = ea >= na
+        let last_b: bool = eb >= nb
+        let dir_a: bool = if last_a { a.is_dir } else { true }
+        let dir_b: bool = if last_b { b.is_dir } else { true }
+        if dir_a != dir_b {
+            return if dir_a { .Less } else { .Greater }
+        }
+        let ord: std.Ordering = tree_natural_cmp(la[ia..ea], lb[ib..eb])
+        if !(ord is std.Ordering.Equal) {
+            return ord
+        }
+        if last_a != last_b {
+            return if last_a { .Less } else { .Greater }
+        }
+        if last_a {
+            return .Equal
+        }
+        ia = ea + 1u64
+        ib = eb + 1u64
+    }
+    .Equal
+}
+
+/// Sorts flat pre-order nodes with folders first and natural case-insensitive names.
+fn sort_tree_nodes(nodes: Vec<Node>) -> Vec<Node> {
+    let n: u64 = nodes.len()
+    if n <= 1u64 {
+        return nodes.clone()
+    }
+    let lower_paths: Vec<str> = Vec.with_capacity(n)
+    for i in 0..n {
+        lower_paths.push(std.text.lower(nodes[i].path))
+    }
+    let order: Vec<u64> = Vec.with_capacity(n)
+    for i in 0..n {
+        order.push(i)
+    }
+    order.sort_by(|a: u64, b: u64| -> std.Ordering {
+        tree_node_order(nodes[a], nodes[b], lower_paths[a], lower_paths[b])
+    })
+    let out: Vec<Node> = Vec.with_capacity(n)
+    for i in 0..n {
+        out.push(nodes[order[i]].clone())
+    }
+    out
+}
+
+/// Scans `root` in sorted pre-order: folders first, natural case-insensitive names, all files
+/// visible (hidden and `.gitignore`-ignored paths included; `.git` itself is skipped).
 pub fn load_tree(root: str) -> TreeData needs { std.sys.Fs } {
     let nodes: Vec<Node> = Vec.with_capacity(512u64)
     let truncated = false
     let opts: walk.Options = walk.Options.from_strs([root.clone()])
     opts.sorted = true
-    opts.hidden = false
+    opts.hidden = true
     opts.enter_git = false
-    opts.gitignore = walk.GitIgnorePolicy.Always
+    opts.gitignore = walk.GitIgnorePolicy.Never
     let w: walk.Walk = walk.Walk.new(move opts)
     while w.next() is .Some(e) {
         if nodes.len() >= MAX_NODES {
@@ -58,7 +191,7 @@ pub fn load_tree(root: str) -> TreeData needs { std.sys.Fs } {
             path: path,
         })
     }
-    TreeData { nodes: nodes, truncated: truncated }
+    TreeData { nodes: sort_tree_nodes(nodes), truncated: truncated }
 }
 
 /// Rebuilds the visible row list: a collapsed directory hides its whole subtree.
@@ -90,8 +223,33 @@ pub fn toggle_collapsed(mut collapsed: std.Set<str>, path: str) {
     }
 }
 
+@derive(Copy)
+struct TreeSearchHit {
+    index: u64
+    score: u8
+}
+
+fn tree_find_sub(hay: str, needle: str, from: u64) -> Option<u64> {
+    if needle.len() == 0u64 {
+        return .Some(from)
+    }
+    let n: u64 = hay.len()
+    let m: u64 = needle.len()
+    if m > n {
+        return .None
+    }
+    let i: u64 = from
+    while i + m <= n {
+        if std.text.matches_at(hay, i, needle) {
+            return .Some(i)
+        }
+        i += 1u64
+    }
+    .None
+}
+
 /// Case-insensitive search over file basenames only (directories are skipped).
-/// Whitespace-separated terms all have to occur in the filename.
+/// Exact names rank first, then prefix matches, then other substring matches.
 pub fn tree_match_indices(nodes: [Node], query: str) -> Vec<u64> {
     let out: Vec<u64> = Vec.with_capacity(nodes.len())
     let q: str = std.text.lower(std.text.trim(query))
@@ -104,6 +262,7 @@ pub fn tree_match_indices(nodes: [Node], query: str) -> Vec<u64> {
         return out
     }
     let terms: Vec<str> = std.text.split(q, " ")
+    let hits: Vec<TreeSearchHit> = Vec.with_capacity(nodes.len())
     for i in 0..nodes.len() {
         let n: Node = nodes[i]
         if n.is_dir {
@@ -111,15 +270,37 @@ pub fn tree_match_indices(nodes: [Node], query: str) -> Vec<u64> {
         }
         let name: str = std.text.lower(n.name)
         let ok: bool = for term in terms {
-            if term.len() > 0u64 && !std.text.contains(name, term) {
+            if term.len() > 0u64 && tree_find_sub(name, term, 0u64) is .None {
                 break false
             }
         } else {
             true
         }
-        if ok {
-            out.push(i)
+        if !ok {
+            continue
         }
+        let score: u8 = if name == q {
+            0u8
+        } else if std.text.starts_with(name, q) {
+            1u8
+        } else {
+            2u8
+        }
+        hits.push(TreeSearchHit { index: i, score: score })
+    }
+    hits.sort_by(|a: TreeSearchHit, b: TreeSearchHit| -> std.Ordering {
+        if a.score != b.score {
+            if a.score < b.score { .Less } else { .Greater }
+        } else if a.index < b.index {
+            .Less
+        } else if a.index > b.index {
+            .Greater
+        } else {
+            .Equal
+        }
+    })
+    for h in hits {
+        out.push(h.index)
     }
     out
 }

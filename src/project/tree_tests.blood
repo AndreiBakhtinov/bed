@@ -33,28 +33,42 @@ test "fit_scroll keeps selection visible" {
     assert fit_scroll(0u64, 5u64, 0u64, 10u64) == 0u64
 }
 
-test "load_tree scans files, folders and honors gitignore" {
+test "load_tree shows all files and sorts folders first naturally" {
     provide { std.sys.SystemEnv, std.sys.SystemFs } {
         let td: std.r#test.TempDir = std.r#test.TempDir.with_prefix("bed-tree")?
         defer std.r#test.TempDir.close_quiet(move td)
         let root: str = std.r#test.TempDir.path(td)
-        std.sys.Fs.make_dir_all(std.path.join(root, "src"))?
+        std.sys.Fs.make_dir_all(std.path.join(root, "src/ui"))?
+        std.sys.Fs.make_dir_all(std.path.join(root, ".git"))?
+        std.sys.Fs.write(std.path.join(root, ".git/config"), [65u8])?
         std.sys.Fs.write(std.path.join(root, "src/main.blood"), [65u8])?
+        std.sys.Fs.write(std.path.join(root, "src/v2.txt"), [65u8])?
+        std.sys.Fs.write(std.path.join(root, "src/v10.txt"), [65u8])?
+        std.sys.Fs.write(std.path.join(root, "src/ui/render.blood"), [65u8])?
         std.sys.Fs.write(std.path.join(root, "README.md"), [66u8])?
+        std.sys.Fs.write(std.path.join(root, "Zed"), [66u8])?
+        std.sys.Fs.write(std.path.join(root, "alpha"), [66u8])?
         std.sys.Fs.write(std.path.join(root, ".gitignore"), std.bytes.of_str("ignored.txt\n"))?
         std.sys.Fs.write(std.path.join(root, "ignored.txt"), [67u8])?
 
         let data: TreeData = load_tree(root)
         assert !data.truncated
-        let names: Vec<str> = Vec.new()
+        let paths: Vec<str> = Vec.new()
         for n in data.nodes {
-            names.push(n.name.clone())
+            paths.push(n.path.clone())
         }
-        assert names.contains("src")
-        assert names.contains("main.blood")
-        assert names.contains("README.md")
-        assert !names.contains("ignored.txt")
-        assert !names.contains(".gitignore")
+        assert paths.len() == 11u64
+        assert paths[0] == "src"
+        assert paths[1] == "src/ui"
+        assert paths[2] == "src/ui/render.blood"
+        assert paths[3] == "src/main.blood"
+        assert paths[4] == "src/v2.txt"
+        assert paths[5] == "src/v10.txt"
+        assert paths[6] == ".gitignore"
+        assert paths[7] == "alpha"
+        assert paths[8] == "ignored.txt"
+        assert paths[9] == "README.md"
+        assert paths[10] == "Zed"
     }
 }
 
@@ -82,4 +96,17 @@ test "tree search matches file names only and skips directories" {
     let readme: Vec<u64> = tree_match_indices(nodes, "read")
     assert readme.len() == 1u64
     assert readme[0] == 3u64
+}
+
+test "tree search ranks exact and prefix matches first" {
+    let nodes: Vec<Node> = [
+        Node { path: "main.blood", name: "main.blood", depth: 0u64, is_dir: false },
+        Node { path: "blood.md", name: "blood.md", depth: 0u64, is_dir: false },
+        Node { path: "blood", name: "blood", depth: 0u64, is_dir: false },
+    ]
+    let hits: Vec<u64> = tree_match_indices(nodes, "blood")
+    assert hits.len() == 3u64
+    assert hits[0] == 2u64
+    assert hits[1] == 1u64
+    assert hits[2] == 0u64
 }
