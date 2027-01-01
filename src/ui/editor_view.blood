@@ -213,15 +213,19 @@ fn blank_gutter(num_w: u64) -> str {
     out
 }
 
-/// Computes the editor text wrap width from the screen width using the 3:5:3 FillWeight layout.
-pub fn editor_wrap_cols(cols: u16, total_lines: u64) -> u64 {
+/// Computes the editor text wrap width from the screen width using visible panel weights.
+/// Hidden side panels transfer their 3-unit weight to the editor (the total remains 11).
+pub fn editor_wrap_cols(cols: u16, total_lines: u64, s: State) -> u64 {
     let c: u64 = cols.to_u64()
-    let b0: u64 = (c * 3u64) / 11u64
-    let b1: u64 = (c * 5u64) / 11u64
-    let b2: u64 = b0
-    let r0: u64 = (c * 3u64) % 11u64
-    let r1: u64 = (c * 5u64) % 11u64
-    let r2: u64 = r0
+    let w0: u64 = if s.explorer_visible { 3u64 } else { 0u64 }
+    let w2: u64 = if s.git_visible { 3u64 } else { 0u64 }
+    let w1: u64 = 11u64 - w0 - w2
+    let b0: u64 = (c * w0) / 11u64
+    let b1: u64 = (c * w1) / 11u64
+    let b2: u64 = (c * w2) / 11u64
+    let r0: u64 = (c * w0) % 11u64
+    let r1: u64 = (c * w1) % 11u64
+    let r2: u64 = (c * w2) % 11u64
     let extra: u64 = c - b0 - b1 - b2
     let e1: u64 = b1
     if extra > 0u64 {
@@ -556,7 +560,7 @@ pub fn draw_editor<Msg>(mut v: tui.View<Msg>, s: State, th: tui.Theme) {
         "editor",
         title,
         tui.Box {
-            width: tui.Sizing.fill_weight(5u8),
+            width: tui.Sizing.fill_weight(editor_panel_weight(s)),
             height: .Fill,
             border: .Rounded,
             border_color: border,

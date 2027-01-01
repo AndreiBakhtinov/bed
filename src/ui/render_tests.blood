@@ -493,6 +493,53 @@ test "file modal overlay renders editable centered editor with syntax tones" {
     assert std.text.contains(ansi, "232;220;160")
 }
 
+test "panel toggles hide side panels and give their width weight to editor" {
+    let state: State = render_state()
+    state.focus = .Editor
+    assert editor_panel_weight(state) == 5u8
+    let wrap_all: u64 = editor_wrap_cols(120u16, 10u64, state)
+    let state_no_git: State = render_state()
+    state_no_git.git_visible = false
+    let wrap_no_git: u64 = editor_wrap_cols(120u16, 10u64, state_no_git)
+    let state_none: State = render_state()
+    state_none.explorer_visible = false
+    state_none.git_visible = false
+    let wrap_none: u64 = editor_wrap_cols(120u16, 10u64, state_none)
+    assert wrap_no_git > wrap_all
+    assert wrap_none > wrap_no_git
+    let app = headless(120u16, 24u16)
+    app.draw { mut v => draw(mut state, mut v) }
+    assert app.contains("Explorer · project")
+    assert app.contains("Git · main")
+    assert app.contains("Editor")
+
+    state.explorer_visible = false
+    assert editor_panel_weight(state) == 8u8
+    let app2 = headless(120u16, 24u16)
+    app2.draw { mut v => draw(mut state, mut v) }
+    assert !app2.contains("Explorer · project")
+    assert app2.contains("Git · main")
+    assert app2.contains("Editor")
+
+    state.explorer_visible = true
+    state.git_visible = false
+    assert editor_panel_weight(state) == 8u8
+    let app3 = headless(120u16, 24u16)
+    app3.draw { mut v => draw(mut state, mut v) }
+    assert app3.contains("Explorer · project")
+    assert !app3.contains("Git · main")
+    assert app3.contains("Editor")
+
+    state.explorer_visible = false
+    state.git_visible = false
+    assert editor_panel_weight(state) == 11u8
+    let app4 = headless(120u16, 24u16)
+    app4.draw { mut v => draw(mut state, mut v) }
+    assert !app4.contains("Explorer · project")
+    assert !app4.contains("Git · main")
+    assert app4.contains("Editor")
+}
+
 test "State.open starts with all folders folded" {
     provide { std.sys.SystemEnv, std.sys.SystemFs } {
         let td: std.r#test.TempDir = std.r#test.TempDir.with_prefix("bed-fold-default")?

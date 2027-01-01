@@ -194,6 +194,14 @@ pub fn on_event(mut s: State, ev: terminal.Event) -> tui.Action needs { std.sys.
         }
         return .Quit
     }
+    if (mods & terminal.MOD_CTRL) != 0 && (code == 'e' || code == 'E') {
+        s.toggle_explorer_panel()
+        return .Redraw
+    }
+    if (mods & terminal.MOD_CTRL) != 0 && (code == 'g' || code == 'G') {
+        s.toggle_git_panel()
+        return .Redraw
+    }
     if s.finder_open {
         let ctrl: bool = (mods & terminal.MOD_CTRL) != 0u8
         if code == terminal.KEY_ESCAPE {

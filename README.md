@@ -43,7 +43,8 @@ to return to panel selection.
 | `h` / `←`, `l` / `→` | Select panel (Explorer → Editor → Git, clamped at edges; in Git panel `h` selects History — use `←` to leave it) |
 | `Enter`, `j` | Commit selection and work in that panel |
 | `Shift-Enter` | Open selected Explorer file in centered modal editor (in PANES or Explorer panel mode) |
-| `Tab` / `Shift-Tab` | Cycle keyboard focus between Explorer, Editor and Git panels |
+| `Ctrl-E` / `Ctrl-G` | Toggle Explorer / Git panel; freed width goes to Editor (works in any main mode, except terminal overlay) |
+| `Tab` / `Shift-Tab` | Cycle keyboard focus between visible panels (Explorer, Editor, Git) |
 | `g g` / `G` | Jump to top / bottom of the focused Explorer or Git panel |
 | `/` | Search file names in Explorer (works with Explorer selected, without activating the panel) |
 | `~` / `` ` `` | Open centered terminal overlay (works in any non-input mode) |

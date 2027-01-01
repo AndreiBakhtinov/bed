@@ -1032,3 +1032,78 @@ test "editable file modal traps keys but allows overlays search and paste" {
         assert std.sys.Fs.read_text(path)? == "PASTEabc\n"
     }
 }
+
+test "ctrl-e and ctrl-g toggle side panels and focus skips hidden panels" {
+    provide { std.sys.SystemFs, TreeSitterSys } {
+        let ctrl_e: terminal.Event = terminal.Event.Key {
+            code: 'e',
+            mods: terminal.MOD_CTRL,
+            kind: terminal.KEY_PRESS,
+        }
+        let ctrl_g: terminal.Event = terminal.Event.Key {
+            code: 'g',
+            mods: terminal.MOD_CTRL,
+            kind: terminal.KEY_PRESS,
+        }
+        let shift_tab: terminal.Event = terminal.Event.Key {
+            code: terminal.KEY_TAB,
+            mods: terminal.MOD_SHIFT,
+            kind: terminal.KEY_PRESS,
+        }
+        let s: State = sample_state()
+        assert s.explorer_visible
+        assert s.git_visible
+        s.mode = .Panes
+        s.focus = .Explorer
+        let _ = on_event(mut s, ctrl_e)
+        assert !s.explorer_visible
+        assert s.focus is .Editor
+        assert s.mode is .Panes
+        let _ = on_event(mut s, ctrl_e)
+        assert s.explorer_visible
+        assert s.focus is .Editor
+
+        s.focus = .Git
+        let _ = on_event(mut s, ctrl_g)
+        assert !s.git_visible
+        assert s.focus is .Editor
+        let _ = on_event(mut s, ctrl_g)
+        assert s.git_visible
+
+        // Focus navigation skips hidden panels.
+        s.explorer_visible = false
+        s.git_visible = true
+        s.focus = .Editor
+        let _ = on_event(mut s, key_event('h'))
+        assert s.focus is .Editor
+        let _ = on_event(mut s, key_event('l'))
+        assert s.focus is .Git
+        let _ = on_event(mut s, key_event(terminal.KEY_LEFT))
+        assert s.focus is .Editor
+
+        s.explorer_visible = true
+        s.git_visible = false
+        s.focus = .Editor
+        let _ = on_event(mut s, key_event('l'))
+        assert s.focus is .Editor
+        let _ = on_event(mut s, key_event('h'))
+        assert s.focus is .Explorer
+
+        s.explorer_visible = false
+        s.git_visible = true
+        s.focus = .Editor
+        let _ = on_event(mut s, key_event(terminal.KEY_TAB))
+        assert s.focus is .Git
+        let _ = on_event(mut s, key_event(terminal.KEY_TAB))
+        assert s.focus is .Editor
+        let _ = on_event(mut s, shift_tab)
+        assert s.focus is .Git
+
+        s.git_visible = false
+        s.focus = .Editor
+        let _ = on_event(mut s, key_event(terminal.KEY_TAB))
+        assert s.focus is .Editor
+        let _ = on_event(mut s, shift_tab)
+        assert s.focus is .Editor
+    }
+}

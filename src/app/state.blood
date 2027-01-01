@@ -66,6 +66,8 @@ pub struct State {
     pub git_section: GitSection
     pub focus: Focus
     pub mode: Mode
+    pub explorer_visible: bool = true
+    pub git_visible: bool = true
     pub show_help: bool
     pub pending_g: bool
     pub list_h: u64
@@ -1085,11 +1087,37 @@ pub fn State.jump_top(mut s: State) {
     }
 }
 
+/// Toggles the Explorer panel; hiding it moves focus to Editor and closes Explorer search.
+pub fn State.toggle_explorer_panel(mut s: State) {
+    s.explorer_visible = !s.explorer_visible
+    if !s.explorer_visible {
+        if s.tree_search_open {
+            s.close_tree_search()
+        }
+        if s.focus is .Explorer {
+            s.focus = .Editor
+        }
+    }
+}
+
+/// Toggles the Git panel; hiding it moves focus to Editor.
+pub fn State.toggle_git_panel(mut s: State) {
+    s.git_visible = !s.git_visible
+    if !s.git_visible {
+        if s.git_search_open {
+            s.close_git_search()
+        }
+        if s.focus is .Git {
+            s.focus = .Editor
+        }
+    }
+}
+
 /// Moves the pane cursor one panel left (clamped at Explorer).
 pub fn State.focus_left(mut s: State) {
     s.focus = match s.focus {
         .Explorer => .Explorer,
-        .Editor => .Explorer,
+        .Editor => if s.explorer_visible { .Explorer } else { .Editor },
         .Git => .Editor,
     }
 }
@@ -1098,23 +1126,39 @@ pub fn State.focus_left(mut s: State) {
 pub fn State.focus_right(mut s: State) {
     s.focus = match s.focus {
         .Explorer => .Editor,
-        .Editor => .Git,
+        .Editor => if s.git_visible { .Git } else { .Editor },
         .Git => .Git,
     }
 }
 
-/// Cycles keyboard focus between Explorer, Editor and Git panels (Tab / Shift-Tab).
+/// Cycles keyboard focus between visible panels (Tab / Shift-Tab).
 pub fn State.cycle_focus(mut s: State, forward: bool) {
-    s.focus = if forward {
-        match s.focus {
+    if forward {
+        s.focus = match s.focus {
             .Explorer => .Editor,
-            .Editor => .Git,
-            .Git => .Explorer,
+            .Editor => {
+                if s.git_visible {
+                    .Git
+                } else if s.explorer_visible {
+                    .Explorer
+                } else {
+                    .Editor
+                }
+            },
+            .Git => if s.explorer_visible { .Explorer } else { .Editor },
         }
     } else {
-        match s.focus {
-            .Explorer => .Git,
-            .Editor => .Explorer,
+        s.focus = match s.focus {
+            .Explorer => if s.git_visible { .Git } else { .Editor },
+            .Editor => {
+                if s.explorer_visible {
+                    .Explorer
+                } else if s.git_visible {
+                    .Git
+                } else {
+                    .Editor
+                }
+            },
             .Git => .Editor,
         }
     }

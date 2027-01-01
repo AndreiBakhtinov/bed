@@ -589,6 +589,7 @@ fn draw_help<Msg>(mut v: tui.View<Msg>) {
         v.text("PANEL", foreground: fg, bold: true)
         v.text("Esc panes   j k move   h l fold   z all   / search", foreground: fg)
         v.text("Shift-Enter edit in modal   Esc/q close in Normal   :w save", foreground: fg)
+        v.text("Ctrl-E toggle Explorer   Ctrl-G toggle Git   freed space goes to Editor", foreground: fg)
         v.text("Git: c/h/↓ section  / search  Enter commit", foreground: fg)
         v.text("g g / G top/end   r refresh   drag to copy   ? help", foreground: fg)
         v.text("EDITOR (Vim)", foreground: fg, bold: true)
@@ -606,6 +607,18 @@ fn draw_help<Msg>(mut v: tui.View<Msg>) {
         v.text(":w save   :q close   :wq save+close   :e file", foreground: fg)
         v.text(":12 go to line 12   :rename name   :diag", foreground: fg)
     }
+}
+
+/// Editor panel width weight; hidden side panels give their 3-unit share to the editor.
+pub fn editor_panel_weight(s: State) -> u8 {
+    let w: u8 = 5u8
+    if !s.explorer_visible {
+        w += 3u8
+    }
+    if !s.git_visible {
+        w += 3u8
+    }
+    w
 }
 
 fn min_u64(a: u64, b: u64) -> u64 {
@@ -630,7 +643,7 @@ pub fn draw(mut s: State, mut v: tui.View<Msg>) {
     } else {
         1u64
     }
-    let wrap_cols: u64 = editor_wrap_cols(v.width(), total_lines)
+    let wrap_cols: u64 = editor_wrap_cols(v.width(), total_lines, s)
     s.editor.prepare_view(list_h, wrap_cols)
     let (term_rows, full_term_cols) = terminal_content_size(v.width(), v.height())
     let term_cols: u64 = terminal_grid_cols(full_term_cols, s.terminal)
@@ -638,9 +651,13 @@ pub fn draw(mut s: State, mut v: tui.View<Msg>) {
     let th: tui.Theme = v.theme()
     v.col(width: .Fill, height: .Fill, background: th.base) { mut v =>
         v.row(width: .Fill, height: .Fill) { mut v =>
-            draw_explorer(mut v, s, th)
+            if s.explorer_visible {
+                draw_explorer(mut v, s, th)
+            }
             draw_editor(mut v, s, th)
-            draw_git(mut v, s, th)
+            if s.git_visible {
+                draw_git(mut v, s, th)
+            }
         }
         draw_status(mut v, s, th)
         draw_hints(mut v, s, th)
