@@ -57,6 +57,19 @@ pub struct State {
     pub commit_total_h: u64 = 0u64
     pub commit_content: GitCommitContent = GitCommitContent {}
     pub commit_zoom: bool = false
+    pub finder_open: bool = false
+    pub finder_query: str = ""
+    pub finder_sel: u64 = 0u64
+    pub finder_scroll: u64 = 0u64
+    pub finder_viewport_h: u64 = 0u64
+    pub finder_results: Vec<FinderHit> = Vec.new()
+    pub finder_files: Vec<u64> = Vec.new()
+    pub finder_paths: Vec<str> = Vec.new()
+    pub finder_file_gen: u64 = 0u64
+    pub finder_serial: u64 = 0u64
+    pub finder_requested: bool = false
+    pub finder_searching: bool = false
+    pub finder_defer_search: bool = false
     pub editor: EditorState
     pub terminal: TerminalPane
 }

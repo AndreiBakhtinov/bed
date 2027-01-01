@@ -38,6 +38,7 @@ to return to panel selection.
 | `h` / `←`, `l` / `→` | Select panel (Explorer → Editor → Git, clamped at edges) |
 | `Enter`, `j` | Commit selection and work in that panel |
 | `~` / `` ` `` | Open centered terminal overlay (works in any non-input mode) |
+| `Alt+F` | Open fuzzy file finder (works outside editor Insert/Command input) |
 | `?` | Toggle key help overlay |
 | `q` | Quit |
 
@@ -163,6 +164,21 @@ demand with `r`. Selecting a profile starts the system `ssh` binary in the PTY
 (`[ssh] [-p port] [-i identity] [options...] [user@]host`); passwords are never stored, and
 keys/ssh-agent/`~/.ssh/config` work as usual. `identity` expands a leading `~` and `options` are
 passed to `ssh` verbatim, so aliases from `~/.ssh/config` can also be used as `host`.
+
+### Fuzzy file finder
+
+Press `Alt+F` (in PANES/PANEL modes, or anywhere outside editor Insert/Command input) to open a
+centered Helix/Telescope-style file finder over the cached project tree (`.gitignore`-aware, no
+filesystem walk while typing). It uses the pure-Blood `pkg/fuzzy` Smith-Waterman matcher with
+smart case, ranked top results (up to 200), matched-character highlighting, and `fzf`-style
+multi-term/extended queries (`src main`, `'exact`, `^prefix`, `suffix$`, `!negate`). Searches run
+on a background worker thread with a warm matcher; stale results are discarded by query serial and
+highlighting reuses one matcher per frame, so typing stays responsive on large trees.
+
+- Type to filter; `Backspace` edits, `Ctrl-U` clears the query.
+- `↑`/`↓`, `Ctrl-P`/`Ctrl-N` or `Tab` move the selection; `PageUp`/`PageDown` or `Ctrl-D` page.
+- `Enter` opens the selected file in the editor and focuses it (modified buffers are saved first).
+- `Esc` closes the finder.
 
 ### File preview while browsing
 

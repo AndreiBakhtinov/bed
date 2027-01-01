@@ -1,0 +1,194 @@
+/// Fuzzy file finder model, key handling and rendering tests.
+namespace bed
+
+fn finder_nodes() -> Vec<Node> {
+    [
+        Node { path: "src", name: "src", depth: 0u64, is_dir: true },
+        Node { path: "src/main.blood", name: "main.blood", depth: 1u64, is_dir: false },
+        Node { path: "src/app/finder.blood", name: "finder.blood", depth: 2u64, is_dir: false },
+        Node { path: "src/fuzzy.blood", name: "fuzzy.blood", depth: 1u64, is_dir: false },
+        Node { path: "README.md", name: "README.md", depth: 0u64, is_dir: false },
+        Node { path: "docs/guide.md", name: "guide.md", depth: 1u64, is_dir: false },
+    ]
+}
+
+fn finder_state_with(root: str, nodes: Vec<Node>) -> State {
+    State {
+        root: root.clone(),
+        nodes: nodes.clone(),
+        truncated: false,
+        collapsed: std.Set.new(),
+        visible: Vec.new(),
+        tree_sel: 0u64,
+        tree_scroll: 0u64,
+        git: unavailable(),
+        git_sel: 0u64,
+        git_scroll: 0u64,
+        git_history_sel: 0u64,
+        git_history_scroll: 0u64,
+        git_section: .Changes,
+        focus: .Explorer,
+        mode: .Panes,
+        show_help: false,
+        pending_g: false,
+        list_h: 10u64,
+        editor: EditorState.new(),
+        terminal: TerminalPane.new(),
+    }
+}
+
+fn finder_path_ranked(s: State, node: u64) -> bool {
+    s.nodes[node].path.len() > 0u64
+}
+
+test "fuzzy finder ranks files with scored matching and smart-case terms" {
+    let s: State = finder_state_with("/project", finder_nodes())
+    s.open_finder()
+    assert s.finder_open
+    assert s.finder_files.len() == 5u64
+    assert s.finder_results.len() == 5u64
+
+    s.finder_push("finder")
+    assert s.finder_results.len() == 1u64
+    assert s.nodes[s.finder_results[0].node].path == "src/app/finder.blood"
+
+    s.finder_clear()
+    assert s.finder_query == ""
+    assert s.finder_results.len() == 5u64
+    s.finder_push("src main")
+    assert s.finder_results.len() == 1u64
+    assert s.nodes[s.finder_results[0].node].path == "src/main.blood"
+
+    s.finder_clear()
+    s.finder_push("read")
+    assert s.finder_results.len() == 1u64
+    assert s.nodes[s.finder_results[0].node].path == "README.md"
+
+    s.finder_push("zzz")
+    assert s.finder_results.len() == 0u64
+    s.finder_backspace()
+    assert s.finder_query == "readzz"
+    assert s.finder_results.len() == 0u64
+}
+
+test "fuzzy finder accept opens the selected file and closes the overlay" {
+    provide { std.sys.SystemEnv, std.sys.SystemFs } {
+        let td: std.r#test.TempDir = std.r#test.TempDir.with_prefix("bed-finder")?
+        defer std.r#test.TempDir.close_quiet(move td)
+        let root: str = std.r#test.TempDir.path(td)
+        std.sys.Fs.make_dir_all(std.path.join(root, "src"))?
+        std.sys.write_text(std.path.join(root, "src/a.blood"), "let a = 1\n")?
+        std.sys.write_text(std.path.join(root, "README.md"), "# readme\n")?
+        let tree: TreeData = load_tree(root)
+        let s: State = finder_state_with(root, tree.nodes)
+        s.open_finder()
+        s.finder_push("read")
+        assert s.finder_results.len() == 1u64
+        s.finder_accept()
+        assert !s.finder_open
+        assert s.editor.loaded
+        assert s.editor.buffer.path == std.path.join(root, "README.md")
+        assert s.focus is .Editor
+        assert s.mode is .Panel
+    }
+}
+
+test "fuzzy finder overlay renders prompt, results, highlight and fits tiny screens" {
+    let s: State = finder_state_with("/project", finder_nodes())
+    s.open_finder()
+    s.finder_push("main")
+    let app = tui.TestApp.new<Msg>(100u16, 24u16)
+    app.rt.set_theme(helix_theme(std.sys.ColorDepth.Truecolor))
+    app.draw { mut v => draw(mut s, mut v) }
+    assert app.contains("Files")
+    assert app.contains("Esc close")
+    assert app.contains("› main")
+    assert app.contains("src/main.blood")
+    assert app.contains("1/5 files")
+    let ansi: str = app.ansi_str()
+    assert std.text.contains(ansi, "84;0;153")
+    assert std.text.contains(ansi, "159;242;143")
+
+    let (w1, h1) = finder_overlay_size(1u16, 1u16)
+    assert w1 >= 1u16 && h1 >= 1u16
+    let (w2, h2) = finder_overlay_size(100u16, 24u16)
+    assert w2 == 80u16 && h2 == 19u16
+}
+
+fn finder_key(code: u32, mods: u8) -> terminal.Event {
+    terminal.Event.Key { code: code, mods: mods, kind: terminal.KEY_PRESS }
+}
+
+test "Alt+F opens finder, text edits query, arrows move and Esc closes" {
+    provide { std.sys.SystemFs } {
+        let s: State = finder_state_with("/project", finder_nodes())
+        let _ = on_event(mut s, finder_key('f', terminal.MOD_ALT))
+        assert s.finder_open
+        assert s.finder_results.len() == 5u64
+        let _ = on_event(mut s, finder_key('s', 0u8))
+        let _ = on_event(mut s, finder_key('r', 0u8))
+        let _ = on_event(mut s, finder_key('c', 0u8))
+        assert s.finder_query == "src"
+        assert s.finder_results.len() >= 2u64
+        let _ = on_event(mut s, finder_key(terminal.KEY_DOWN, 0u8))
+        assert s.finder_sel == 1u64
+        let _ = on_event(mut s, finder_key(terminal.KEY_UP, 0u8))
+        assert s.finder_sel == 0u64
+        let _ = on_event(mut s, finder_key(terminal.KEY_BACKSPACE, 0u8))
+        assert s.finder_query == "sr"
+        let _ = on_event(mut s, finder_key('u', terminal.MOD_CTRL))
+        assert s.finder_query == ""
+        let _ = on_event(mut s, finder_key(terminal.KEY_ESCAPE, 0u8))
+        assert !s.finder_open
+    }
+}
+
+test "background finder worker reuses warm matcher and deferred queries queue" {
+    let s: State = finder_state_with("/project", finder_nodes())
+    s.finder_defer_search = true
+    s.open_finder()
+    assert !s.finder_requested
+    assert !s.finder_searching
+    let serial0: u64 = s.finder_serial
+    s.finder_push("main")
+    assert s.finder_requested
+    assert s.finder_searching
+    assert s.finder_serial == serial0 + 1u64
+
+    let job: FinderJob = FinderJob {
+        serial: s.finder_serial,
+        file_gen: s.finder_file_gen,
+        query: s.finder_query.clone(),
+        paths: s.finder_paths.clone(),
+        matcher: .None,
+    }
+    let out: FinderOutcome = finder_worker(move job)
+    assert out.serial == s.finder_serial
+    assert out.file_gen == s.finder_file_gen
+    assert out.ranked.len() == 1u64
+    assert out.ranked[0].index == 0u64
+    assert out.matcher is .Some
+
+    // Second run passes the warm matcher back in.
+    let job2: FinderJob = FinderJob {
+        serial: s.finder_serial + 1u64,
+        file_gen: s.finder_file_gen,
+        query: "read",
+        paths: s.finder_paths.clone(),
+        matcher: out.matcher,
+    }
+    let out2: FinderOutcome = finder_worker(move job2)
+    assert out2.ranked.len() == 1u64
+    assert out2.ranked[0].index == 3u64
+
+    s.finder_apply_ranked(out.ranked)
+    s.finder_searching = false
+    s.finder_requested = false
+    assert s.nodes[s.finder_results[0].node].path == "src/main.blood"
+
+    s.finder_clear()
+    assert s.finder_query == ""
+    assert !s.finder_requested
+    assert !s.finder_searching
+    assert s.finder_results.len() == 5u64
+}

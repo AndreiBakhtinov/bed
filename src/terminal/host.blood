@@ -280,6 +280,98 @@ fn ProbeWorker.close(move w: ProbeWorker) {
     }
 }
 
+struct FinderWorker {
+    thread: Option<std.sys.Thread<FinderOutcome>>,
+    busy: bool,
+    matcher: Option<fuzzy.Matcher>,
+    inflight_serial: u64,
+    inflight_file_gen: u64,
+}
+
+fn FinderWorker.new() -> FinderWorker {
+    FinderWorker {
+        thread: .None,
+        busy: false,
+        matcher: .None,
+        inflight_serial: 0u64,
+        inflight_file_gen: 0u64,
+    }
+}
+
+fn FinderWorker.is_busy(w: FinderWorker) -> bool {
+    w.busy
+}
+
+fn FinderWorker.install(
+    mut w: FinderWorker, move handle: std.sys.Thread<FinderOutcome>, serial: u64, file_gen: u64,
+) {
+    let old: Option<std.sys.Thread<FinderOutcome>> = std.mem.replace<Option<std.sys.Thread<FinderOutcome>>>(
+        mut w.thread, .Some(handle),
+    )
+    match old {
+        .Some(previous) => {
+            let _ = std.sys.Thread.join(move previous)
+        },
+        .None => (),
+    }
+    w.inflight_serial = serial
+    w.inflight_file_gen = file_gen
+    w.busy = true
+}
+
+fn FinderWorker.poll_results(mut w: FinderWorker, mut s: State) -> bool {
+    if !w.busy {
+        return false
+    }
+    let taken: Option<std.sys.Thread<FinderOutcome>> = std.mem.replace<Option<std.sys.Thread<FinderOutcome>>>(
+        mut w.thread, .None,
+    )
+    let .Some(handle) = taken else {
+        w.busy = false
+        return false
+    }
+    if !std.sys.Thread.is_finished(handle) {
+        w.install(move handle, w.inflight_serial, w.inflight_file_gen)
+        return false
+    }
+    let outcome: FinderOutcome = std.sys.Thread.join(move handle)
+    let FinderOutcome {
+        serial: serial,
+        file_gen: file_gen,
+        paths: paths,
+        matcher: matcher,
+        ranked: ranked,
+    } = outcome
+    w.inflight_serial = 0u64
+    w.inflight_file_gen = 0u64
+    w.busy = false
+    w.matcher = matcher
+    let current_files: bool = file_gen == s.finder_file_gen
+    if current_files && s.finder_paths.len() == 0u64 {
+        s.finder_paths = paths
+    }
+    if current_files && serial == s.finder_serial {
+        s.finder_apply_ranked(ranked)
+        s.finder_requested = false
+        s.finder_searching = false
+        return true
+    }
+    if !s.finder_requested {
+        s.finder_searching = false
+    }
+    false
+}
+
+fn FinderWorker.close(move w: FinderWorker) {
+    let FinderWorker { thread, .. } = w
+    match thread {
+        .Some(handle) => {
+            let _ = std.sys.Thread.join(move handle)
+        },
+        .None => (),
+    }
+}
+
 struct HostSession {
     item: u64,
     pty: pty.Pty,
@@ -488,6 +580,7 @@ fn dispatch_terminal_event(mut rt: tui.Runtime<Msg>, mut state: State, ev: termi
 fn run_loop_with_pty(
     mut state: State,
     mut probe: ProbeWorker,
+    mut finder: FinderWorker,
     mut hub: SessionHub,
     mut rt: tui.Runtime<Msg>,
     mut h: terminal.Host,
@@ -623,10 +716,11 @@ fn run_loop_with_pty(
             let diff: u64 = wait_until - now_wait
             let capped: u64 = if diff > 60_000_000_000u64 { 60_000_000_000u64 } else { diff }
             let probe_capped: u64 = if probe.is_busy() && capped > 25_000_000u64 { 25_000_000u64 } else { capped }
-            let bg_capped: u64 = if hub.has_background_alive(active_item) && probe_capped > 100_000_000u64 {
+            let finder_capped: u64 = if finder.is_busy() && probe_capped > 10_000_000u64 { 10_000_000u64 } else { probe_capped }
+            let bg_capped: u64 = if hub.has_background_alive(active_item) && finder_capped > 100_000_000u64 {
                 100_000_000u64
             } else {
-                probe_capped
+                finder_capped
             }
             bg_capped.to_i64()
         }
@@ -757,6 +851,37 @@ fn run_loop_with_pty(
         }
 
         if !quit {
+            if finder.poll_results(mut state) {
+                rt.mark_dirty()
+            }
+            if !finder.is_busy() && state.finder_requested {
+                state.finder_requested = false
+                let job: FinderJob = FinderJob {
+                    serial: state.finder_serial,
+                    file_gen: state.finder_file_gen,
+                    query: state.finder_query.clone(),
+                    paths: std.mem.replace<Vec<str>>(mut state.finder_paths, Vec.new()),
+                    matcher: std.mem.replace<Option<fuzzy.Matcher>>(mut finder.matcher, .None),
+                }
+                let serial: u64 = job.serial
+                let file_gen: u64 = job.file_gen
+                let spawned_finder = std.sys.Thread.spawn(
+                    move job, std.sys.Thread.Options {}, finder_worker,
+                )
+                match spawned_finder {
+                    .Ok(handle) => {
+                        finder.install(move handle, serial, file_gen)
+                        state.finder_searching = true
+                    },
+                    .Err(spawn_err) => {
+                        let failed: FinderJob = spawn_err.arg
+                        state.finder_paths = failed.paths
+                        finder.matcher = failed.matcher
+                        state.finder_sync_refresh()
+                        rt.mark_dirty()
+                    },
+                }
+            }
             if probe.poll_results(mut state.terminal) {
                 rt.mark_dirty()
             }
@@ -859,8 +984,11 @@ pub fn run_app(
     }
     state.terminal.running = true
     state.terminal.exited = false
+    state.finder_defer_search = true
     let probe: ProbeWorker = ProbeWorker.new()
-    let status: i32 = run_loop_with_pty(mut state, mut probe, mut hub, mut rt, mut h, wake)
+    let finder: FinderWorker = FinderWorker.new()
+    let status: i32 = run_loop_with_pty(mut state, mut probe, mut finder, mut hub, mut rt, mut h, wake)
+    finder.close()
     probe.close()
     hub.close()
     let hc: i32 = terminal.Host.close(move h)

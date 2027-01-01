@@ -194,6 +194,47 @@ pub fn on_event(mut s: State, ev: terminal.Event) -> tui.Action needs { std.sys.
         }
         return .Quit
     }
+    if s.finder_open {
+        let ctrl: bool = (mods & terminal.MOD_CTRL) != 0u8
+        if code == terminal.KEY_ESCAPE {
+            s.close_finder()
+            return .Redraw
+        }
+        if code == terminal.KEY_ENTER || code == '\n' {
+            s.finder_accept()
+            return .Redraw
+        }
+        if code == terminal.KEY_DOWN || (ctrl && (code == 'n' || code == 'N')) || code == terminal.KEY_TAB {
+            s.finder_move(true)
+            return .Redraw
+        }
+        if code == terminal.KEY_UP || (ctrl && (code == 'p' || code == 'P')) {
+            s.finder_move(false)
+            return .Redraw
+        }
+        if code == terminal.KEY_PAGE_DOWN || (ctrl && (code == 'd' || code == 'D')) {
+            s.finder_page(true)
+            return .Redraw
+        }
+        if code == terminal.KEY_PAGE_UP {
+            s.finder_page(false)
+            return .Redraw
+        }
+        if ctrl && (code == 'u' || code == 'U') {
+            s.finder_clear()
+            return .Redraw
+        }
+        if code == terminal.KEY_BACKSPACE || code == 127u32 {
+            s.finder_backspace()
+            return .Redraw
+        }
+        let text_mods: bool = ctrl || (mods & (terminal.MOD_ALT | terminal.MOD_SUPER)) != 0u8
+        if !text_mods && is_form_text_code(code) {
+            s.finder_push(std.text.from_scalar(code))
+            return .Redraw
+        }
+        return .None
+    }
     if s.commit_open {
         if code == terminal.KEY_ESCAPE || code == terminal.KEY_ENTER || code == 'q' {
             s.close_commit_view()
@@ -222,6 +263,11 @@ pub fn on_event(mut s: State, ev: terminal.Event) -> tui.Action needs { std.sys.
     }
     let editor_input: bool = s.mode is .Panel && s.focus is .Editor
         && (s.editor.vim_mode is .Insert || s.editor.vim_mode is .Command)
+    if !editor_input && (mods & terminal.MOD_ALT) != 0u8 && (code == 'f' || code == 'F') {
+        s.show_help = false
+        s.open_finder()
+        return .Redraw
+    }
     if !editor_input && (code == '~' || code == '`') {
         s.show_help = false
         s.terminal.request_open()

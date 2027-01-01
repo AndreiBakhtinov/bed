@@ -345,6 +345,7 @@ fn draw_hints<Msg>(mut v: tui.View<Msg>, s: State, th: tui.Theme) {
         } else if s.mode is .Panes {
             draw_hint(mut v, "h/l", "select panel", th)
             draw_hint(mut v, "j/Enter", "work in panel", th)
+            draw_hint(mut v, "Alt-F", "find", th)
             draw_hint(mut v, "~", "terminal", th)
             draw_hint(mut v, "?", "help", th)
             draw_hint(mut v, "q", "quit", th)
@@ -386,6 +387,7 @@ fn draw_help<Msg>(mut v: tui.View<Msg>) {
         v.text("PANES (default)", foreground: fg, bold: true)
         v.text("h l select   j / Enter open   q quit", foreground: fg)
         v.text("~ terminal · Ctrl-P profiles · Alt+1..9 switch", foreground: fg)
+        v.text("Alt+F fuzzy file finder", foreground: fg)
         v.text("PANEL", foreground: fg, bold: true)
         v.text("Esc panes   j k move   h l fold   Enter toggle", foreground: fg)
         v.text("Git: c changes  h history  Tab toggle  Enter commit", foreground: fg)
@@ -440,6 +442,9 @@ pub fn draw(mut s: State, mut v: tui.View<Msg>) {
     }
     if s.commit_open {
         draw_commit_overlay(mut v, mut s, th)
+    }
+    if s.finder_open {
+        draw_finder_overlay(mut v, mut s, th)
     }
     if s.show_help {
         draw_help(mut v)

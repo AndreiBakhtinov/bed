@@ -1,0 +1,433 @@
+/// Fuzzy file picker overlay: `Alt+F` prompt, scored matching and result list.
+namespace bed
+
+pub const MAX_FINDER_RESULTS: u64 = 200u64
+
+@derive(Copy)
+pub struct FinderHit {
+    pub node: u64
+    pub score: i64
+}
+
+pub struct FinderJob {
+    pub serial: u64
+    pub file_gen: u64
+    pub query: str
+    pub paths: Vec<str>
+    pub matcher: Option<fuzzy.Matcher>
+}
+
+pub struct FinderOutcome {
+    pub serial: u64
+    pub file_gen: u64
+    pub paths: Vec<str>
+    pub matcher: Option<fuzzy.Matcher>
+    pub ranked: Vec<fuzzy.Ranked>
+}
+
+/// Background finder worker; keeps the fuzzy matcher warm across searches.
+pub fn finder_worker(move job: FinderJob) -> FinderOutcome {
+    let matcher: fuzzy.Matcher = match job.matcher {
+        .Some(m) => m,
+        .None => fuzzy.Matcher.new(fuzzy.CaseMode.Smart),
+    }
+    let query: str = std.text.trim(job.query)
+    let ranked: Vec<fuzzy.Ranked> = if query.len() == 0u64 {
+        Vec.new()
+    } else {
+        matcher.rank_lines(query, job.paths, MAX_FINDER_RESULTS, fuzzy.QueryMode.Fuzzy)
+    }
+    FinderOutcome {
+        serial: job.serial,
+        file_gen: job.file_gen,
+        paths: job.paths,
+        matcher: .Some(matcher),
+        ranked: ranked,
+    }
+}
+
+fn fill_finder_initial(mut s: State) {
+    s.finder_results = Vec.new()
+    let n: u64 = if s.finder_files.len() > MAX_FINDER_RESULTS {
+        MAX_FINDER_RESULTS
+    } else {
+        s.finder_files.len()
+    }
+    for i in 0..n {
+        s.finder_results.push(FinderHit { node: s.finder_files[i], score: 0i64 })
+    }
+}
+
+pub fn State.finder_apply_ranked(mut s: State, ranked: [fuzzy.Ranked]) {
+    s.finder_results = Vec.new()
+    for i in 0..ranked.len() {
+        let hit: fuzzy.Ranked = ranked[i]
+        if hit.index < s.finder_files.len() {
+            s.finder_results.push(FinderHit {
+                node: s.finder_files[hit.index],
+                score: hit.score,
+            })
+        }
+    }
+    let n: u64 = s.finder_results.len()
+    if n == 0u64 {
+        s.finder_sel = 0u64
+        s.finder_scroll = 0u64
+    } else if s.finder_sel >= n {
+        s.finder_sel = n - 1u64
+    }
+}
+
+fn refresh_finder_results_sync(mut s: State) {
+    let query: str = std.text.trim(s.finder_query)
+    if query.len() == 0u64 {
+        fill_finder_initial(mut s)
+        return
+    }
+    let matcher = fuzzy.Matcher.new(fuzzy.CaseMode.Smart)
+    let ranked: Vec<fuzzy.Ranked> = matcher.rank_lines(
+        query, s.finder_paths, MAX_FINDER_RESULTS, fuzzy.QueryMode.Fuzzy,
+    )
+    s.finder_apply_ranked(ranked)
+}
+
+/// Fallback used by the host when a background search thread cannot be spawned.
+pub fn State.finder_sync_refresh(mut s: State) {
+    refresh_finder_results_sync(mut s)
+    s.finder_requested = false
+    s.finder_searching = false
+}
+
+fn finder_after_query_change(mut s: State) {
+    s.finder_sel = 0u64
+    s.finder_scroll = 0u64
+    s.finder_serial += 1u64
+    if s.finder_defer_search {
+        let query: str = std.text.trim(s.finder_query)
+        if query.len() == 0u64 {
+            fill_finder_initial(mut s)
+            s.finder_requested = false
+            s.finder_searching = false
+        } else {
+            s.finder_requested = true
+            s.finder_searching = true
+        }
+    } else {
+        refresh_finder_results_sync(mut s)
+    }
+}
+
+pub fn State.open_finder(mut s: State) {
+    s.finder_open = true
+    s.finder_query = ""
+    s.finder_sel = 0u64
+    s.finder_scroll = 0u64
+    s.finder_results = Vec.new()
+    s.finder_files = Vec.new()
+    s.finder_paths = Vec.new()
+    s.finder_file_gen += 1u64
+    s.finder_serial += 1u64
+    s.finder_requested = false
+    s.finder_searching = false
+    for i in 0..s.nodes.len() {
+        let node: Node = s.nodes[i]
+        if !node.is_dir {
+            s.finder_files.push(i)
+            s.finder_paths.push(node.path.clone())
+        }
+    }
+    fill_finder_initial(mut s)
+}
+
+pub fn State.close_finder(mut s: State) {
+    s.finder_open = false
+    s.finder_requested = false
+    s.finder_searching = false
+    s.finder_serial += 1u64
+}
+
+pub fn State.finder_push(mut s: State, text: str) {
+    if !s.finder_open {
+        return
+    }
+    s.finder_query.push(text)
+    finder_after_query_change(mut s)
+}
+
+pub fn State.finder_backspace(mut s: State) {
+    if !s.finder_open {
+        return
+    }
+    let n: u64 = s.finder_query.len()
+    if n == 0u64 {
+        return
+    }
+    let prev: u64 = Buffer.prev_boundary(s.finder_query, n)
+    s.finder_query = s.finder_query[0u64..prev].clone()
+    finder_after_query_change(mut s)
+}
+
+pub fn State.finder_clear(mut s: State) {
+    if !s.finder_open || s.finder_query.len() == 0u64 {
+        return
+    }
+    s.finder_query = ""
+    finder_after_query_change(mut s)
+}
+
+fn clamp_finder_scroll(mut s: State) {
+    let h: u64 = if s.finder_viewport_h > 0u64 { s.finder_viewport_h } else { 1u64 }
+    s.finder_scroll = fit_scroll(s.finder_sel, s.finder_scroll, s.finder_results.len(), h)
+}
+
+pub fn State.finder_move(mut s: State, down: bool) {
+    if !s.finder_open || s.finder_results.len() == 0u64 {
+        return
+    }
+    let n: u64 = s.finder_results.len()
+    if down {
+        if s.finder_sel + 1u64 < n {
+            s.finder_sel += 1u64
+        }
+    } else if s.finder_sel > 0u64 {
+        s.finder_sel -= 1u64
+    }
+    clamp_finder_scroll(mut s)
+}
+
+pub fn State.finder_page(mut s: State, down: bool) {
+    if !s.finder_open || s.finder_results.len() == 0u64 {
+        return
+    }
+    let n: u64 = s.finder_results.len()
+    let page: u64 = if s.finder_viewport_h > 1u64 { s.finder_viewport_h - 1u64 } else { 1u64 }
+    if down {
+        let target: u64 = s.finder_sel + page
+        s.finder_sel = if target >= n { n - 1u64 } else { target }
+    } else {
+        s.finder_sel = if page >= s.finder_sel { 0u64 } else { s.finder_sel - page }
+    }
+    clamp_finder_scroll(mut s)
+}
+
+pub fn State.finder_accept(mut s: State) needs { std.sys.Fs } {
+    if !s.finder_open || s.finder_requested || s.finder_searching {
+        return
+    }
+    if s.finder_sel >= s.finder_results.len() {
+        s.close_finder()
+        return
+    }
+    let node_idx: u64 = s.finder_results[s.finder_sel].node
+    if node_idx >= s.nodes.len() {
+        s.close_finder()
+        return
+    }
+    let rel: str = s.nodes[node_idx].path.clone()
+    let full: str = std.path.join(s.root, rel)
+    match s.editor.open_path(full) {
+        .Some(msg) => {
+            s.editor.message = msg
+        },
+        .None => {
+            load_git_base(mut s.editor, s.root)
+            s.focus = .Editor
+            s.mode = .Panel
+            s.pending_g = false
+        },
+    }
+    s.close_finder()
+}
+
+fn finder_highlight_with(
+    mut matcher: fuzzy.Matcher, terms: [fuzzy.Term], path: str,
+) -> Vec<u64> {
+    let out: Vec<u64> = Vec.new()
+    for i in 0..terms.len() {
+        let term: fuzzy.Term = terms[i]
+        if term.negate {
+            continue
+        }
+        match matcher.match_indices(term.text, path) {
+            .Some(m) => {
+                for j in 0..m.positions.len() {
+                    out.push(m.positions[j])
+                }
+            },
+            .None => (),
+        }
+    }
+    out
+}
+
+pub fn finder_overlay_size(cols: u16, rows: u16) -> (u16, u16) {
+    let c: u64 = cols.to_u64()
+    let r: u64 = rows.to_u64()
+    let max_w: u64 = if c > 2u64 { c - 2u64 } else { c }
+    let max_h: u64 = if r > 2u64 { r - 2u64 } else { r }
+    let want_w: u64 = (c * 4u64) / 5u64
+    let want_h: u64 = (r * 4u64) / 5u64
+    let w0: u64 = if want_w > max_w {
+        max_w
+    } else if want_w < 40u64 && max_w >= 40u64 {
+        40u64
+    } else {
+        want_w
+    }
+    let h0: u64 = if want_h > max_h {
+        max_h
+    } else if want_h < 10u64 && max_h >= 10u64 {
+        10u64
+    } else {
+        want_h
+    }
+    let w: u64 = if w0 < 1u64 { 1u64 } else { w0 }
+    let h: u64 = if h0 < 1u64 { 1u64 } else { h0 }
+    (w.to_u16(), h.to_u16())
+}
+
+fn finder_hl_range(positions: [u64], start: u64, end: u64) -> bool {
+    for i in 0..positions.len() {
+        let p: u64 = positions[i]
+        if p >= start && p < end {
+            return true
+        }
+    }
+    false
+}
+
+struct FinderSeg {
+    text: str
+    hit: bool
+}
+
+fn finder_path_segments(path: str, positions: Vec<u64>) -> Vec<FinderSeg> {
+    let segs: Vec<FinderSeg> = Vec.new()
+    let run: str = ""
+    let run_hit: bool = false
+    let started: bool = false
+    let i: u64 = 0u64
+    while i < path.len() {
+        let next: u64 = Buffer.next_boundary(path, i)
+        let hit: bool = finder_hl_range(positions, i, next)
+        if started && hit != run_hit {
+            segs.push(FinderSeg { text: run.clone(), hit: run_hit })
+            run = ""
+        }
+        started = true
+        run_hit = hit
+        run.push(path[i..next].clone())
+        i = next
+    }
+    if started {
+        segs.push(FinderSeg { text: run.clone(), hit: run_hit })
+    }
+    segs
+}
+
+pub fn draw_finder_overlay<Msg>(mut v: tui.View<Msg>, mut s: State, th: tui.Theme) {
+    if !s.finder_open {
+        return
+    }
+    let (ow, oh) = finder_overlay_size(v.width(), v.height())
+    let inner_h: u64 = if oh.to_u64() > 4u64 { oh.to_u64() - 4u64 } else { 0u64 }
+    let body_h: u64 = if inner_h > 2u64 { inner_h - 2u64 } else { 0u64 }
+    s.finder_viewport_h = body_h
+    if body_h > 0u64 {
+        s.finder_scroll = fit_scroll(
+            s.finder_sel, s.finder_scroll, s.finder_results.len(), body_h,
+        )
+    }
+    let count_txt: str = if s.finder_results.len() < s.finder_files.len() {
+        "${s.finder_results.len()}/${s.finder_files.len()} files"
+    } else {
+        "${s.finder_files.len()} files"
+    }
+    if s.finder_searching {
+        count_txt.push(" · searching…")
+    }
+    let highlight_terms: Vec<fuzzy.Term> = fuzzy.parse_terms(
+        std.text.trim(s.finder_query), fuzzy.QueryMode.Fuzzy,
+    )
+    let highlight_matcher = fuzzy.Matcher.new(fuzzy.CaseMode.Smart)
+    v.overlay(
+        "finder",
+        tui.Overlay {
+            anchor: .Center,
+            width: .fixed(ow),
+            height: .fixed(oh),
+            border: .Rounded,
+            border_color: th.border_focus,
+            background: th.sunken,
+            padding: .all(1),
+            trap_focus: false,
+        },
+    ) { mut v =>
+        if inner_h > 0u64 {
+            v.row_keyed("finder-head", width: .Fill, height: .fixed(1), padding: .x(1), background: th.raised) { mut v =>
+                v.text("Files", foreground: th.title.foreground, attributes: th.title.attributes, bold: true)
+                v.spacer(.Fill, .fixed(1))
+                v.text(
+                    "Esc close · Enter open · ↑/↓ move",
+                    foreground: th.quiet.foreground,
+                    attributes: th.quiet.attributes,
+                )
+            }
+        }
+        if inner_h > 1u64 {
+            v.row_keyed("finder-query", width: .Fill, height: .fixed(1), padding: .x(1), background: th.sunken) { mut v =>
+                v.rich { mut v =>
+                    v.span("› ", tui.Style { foreground: th.accent.foreground, attributes: ui.tokens.ATTR_BOLD })
+                    v.span(s.finder_query, tui.Style { foreground: th.title.foreground, attributes: th.title.attributes })
+                    v.span("▌", tui.Style { foreground: th.accent.foreground, attributes: 0u16 })
+                }
+                v.spacer(.Fill, .fixed(1))
+                v.text(count_txt, foreground: th.quiet.foreground, attributes: th.quiet.attributes)
+            }
+        }
+        if body_h == 0u64 {
+            return
+        }
+        if s.finder_results.len() == 0u64 {
+            v.row(width: .Fill, height: .fixed(1), align: .Center, justify: .Center) { mut v =>
+                v.text("no matches", foreground: th.faint.foreground, attributes: th.faint.attributes)
+            }
+            return
+        }
+        let end: u64 = if s.finder_scroll + body_h < s.finder_results.len() {
+            s.finder_scroll + body_h
+        } else {
+            s.finder_results.len()
+        }
+        for idx in s.finder_scroll..end {
+            let hit: FinderHit = s.finder_results[idx]
+            let selected: bool = idx == s.finder_sel
+            let bg: ui.tokens.PackedColor = if selected { th.selected } else { th.sunken }
+            let node: Node = s.nodes[hit.node]
+            let positions: Vec<u64> = finder_highlight_with(
+                mut highlight_matcher, highlight_terms, node.path,
+            )
+            let segs: Vec<FinderSeg> = finder_path_segments(node.path, positions)
+            v.rich(width: .Fill, height: .fixed(1), background: bg) { mut v =>
+                v.span(" ", tui.Style { foreground: th.text.foreground, attributes: 0u16 })
+                for seg in segs {
+                    let fg: ui.tokens.PackedColor = if seg.hit {
+                        if selected { th.ok.foreground } else { th.accent.foreground }
+                    } else if selected {
+                        th.title.foreground
+                    } else {
+                        th.text.foreground
+                    }
+                    let attrs: u16 = if seg.hit {
+                        ui.tokens.ATTR_BOLD
+                    } else if selected {
+                        th.title.attributes
+                    } else {
+                        th.text.attributes
+                    }
+                    v.span(seg.text, tui.Style { foreground: fg, attributes: attrs })
+                }
+            }
+        }
+    }
+}
