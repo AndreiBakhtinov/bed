@@ -45,6 +45,8 @@ pub struct EditorState {
     pub diff_added: u64,
     pub diff_deleted: u64,
     pub diff_epoch: u64,
+    pub diff_head_lines: Vec<u64>,
+    pub blame: InlineBlameState,
     pub awaiting_bracket: u8,
     pub awaiting_space: bool,
     pub awaiting_textobj: u8,
@@ -83,6 +85,8 @@ pub fn EditorState.new() -> EditorState {
         diff_added: 0u64,
         diff_deleted: 0u64,
         diff_epoch: 0u64,
+        diff_head_lines: Vec.new(),
+        blame: InlineBlameState {},
         awaiting_bracket: 0u8,
         awaiting_space: false,
         awaiting_textobj: 0u8,
@@ -143,6 +147,8 @@ fn apply_buffer(mut e: EditorState, move b: Buffer, path: str, preview: bool) {
     e.diff_added = 0u64
     e.diff_deleted = 0u64
     e.diff_epoch = 0u64
+    e.diff_head_lines.clear()
+    e.blame = InlineBlameState {}
     e.awaiting_bracket = 0u8
     e.awaiting_space = false
     e.awaiting_textobj = 0u8
@@ -247,6 +253,8 @@ pub fn EditorState.close(mut e: EditorState) {
     e.diff_added = 0u64
     e.diff_deleted = 0u64
     e.diff_epoch = 0u64
+    e.diff_head_lines.clear()
+    e.blame = InlineBlameState {}
     e.awaiting_bracket = 0u8
     e.awaiting_space = false
     e.awaiting_textobj = 0u8

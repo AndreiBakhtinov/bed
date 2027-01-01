@@ -367,6 +367,16 @@ fn execute_command(mut s: State) -> tui.Action needs { std.sys.Fs, TreeSitterSys
         }
         return .Redraw
     }
+    if cmd == "blame" {
+        s.blame_enabled = !s.blame_enabled
+        s.editor.blame = InlineBlameState {}
+        s.editor.message = if s.blame_enabled { "inline blame on" } else { "inline blame off" }
+        return .Redraw
+    }
+    if cmd == "blame-commit" || cmd == "line-commit" {
+        s.open_blame_commit()
+        return .Redraw
+    }
     if cmd == "hover" {
         let _ = s.lsp_request_hover()
         return .Redraw
@@ -933,6 +943,8 @@ fn handle_editor_key(mut s: State, code: u32, mods: u8) -> tui.Action needs { st
             let _ = s.lsp_request_definition()
         } else if code == 'r' && op is .Idle {
             let _ = s.lsp_request_references()
+        } else if code == 'b' && op is .Idle {
+            s.open_blame_commit()
         } else if code == 'p' && op is .Idle {
             if !s.ast_jump_parent() {
                 s.editor.message = "no parent node"

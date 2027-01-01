@@ -370,6 +370,7 @@ to PANES.
 | `] f`, `[ f` | Jump to next / previous function or method (Tree-sitter) |
 | `] t`, `[ t` | Jump to next / previous type/class/trait/impl (Tree-sitter) |
 | `g p`, `g c`, `g s`, `g S` | Jump to AST parent / first child / next sibling / previous sibling |
+| `g b` | Open commit-details overlay for the commit blamed on the current line (inline blame) |
 | `Alt-↑`, `Alt-↓`, `Alt-←`, `Alt-→` | Same AST parent / child / previous sibling / next sibling moves |
 | `d/c/y` + `a f`/`i f` | Around/inner function or method (Tree-sitter text object) |
 | `d/c/y` + `a c`/`i c` (`a t`/`i t`) | Around/inner type, class, struct, impl, … |
@@ -377,7 +378,7 @@ to PANES.
 | `v` + `a`/`i` + text object | Select the AST text object in Visual mode |
 | `z a`, `z o`, `z c` | Toggle / open / close AST fold at cursor |
 | `z R`, `z M` | Open all folds / close all folds |
-| `:` | Command line: `:12` (go to line), `:diagnostics` / `:diag`, `:ast`, `:rename name`, `:hover`, `:definition` / `:def`, `:references` / `:refs`, `:w`, `:q`, `:q!`, `:wq`, `:x`, `:qa[!]`, `:e path` |
+| `:` | Command line: `:12` (go to line), `:diagnostics` / `:diag`, `:ast`, `:blame`, `:blame-commit`, `:rename name`, `:hover`, `:definition` / `:def`, `:references` / `:refs`, `:w`, `:q`, `:q!`, `:wq`, `:x`, `:qa[!]`, `:e path` |
 | `?` | Toggle key help overlay |
 
 Syntax highlighting uses Tree-sitter when a matching grammar is installed (cached per-line spans
@@ -389,6 +390,17 @@ cursorline, cursor cell, AST fold markers (`▾` open, `…` collapsed) and visu
 `{`/`(`/`[` heuristics). Long lines word-wrap at whitespace by default (oversized words
 hard-wrap at character boundaries), and the viewport scrolls by wrapped segment. The Explorer
 panel title includes the root directory name (`Explorer · <dir>`).
+
+### Inline blame
+
+On the active editor line, `bed` shows a dim, italic GitLens-style inline blame annotation at the
+end of the line (when it fits): `Author, 3 days ago • commit summary`, without the commit hash;
+commits authored by the configured Git user show `You` instead of the author name. Lines with
+uncommitted edits show `You, just now • Uncommitted changes` immediately without running history
+work. Committed lines are resolved lazily after a 150ms cursor debounce, cached per `HEAD` line,
+and bounded by file/byte/commit limits; blame walks parent commits and skips blobs whose OID did
+not change. `g b` opens the commit-details overlay for the blamed commit under the cursor (or
+`:blame-commit`); `:blame` toggles inline blame on or off.
 
 ### Autosave and modified files
 

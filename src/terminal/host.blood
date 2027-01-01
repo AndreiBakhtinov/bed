@@ -711,6 +711,7 @@ fn run_loop_with_pty(
     wake: terminal.WakeChannel,
 ) -> i32 needs {
     std.sys.Fs,
+    std.sys.Clock,
     std.sys.Process,
     std.os.Libc,
     std.os.ExitCleanup,
@@ -831,6 +832,10 @@ fn run_loop_with_pty(
         if lsp_manage(mut lsp, mut state, now_render) {
             rt.mark_dirty()
         }
+        let wall_ns: i64 = std.time.wall_ns()
+        if state.blame_tick(now_render, wall_ns) {
+            rt.mark_dirty()
+        }
         if rt.is_dirty() {
             let selpaint: SelectionPaint = selection_paint_of(state)
             rt.paint_with_canvas(now_render, { mut v => draw(mut state, mut v) }, |_, _, mut _g| {
@@ -855,6 +860,14 @@ fn run_loop_with_pty(
             wait_until = toast_until
         }
         match state.lsp.change_deadline() {
+            .Some(due) => {
+                if due < wait_until {
+                    wait_until = due
+                }
+            },
+            .None => (),
+        }
+        match state.blame_deadline() {
             .Some(due) => {
                 if due < wait_until {
                     wait_until = due
@@ -1115,6 +1128,7 @@ pub fn run_app(
 ) -> i32 needs {
     std.sys.Fs,
     std.sys.Env,
+    std.sys.Clock,
     std.sys.Process,
     std.os.Libc,
     std.os.ExitCleanup,

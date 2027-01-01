@@ -1,0 +1,249 @@
+/// Inline current-line blame state: debounced resolution, per-HEAD-line cache and display text.
+namespace bed
+
+const BLAME_DEBOUNCE_NS: u64 = 150_000_000u64
+const MAX_BLAME_CACHE: u64 = 256u64
+
+pub const BLAME_SHOWN_NONE: u8 = 0u8
+pub const BLAME_SHOWN_UNCOMMITTED: u8 = 1u8
+pub const BLAME_SHOWN_HEAD: u8 = 2u8
+
+/// Cached inline-blame state attached to one editor buffer.
+pub struct InlineBlameState {
+    pub current: GitLineBlame = GitLineBlame {}
+    pub shown_kind: u8 = BLAME_SHOWN_NONE
+    pub shown_line: u64 = 0u64
+    pub shown_row: u64 = 0u64
+    pub shown_path: str = ""
+    pub pending: bool = false
+    pub due_ns: u64 = 0u64
+    pub pending_line: u64 = 0u64
+    pub pending_path: str = ""
+    pub cache: std.Map<u64, GitLineBlame> = std.Map.new()
+}
+
+fn clone_line_blame(b: GitLineBlame) -> GitLineBlame {
+    GitLineBlame {
+        valid: b.valid,
+        uncommitted: b.uncommitted,
+        oid: b.oid.clone(),
+        hash: b.hash.clone(),
+        author_name: b.author_name.clone(),
+        author_email: b.author_email.clone(),
+        commit_time: b.commit_time,
+        author_tz: b.author_tz,
+        summary: b.summary.clone(),
+        ago: b.ago.clone(),
+        is_me: b.is_me,
+    }
+}
+
+fn blame_clear_shown(mut b: InlineBlameState) -> bool {
+    let had: bool = b.shown_kind != BLAME_SHOWN_NONE || b.current.valid
+    b.current = GitLineBlame {}
+    b.shown_kind = BLAME_SHOWN_NONE
+    b.shown_line = 0u64
+    b.shown_row = 0u64
+    b.shown_path = ""
+    had
+}
+
+pub fn blame_relative_time(commit_s: i64, now_wall_ns: i64) -> str {
+    let now_s: i64 = now_wall_ns / 1_000_000_000i64
+    let diff: i64 = if now_s > commit_s { now_s - commit_s } else { 0i64 }
+    if diff < 60i64 {
+        return "just now"
+    }
+    if diff < 3600i64 {
+        let n: i64 = diff / 60i64
+        return if n == 1i64 { "1 min ago" } else { "${n} min ago" }
+    }
+    if diff < 86_400i64 {
+        let n: i64 = diff / 3600i64
+        return if n == 1i64 { "1 hour ago" } else { "${n} hours ago" }
+    }
+    let days: i64 = diff / 86_400i64
+    if days < 30i64 {
+        return if days == 1i64 { "1 day ago" } else { "${days} days ago" }
+    }
+    let months: i64 = days / 30i64
+    if months < 12i64 {
+        return if months == 1i64 { "1 month ago" } else { "${months} months ago" }
+    }
+    let years: i64 = days / 365i64
+    let y: i64 = if years < 1i64 { 1i64 } else { years }
+    if y == 1i64 { "1 year ago" } else { "${y} years ago" }
+}
+
+/// GitLens-style compact annotation: `Author, 2 days ago • summary` (`You` for the current user).
+pub fn inline_blame_text(b: GitLineBlame) -> str {
+    if !b.valid {
+        return ""
+    }
+    let author: str = if b.is_me {
+        "You"
+    } else if b.author_name.len() > 0u64 {
+        b.author_name.clone()
+    } else if b.author_email.len() > 0u64 {
+        b.author_email.clone()
+    } else {
+        "unknown"
+    }
+    let summary: str = std.text.trim(b.summary)
+    let head: str = if b.ago.len() > 0u64 {
+        "${author}, ${b.ago}"
+    } else {
+        author
+    }
+    if summary.len() > 0u64 {
+        "${head} • ${summary}"
+    } else {
+        head
+    }
+}
+
+/// Returns the next monotonic deadline for pending debounced blame resolution.
+pub fn State.blame_deadline(s: State) -> Option<u64> {
+    if s.blame_enabled && s.editor.blame.pending {
+        .Some(s.editor.blame.due_ns)
+    } else {
+        .None
+    }
+}
+
+/// Advances inline blame for the active buffer. Cheap on every tick: uncached targets only start a
+/// debounce timer; actual history resolution happens once after the cursor settles.
+pub fn State.blame_tick(mut s: State, now_ns: u64, now_wall_ns: i64) -> bool needs { std.sys.Fs, std.sys.Env } {
+    if !s.blame_enabled || !s.editor.loaded || s.editor.buffer.path.len() == 0u64 {
+        let had_pending: bool = s.editor.blame.pending
+        s.editor.blame.pending = false
+        let had_shown: bool = blame_clear_shown(mut s.editor.blame)
+        return had_shown || had_pending
+    }
+    let path: str = s.editor.buffer.path.clone()
+    let row: u64 = s.editor.buffer.cursor_row
+    if row >= s.editor.buffer.lines.len()
+        || !s.editor.diff_active
+        || s.editor.diff_path != path
+        || s.editor.diff_head_lines.len() != s.editor.buffer.lines.len()
+    {
+        let had_pending: bool = s.editor.blame.pending
+        s.editor.blame.pending = false
+        let had_shown: bool = blame_clear_shown(mut s.editor.blame)
+        return had_shown || had_pending
+    }
+    let head_line: u64 = s.editor.diff_head_lines[row]
+    if head_line == DIFF_UNMAPPED {
+        let had_pending: bool = s.editor.blame.pending
+        s.editor.blame.pending = false
+        if s.editor.blame.shown_kind == BLAME_SHOWN_UNCOMMITTED
+            && s.editor.blame.shown_path == path
+            && s.editor.blame.shown_row == row
+            && s.editor.blame.current.valid
+        {
+            return had_pending
+        }
+        s.editor.blame.current = GitLineBlame {
+            valid: true,
+            uncommitted: true,
+            summary: "Uncommitted changes",
+            ago: "just now",
+            is_me: true,
+        }
+        s.editor.blame.shown_kind = BLAME_SHOWN_UNCOMMITTED
+        s.editor.blame.shown_line = 0u64
+        s.editor.blame.shown_row = row
+        s.editor.blame.shown_path = path
+        return true
+    }
+    if s.editor.blame.shown_kind == BLAME_SHOWN_HEAD
+        && s.editor.blame.shown_line == head_line
+        && s.editor.blame.shown_path == path
+        && s.editor.blame.shown_row == row
+    {
+        if s.editor.blame.pending {
+            s.editor.blame.pending = false
+            return true
+        }
+        return false
+    }
+    let cleared: bool = blame_clear_shown(mut s.editor.blame)
+    match s.editor.blame.cache.get_cloned(head_line) {
+        .Some(cached) => {
+            let entry: GitLineBlame = clone_line_blame(cached)
+            if entry.valid && !entry.uncommitted {
+                entry.ago = blame_relative_time(entry.commit_time, now_wall_ns)
+            }
+            s.editor.blame.current = entry
+            s.editor.blame.shown_kind = BLAME_SHOWN_HEAD
+            s.editor.blame.shown_line = head_line
+            s.editor.blame.shown_row = row
+            s.editor.blame.shown_path = path
+            s.editor.blame.pending = false
+            return true
+        },
+        .None => (),
+    }
+    if !s.editor.blame.pending
+        || s.editor.blame.pending_line != head_line
+        || s.editor.blame.pending_path != path
+    {
+        s.editor.blame.pending = true
+        s.editor.blame.due_ns = now_ns + BLAME_DEBOUNCE_NS
+        s.editor.blame.pending_line = head_line
+        s.editor.blame.pending_path = path
+        return cleared
+    }
+    if now_ns < s.editor.blame.due_ns {
+        return cleared
+    }
+    s.editor.blame.pending = false
+    let path_abs: str = s.editor.buffer.path.clone()
+    let resolved: GitLineBlame = blame_head_line(s.root, path_abs, head_line)
+    let entry: GitLineBlame = clone_line_blame(resolved)
+    if entry.valid && !entry.uncommitted {
+        entry.ago = blame_relative_time(entry.commit_time, now_wall_ns)
+    }
+    if s.editor.blame.cache.len() >= MAX_BLAME_CACHE {
+        s.editor.blame.cache = std.Map.new()
+    }
+    s.editor.blame.cache.insert(head_line, clone_line_blame(entry))
+    s.editor.blame.current = entry
+    s.editor.blame.shown_kind = BLAME_SHOWN_HEAD
+    s.editor.blame.shown_line = head_line
+    s.editor.blame.shown_row = row
+    s.editor.blame.shown_path = s.editor.buffer.path.clone()
+    true
+}
+
+/// Opens the commit-details overlay for the commit blamed on the active line.
+pub fn State.open_blame_commit(mut s: State) needs { std.sys.Fs } {
+    if !s.editor.loaded || !s.editor.diff_active
+        || s.editor.diff_path != s.editor.buffer.path
+        || s.editor.diff_head_lines.len() != s.editor.buffer.lines.len()
+    {
+        s.editor.message = "no commit for this line"
+        return
+    }
+    let row: u64 = s.editor.buffer.cursor_row
+    if row >= s.editor.buffer.lines.len()
+        || s.editor.blame.shown_kind == BLAME_SHOWN_NONE
+        || s.editor.blame.shown_path != s.editor.buffer.path
+        || s.editor.blame.shown_row != row
+    {
+        s.editor.message = "blame not ready for this line"
+        return
+    }
+    if s.editor.blame.shown_kind == BLAME_SHOWN_UNCOMMITTED
+        || s.editor.blame.current.uncommitted
+    {
+        s.editor.message = "line is not committed"
+        return
+    }
+    let oid: str = s.editor.blame.current.oid.clone()
+    if oid.len() == 0u64 {
+        s.editor.message = "no commit for this line"
+        return
+    }
+    s.open_commit_view_oid(oid)
+}

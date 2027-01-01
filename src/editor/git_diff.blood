@@ -5,6 +5,7 @@ pub const DIFF_NONE: u8 = 0u8
 pub const DIFF_ADD: u8 = 1u8
 pub const DIFF_MOD: u8 = 2u8
 pub const DIFF_DEL: u8 = 3u8
+pub const DIFF_UNMAPPED: u64 = 0xFFFF_FFFF_FFFF_FFFFu64
 
 priv const MAX_DIFF_BYTES: u64 = 1_500_000u64
 
@@ -80,6 +81,8 @@ fn clear_diff(mut e: EditorState) {
     e.diff_added = 0u64
     e.diff_deleted = 0u64
     e.diff_epoch = 0u64
+    e.diff_head_lines.clear()
+    e.blame = InlineBlameState {}
 }
 
 /// Re-reads the HEAD blob for the current buffer, discarding any cached baseline (e.g. after a
@@ -143,6 +146,7 @@ pub fn sync_diff(mut e: EditorState) {
         e.diff_added = 0u64
         e.diff_deleted = 0u64
         e.diff_epoch = e.buffer.edit_epoch
+        e.diff_head_lines.clear()
         return
     }
     let cur: Vec<u8> = std.bytes.of_str(text)
@@ -153,9 +157,24 @@ pub fn sync_diff(mut e: EditorState) {
         e.diff_added = 0u64
         e.diff_deleted = 0u64
         e.diff_epoch = e.buffer.edit_epoch
+        e.diff_head_lines.clear()
         return
     }
     let edits: Vec<diff.Edit> = bd.edits
+    let head_lines: Vec<u64> = Vec.filled<u64>(len, DIFF_UNMAPPED)
+    for hi in 0..edits.len() {
+        let hed: diff.Edit = edits[hi]
+        if hed.op is .Equal {
+            let count: u64 = if hed.a_len < hed.b_len { hed.a_len } else { hed.b_len }
+            for k in 0..count {
+                let b: u64 = hed.b_start + k
+                if b < len {
+                    head_lines[b] = hed.a_start + k
+                }
+            }
+        }
+    }
+    e.diff_head_lines = head_lines
     let in_change: bool = false
     let i: u64 = 0u64
     while i < edits.len() {

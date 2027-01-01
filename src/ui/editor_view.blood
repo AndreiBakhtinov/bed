@@ -330,6 +330,50 @@ fn indent_guides(line: str) -> Vec<u64> {
     out
 }
 
+fn inline_blame_char_width(c: std.text.Char) -> u64 {
+    if c == '\t' { 4u64 } else { std.text.char_width(c) }
+}
+
+fn inline_blame_width(text: str) -> u64 {
+    let n: u64 = text.len()
+    let width: u64 = 0u64
+    let i: u64 = 0u64
+    while i < n {
+        let dec = std.text.decode_char_bounded(text, i, n)
+        let clen: u64 = if dec.len == 0u64 { 1u64 } else { dec.len }
+        width += inline_blame_char_width(dec.c)
+        i += clen
+    }
+    width
+}
+
+fn inline_blame_truncate(text: str, max_cols: u64) -> str {
+    if max_cols == 0u64 {
+        return ""
+    }
+    if inline_blame_width(text) <= max_cols {
+        return text.clone()
+    }
+    let limit: u64 = if max_cols > 1u64 { max_cols - 1u64 } else { 0u64 }
+    let out = ""
+    let n: u64 = text.len()
+    let i: u64 = 0u64
+    let col: u64 = 0u64
+    while i < n {
+        let dec = std.text.decode_char_bounded(text, i, n)
+        let clen: u64 = if dec.len == 0u64 { 1u64 } else { dec.len }
+        let cw: u64 = inline_blame_char_width(dec.c)
+        if col + cw > limit {
+            break
+        }
+        out.push(text[i..i + clen].clone())
+        col += cw
+        i += clen
+    }
+    out.push("…")
+    out
+}
+
 pub fn draw_editor_row<Msg>(
     mut v: tui.View<Msg>, s: State, vr: ViewRow, num_w: u64, th: tui.Theme, diag_ix: Option<u64>,
     focused: bool,
@@ -511,6 +555,38 @@ pub fn draw_editor_row<Msg>(
                 background: ui.tokens.PackedColor.hex(0xffffffu32),
                 attributes: 0u16,
             })
+        }
+        if current && focused && s.blame_enabled && vr.end == line.len()
+            && s.editor.blame.shown_kind != BLAME_SHOWN_NONE
+            && s.editor.blame.shown_path == s.editor.buffer.path
+            && s.editor.blame.shown_row == row
+            && s.editor.blame.current.valid
+        {
+            let blame_text: str = inline_blame_text(s.editor.blame.current)
+            if blame_text.len() > 0u64 {
+                let used: u64 = inline_blame_width(line[vr.start..vr.end])
+                    + if cursor_in && !has_cur_char { 1u64 } else { 0u64 }
+                    + if vr.end == line.len() && s.editor.ts.valid
+                        && s.editor.ts.path == s.editor.buffer.path
+                        && s.editor.ts.epoch == s.editor.buffer.edit_epoch
+                        && ts_fold_at_start(s.editor.ts, row) is .Some
+                    {
+                        2u64
+                    } else {
+                        0u64
+                    }
+                if s.editor.wrap_cols > used + 2u64 {
+                    let avail: u64 = s.editor.wrap_cols - used - 2u64
+                    if avail >= 4u64 {
+                        let shown: str = inline_blame_truncate(blame_text, avail)
+                        v.span("  ", tui.Style { foreground: th.faint.foreground, attributes: 0u16 })
+                        v.span(shown, tui.Style {
+                            foreground: th.faint.foreground,
+                            attributes: ui.tokens.ATTR_ITALIC | ui.tokens.ATTR_DIM,
+                        })
+                    }
+                }
+            }
         }
     }
 }

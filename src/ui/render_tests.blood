@@ -444,6 +444,47 @@ test "git changes rows show right-aligned colored line stats" {
     assert std.text.contains(ansi, "242;44;134")
 }
 
+test "editor draws inline blame annotation on the current line" {
+    let path: str = "/project/src/main.blood"
+    let ed: EditorState = EditorState.new()
+    ed.buffer = Buffer.from_text(path, "let answer = 42\n// note\n")
+    ed.loaded = true
+    ed.vim_mode = .Normal
+    ed.hl = HighlightState.new(path)
+    ed.blame.current = GitLineBlame {
+        valid: true,
+        author_name: "Ada",
+        ago: "2 days ago",
+        summary: "fix parser",
+    }
+    ed.blame.shown_kind = BLAME_SHOWN_HEAD
+    ed.blame.shown_line = 0u64
+    ed.blame.shown_row = 0u64
+    ed.blame.shown_path = path
+    let state: State = State {
+        editor: ed,
+        focus: .Editor,
+        mode: .Panel,
+        ..render_state()
+    }
+    let app = headless(160u16, 20u16)
+    app.draw { mut v => draw(mut state, mut v) }
+    assert app.contains("Ada, 2 days ago • fix parser")
+    assert !app.contains("abc1234 ·")
+
+    state.editor.blame.current = GitLineBlame {
+        valid: true,
+        uncommitted: true,
+        summary: "Uncommitted changes",
+        ago: "just now",
+        is_me: true,
+    }
+    state.editor.blame.shown_kind = BLAME_SHOWN_UNCOMMITTED
+    let app2 = headless(160u16, 20u16)
+    app2.draw { mut v => draw(mut state, mut v) }
+    assert app2.contains("You, just now • Uncommitted changes")
+}
+
 test "git history renders date sections and tag pills" {
     let history: Vec<GitCommit> = [
         GitCommit {

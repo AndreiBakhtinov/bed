@@ -1,0 +1,157 @@
+/// Git line-blame resolver and debounced inline-blame state tests.
+namespace bed
+
+test "blame_head_line attributes committed lines across history" {
+    provide { std.sys.SystemEnv, std.sys.SystemFs, TreeSitterSys } {
+        let td: std.r#test.TempDir = std.r#test.TempDir.with_prefix("bed-blame")?
+        defer std.r#test.TempDir.close_quiet(move td)
+        let root: str = std.r#test.TempDir.path(td)
+        let git_dir: str = init_test_repo(root)?
+        std.sys.write_text(
+            std.path.join(git_dir, "config"),
+            "[user]\n\temail = t@example.com\n\tname = Test\n",
+        )?
+        let tree1: str = write_tree_with_file(git_dir, "a.txt", "one\ntwo\nthree\n")?
+        let first: str = write_test_commit_tree(git_dir, tree1, .None, "first", 1700000000u64)?
+        let tree2: str = write_tree_with_file(git_dir, "a.txt", "one\nTWO\nthree\nfour\n")?
+        let second: str = write_test_commit_tree(
+            git_dir, tree2, .Some(first.clone()), "second", 1700003600u64,
+        )?
+        std.sys.write_text(std.path.join(git_dir, "refs/heads/main"), "${second}\n")?
+        let path: str = std.path.join(root, "a.txt")
+
+        let b0: GitLineBlame = blame_head_line(root, path.clone(), 0u64)
+        assert b0.valid && !b0.uncommitted
+        assert b0.hash == first[0u64..7u64]
+        assert b0.author_name == "Test"
+        assert b0.commit_time == 1700000000i64
+        assert b0.summary == "first"
+        assert b0.is_me
+        assert inline_blame_text(b0) == "You • first"
+
+        let b1: GitLineBlame = blame_head_line(root, path.clone(), 1u64)
+        assert b1.valid
+        assert b1.hash == second[0u64..7u64]
+        assert b1.commit_time == 1700003600i64
+        assert b1.summary == "second"
+
+        let b2: GitLineBlame = blame_head_line(root, path.clone(), 2u64)
+        assert b2.valid && b2.hash == first[0u64..7u64]
+        let b3: GitLineBlame = blame_head_line(root, path.clone(), 3u64)
+        assert b3.valid && b3.hash == second[0u64..7u64]
+        let oob: GitLineBlame = blame_head_line(root, path, 99u64)
+        assert !oob.valid
+        let detail: Option<GitCommit> = commit_detail_by_oid(root, second.clone())
+        match detail {
+            .Some(d) => {
+                assert d.oid == second
+                assert d.summary == "second"
+                assert d.author_name == "Test"
+                assert d.parents == first[0u64..7u64]
+            },
+            .None => assert false,
+        }
+    }
+}
+
+test "inline_blame_text omits hash and uses You for current user" {
+    let mine: GitLineBlame = GitLineBlame {
+        valid: true,
+        is_me: true,
+        ago: "2 days ago",
+        summary: "fix parser",
+    }
+    assert inline_blame_text(mine) == "You, 2 days ago • fix parser"
+    let other: GitLineBlame = GitLineBlame {
+        valid: true,
+        author_name: "Ada",
+        ago: "3 hours ago",
+        summary: "refactor",
+    }
+    assert inline_blame_text(other) == "Ada, 3 hours ago • refactor"
+}
+
+test "inline blame debounces committed lines and shows uncommitted immediately" {
+    provide { std.sys.SystemEnv, std.sys.SystemFs, TreeSitterSys } {
+        let td: std.r#test.TempDir = std.r#test.TempDir.with_prefix("bed-inline-blame")?
+        defer std.r#test.TempDir.close_quiet(move td)
+        let root: str = std.r#test.TempDir.path(td)
+        let git_dir: str = init_test_repo(root)?
+        let tree: str = write_tree_with_file(git_dir, "a.txt", "one\ntwo\n")?
+        let head: str = write_test_commit_tree(git_dir, tree, .None, "base", 1700000000u64)?
+        std.sys.write_text(std.path.join(git_dir, "refs/heads/main"), "${head}\n")?
+        std.sys.write_text(std.path.join(root, "a.txt"), "changed\ntwo\n")?
+
+        let s: State = State.open(root)
+        let full: str = std.path.join(root, "a.txt")
+        let opened: Option<str> = s.editor.open_path(full)
+        assert opened is .None
+        load_git_base(mut s.editor, s.root)
+        assert s.editor.diff_active
+        assert s.editor.diff_head_lines[0] == DIFF_UNMAPPED
+        assert s.editor.diff_head_lines[1] == 1u64
+
+        s.editor.buffer.cursor_row = 0u64
+        let now_commit_ns: i64 = 1700000000i64 * 1_000_000_000i64
+        let c0: bool = s.blame_tick(0u64, now_commit_ns)
+        assert c0
+        assert s.editor.blame.current.valid
+        assert s.editor.blame.current.uncommitted
+        assert s.editor.blame.current.is_me
+        assert inline_blame_text(s.editor.blame.current) == "You, just now • Uncommitted changes"
+        assert s.editor.blame.shown_kind == BLAME_SHOWN_UNCOMMITTED
+
+        s.editor.buffer.cursor_row = 1u64
+        let wall_ns: i64 = 1700003600i64 * 1_000_000_000i64
+        let c1: bool = s.blame_tick(0u64, wall_ns)
+        assert c1
+        assert s.editor.blame.pending
+        assert !s.editor.blame.current.valid
+        let c2: bool = s.blame_tick(200_000_000u64, wall_ns)
+        assert c2
+        assert !s.editor.blame.pending
+        assert s.editor.blame.current.valid
+        assert !s.editor.blame.current.uncommitted
+        assert s.editor.blame.current.hash == head[0u64..7u64]
+        assert s.editor.blame.current.summary == "base"
+        assert s.editor.blame.current.ago == "1 hour ago"
+
+        // Cached lines resolve immediately when revisiting them.
+        s.editor.buffer.cursor_row = 0u64
+        let _ = s.blame_tick(300_000_000u64, wall_ns)
+        s.editor.buffer.cursor_row = 1u64
+        let c3: bool = s.blame_tick(300_000_000u64, wall_ns)
+        assert c3
+        assert !s.editor.blame.pending
+        assert s.editor.blame.current.summary == "base"
+        assert s.editor.blame.current.oid == head
+
+        // g b opens the commit-details overlay for the blamed line.
+        s.mode = .Panel
+        s.focus = .Editor
+        let _ = on_editor_key(mut s, 'g', 0u8)
+        let _ = on_editor_key(mut s, 'b', 0u8)
+        assert s.commit_open
+        assert !s.commit_worktree
+        assert s.commit_detail.oid == head
+        assert s.commit_content.error == ""
+        assert s.commit_content.files.len() == 1u64
+
+        // Uncommitted lines have no commit to open.
+        s.close_commit_view()
+        s.editor.buffer.cursor_row = 0u64
+        let _ = s.blame_tick(350_000_000u64, wall_ns)
+        assert s.editor.blame.shown_kind == BLAME_SHOWN_UNCOMMITTED
+        assert s.editor.blame.shown_row == 0u64
+        assert s.editor.blame.current.valid
+        assert s.editor.blame.shown_path == s.editor.buffer.path
+        let _ = on_editor_key(mut s, 'g', 0u8)
+        let _ = on_editor_key(mut s, 'b', 0u8)
+        assert !s.commit_open
+        assert s.editor.message == "line is not committed"
+
+        s.blame_enabled = false
+        let _ = s.blame_tick(400_000_000u64, wall_ns)
+        assert !s.editor.blame.current.valid
+    }
+}

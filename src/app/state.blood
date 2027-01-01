@@ -71,6 +71,7 @@ pub struct State {
     pub show_help: bool
     pub pending_g: bool
     pub list_h: u64
+    pub blame_enabled: bool = true
     pub commit_open: bool = false
     pub commit_worktree: bool = false
     pub commit_detail: GitCommit = GitCommit {}
@@ -795,13 +796,9 @@ fn clear_commit_layout(mut s: State) {
     s.commit_layout_w = 0u64
 }
 
-/// Opens the centered commit-details overlay for the selected history row and loads its diff.
-pub fn State.open_commit_view(mut s: State) needs { std.sys.Fs } {
-    if s.git_history_sel >= s.git.history.len() {
-        return
-    }
+fn open_commit_detail(mut s: State, detail: GitCommit) needs { std.sys.Fs } {
     s.commit_worktree = false
-    s.commit_detail = s.git.history[s.git_history_sel].clone()
+    s.commit_detail = detail.clone()
     let oid: str = s.commit_detail.oid.clone()
     s.commit_content = load_commit_content(s.root, oid) ?? GitCommitContent {
         loaded: true,
@@ -813,6 +810,38 @@ pub fn State.open_commit_view(mut s: State) needs { std.sys.Fs } {
     s.commit_total_h = 0u64
     s.commit_zoom = false
     clear_commit_layout(mut s)
+}
+
+/// Opens the centered commit-details overlay for the selected history row and loads its diff.
+pub fn State.open_commit_view(mut s: State) needs { std.sys.Fs } {
+    if s.git_history_sel >= s.git.history.len() {
+        return
+    }
+    open_commit_detail(mut s, s.git.history[s.git_history_sel].clone())
+}
+
+/// Opens the centered commit-details overlay for an arbitrary commit OID (inline blame `g b`).
+pub fn State.open_commit_view_oid(mut s: State, oid_hex: str) needs { std.sys.Fs } {
+    if oid_hex.len() == 0u64 {
+        return
+    }
+    let found: Option<GitCommit> = .None
+    for i in 0..s.git.history.len() {
+        if s.git.history[i].oid == oid_hex {
+            found = .Some(s.git.history[i].clone())
+            break
+        }
+    }
+    let detail: Option<GitCommit> = match found {
+        .Some(d) => .Some(d),
+        .None => commit_detail_by_oid(s.root, oid_hex),
+    }
+    match detail {
+        .Some(d) => open_commit_detail(mut s, d),
+        .None => {
+            s.editor.message = "cannot load commit"
+        },
+    }
 }
 
 /// Opens the centered working-tree overlay with uncommitted diffs against HEAD.
@@ -990,6 +1019,7 @@ pub fn State.open_file_modal_selected(mut s: State) needs { std.sys.Fs } {
             s.mode = saved_mode
         },
         .None => {
+            load_git_base(mut s.editor, s.root)
             s.file_modal_open = true
             s.file_modal_path = s.editor.buffer.path.clone()
             s.file_modal_title = rel.clone()

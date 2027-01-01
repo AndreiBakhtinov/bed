@@ -256,3 +256,50 @@ pub fn history_for_repo(repo: git.Repo) -> Vec<GitCommit> needs { std.sys.Fs } f
     }
     out
 }
+
+/// Loads commit metadata for an arbitrary commit OID (for blame commit navigation).
+pub fn commit_detail_by_oid(root: str, oid_hex: str) -> Option<GitCommit> needs { std.sys.Fs } {
+    let res: Option<GitCommit> = try {
+        let oid: git.Oid = git.Oid.parse(oid_hex)?
+        let repo: git.Repo = git.open(root)?
+        if repo.bare {
+            return .None
+        }
+        let store: git.object.Store = git.object.Store.open(repo)?
+        let commit: git.object.Commit = store.read_commit(oid)?
+        let parents: str = ""
+        for pi in 0..commit.parents.len() {
+            if pi > 0u64 { parents.push(" ") }
+            parents.push(git.Oid.short_hex(commit.parents[pi], 7u64))
+        }
+        .Some(GitCommit {
+            hash: git.Oid.short_hex(oid, 7u64),
+            summary: commit.summary.clone(),
+            oid: oid.to_hex(),
+            message: commit.message.clone(),
+            author_name: commit.author.name.clone(),
+            author_email: commit.author.email.clone(),
+            author_time: commit.author.timestamp,
+            author_tz: commit.author.tz_offset_min,
+            committer_name: commit.committer.name.clone(),
+            committer_email: commit.committer.email.clone(),
+            committer_time: commit.committer.timestamp,
+            committer_tz: commit.committer.tz_offset_min,
+            parents: parents,
+            day: history_day_from(commit.author.timestamp, commit.author.tz_offset_min),
+            tags: Vec.new(),
+        })
+    } catch {
+        git.Error.NotARepo | git.Error.BadGitFile | git.Error.InvalidOid
+            | git.Error.ObjectNotFound | git.Error.AmbiguousPrefix
+            | git.Error.BadObject { .. } | git.Error.BadPack { .. }
+            | git.Error.BadPackIndex { .. } | git.Error.BadDelta { .. }
+            | git.Error.DeltaDepthExceeded | git.Error.DeltaCycle
+            | git.Error.ObjectTooLarge { .. } | git.Error.ChecksumMismatch
+            | git.Error.DecompressFailed | git.Error.RefNotFound | git.Error.BadRef
+            | git.Error.RefLoop | git.Error.BadRevSpec | git.Error.PathNotFound
+            | git.Error.UnsupportedFormat | git.Error.Index { .. }
+            | std.sys.IoError { .. } => .None,
+    }
+    res
+}

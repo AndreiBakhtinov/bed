@@ -1,0 +1,311 @@
+/// Bounded line-level Git blame against HEAD for the inline current-line annotation.
+///
+/// Follows the commit graph from HEAD, skipping commits whose file blob is unchanged by OID and
+/// mapping only the requested line through parent diffs. Work is bounded by file-size, total-byte
+/// and commit-count limits; failures degrade to an invalid (hidden) annotation.
+namespace bed
+
+const MAX_BLAME_FILE_BYTES: u64 = 1_500_000u64
+const MAX_BLAME_TOTAL_BYTES: u64 = 8_000_000u64
+const MAX_BLAME_COMMITS: u64 = 500u64
+
+/// Resolved blame metadata for one line.
+pub struct GitLineBlame {
+    pub valid: bool = false
+    pub uncommitted: bool = false
+    pub oid: str = ""
+    pub hash: str = ""
+    pub author_name: str = ""
+    pub author_email: str = ""
+    pub commit_time: i64 = 0i64
+    pub author_tz: i32 = 0i32
+    pub summary: str = ""
+    pub ago: str = ""
+    pub is_me: bool = false
+}
+
+fn blame_relative_path(repo_root: str, path: str) -> Option<str> {
+    if repo_root.len() == 0u64 || path.len() <= repo_root.len() {
+        return .None
+    }
+    if !std.text.starts_with(path, repo_root) {
+        return .None
+    }
+    if path.byte(repo_root.len()) != '/' {
+        return .None
+    }
+    .Some(path[repo_root.len() + 1u64..path.len()].clone())
+}
+
+fn blame_tree_entry(
+    mut store: git.object.Store, tree: git.Oid, rel: str,
+) -> Option<git.object.TreeEntry> needs { std.sys.Fs } fails { git.Error, std.sys.IoError } {
+    let res: Option<git.object.TreeEntry> = try {
+        .Some(store.read_tree_path(tree, rel)?)
+    } catch {
+        git.Error.PathNotFound => .None,
+        e => fail e,
+    }
+    res
+}
+
+const MAX_BLAME_CONFIG_BYTES: u64 = 1_048_576u64
+
+fn blame_read_config(path: str) -> str needs { std.sys.Fs } {
+    if path.len() == 0u64 {
+        return ""
+    }
+    let res: Option<std.bytes.Bytes> = try {
+        .Some(std.sys.Fs.read_regular_bounded(path, MAX_BLAME_CONFIG_BYTES)?)
+    } catch {
+        std.sys.IoError { .. } => .None,
+    }
+    match res {
+        .Some(raw) => std.text.from_utf8_lossy(raw.view_of()),
+        .None => "",
+    }
+}
+
+fn blame_config_unquote(v: str) -> str {
+    let t: str = std.text.trim(v)
+    if t.len() >= 2u64 && t.byte(0u64) == '"'
+        && t.byte(t.len() - 1u64) == '"'
+    {
+        return t[1u64..t.len() - 1u64].clone()
+    }
+    t
+}
+
+fn blame_parse_user_config(text: str) -> (str, str) {
+    let email: str = ""
+    let name: str = ""
+    let in_user: bool = false
+    let lines: Vec<str> = std.text.lines(text)
+    for line in lines {
+        let t: str = std.text.trim(line)
+        if t.len() == 0u64 || t.byte(0u64) == '#' || t.byte(0u64) == ';' {
+            continue
+        }
+        if t.byte(0u64) == '[' {
+            let low: str = std.text.lower(t)
+            in_user = std.text.starts_with(low, "[user]")
+            continue
+        }
+        if !in_user {
+            continue
+        }
+        let parts: Vec<str> = std.text.split(t, "=")
+        if parts.len() < 2u64 {
+            continue
+        }
+        let key: str = std.text.lower(std.text.trim(parts[0u64]))
+        let val: str = blame_config_unquote(parts[1u64])
+        if key == "email" {
+            email = val
+        } else if key == "name" {
+            name = val
+        }
+    }
+    (email, name)
+}
+
+fn blame_user_identity(repo: git.Repo) -> (str, str) needs { std.sys.Fs, std.sys.Env } {
+    let email: str = ""
+    let name: str = ""
+    let home_opt: Option<str> = std.sys.Env.var("HOME")
+    let home: str = home_opt ?? ""
+    let xdg_opt: Option<str> = std.sys.Env.var("XDG_CONFIG_HOME")
+    let xdg: str = xdg_opt ?? ""
+    if home.len() > 0u64 {
+        let (e, n) = blame_parse_user_config(blame_read_config(
+            std.path.join_in(.Posix, home, ".gitconfig"),
+        ))
+        if e.len() > 0u64 { email = e }
+        if n.len() > 0u64 { name = n }
+    }
+    let xdg_cfg: str = if xdg.len() > 0u64 {
+        std.path.join_in(.Posix, xdg, "git/config")
+    } else if home.len() > 0u64 {
+        std.path.join_in(.Posix, home, ".config/git/config")
+    } else {
+        ""
+    }
+    if xdg_cfg.len() > 0u64 {
+        let (e, n) = blame_parse_user_config(blame_read_config(xdg_cfg))
+        if e.len() > 0u64 { email = e }
+        if n.len() > 0u64 { name = n }
+    }
+    let local_cfg: str = std.path.join_in(
+        std.path.host_flavor(), repo.common_dir, "config",
+    )
+    let (le, ln) = blame_parse_user_config(blame_read_config(local_cfg))
+    if le.len() > 0u64 { email = le }
+    if ln.len() > 0u64 { name = ln }
+    (email, name)
+}
+
+fn blame_of_commit(
+    oid: git.Oid, commit: git.object.Commit, me_email: str, me_name: str,
+) -> GitLineBlame {
+    let me: bool = false
+    if me_email.len() > 0u64 && commit.author.email.len() > 0u64 {
+        me = std.text.lower(commit.author.email) == std.text.lower(me_email)
+    } else if me_email.len() == 0u64 && me_name.len() > 0u64 {
+        me = commit.author.name == me_name
+    }
+    GitLineBlame {
+        valid: true,
+        uncommitted: false,
+        oid: oid.to_hex(),
+        hash: git.Oid.short_hex(oid, 7u64),
+        author_name: commit.author.name.clone(),
+        author_email: commit.author.email.clone(),
+        commit_time: commit.author.timestamp,
+        author_tz: commit.author.tz_offset_min,
+        summary: commit.summary.clone(),
+        ago: "",
+        is_me: me,
+    }
+}
+
+fn blame_parent_line(edits: [diff.Edit], child_line: u64) -> Option<u64> {
+    for i in 0..edits.len() {
+        let ed: diff.Edit = edits[i]
+        if ed.op is .Equal
+            && child_line >= ed.b_start
+            && child_line < ed.b_start + ed.b_len
+        {
+            return .Some(ed.a_start + (child_line - ed.b_start))
+        }
+    }
+    .None
+}
+
+fn blame_head_line_impl(
+    root: str, abs_path: str, line: u64,
+) -> GitLineBlame needs { std.sys.Fs, std.sys.Env } fails { git.Error, std.sys.IoError } {
+    let repo: git.Repo = git.open(root)?
+    if repo.bare {
+        return GitLineBlame {}
+    }
+    let rel_opt: Option<str> = blame_relative_path(repo.root, abs_path)
+    let .Some(rel) = rel_opt else {
+        return GitLineBlame {}
+    }
+    let (me_email, me_name) = blame_user_identity(repo)
+    let store: git.object.Store = git.object.Store.open(repo)?
+    let head_opt: Option<git.Oid> = git.refs.resolve_head(repo)?
+    let .Some(head_oid) = head_opt else {
+        return GitLineBlame {}
+    }
+    let head_commit: git.object.Commit = store.read_commit(head_oid)?
+    let head_entry_opt: Option<git.object.TreeEntry> = blame_tree_entry(
+        mut store, head_commit.tree, rel,
+    )?
+    let .Some(head_entry) = head_entry_opt else {
+        return GitLineBlame {}
+    }
+    if !head_entry.is_file() {
+        return GitLineBlame {}
+    }
+    let head_hdr: git.object.Header = store.read_header(head_entry.oid)?
+    if head_hdr.size > MAX_BLAME_FILE_BYTES {
+        return GitLineBlame {}
+    }
+    let cur_data: Vec<u8> = Vec.new()
+    cur_data = store.read_blob(head_entry.oid)?
+    if diff.is_binary(cur_data.view_of()) {
+        return GitLineBlame {}
+    }
+    if line >= diff.line_count(cur_data.view_of()) {
+        return GitLineBlame {}
+    }
+    let cur_commit_oid: git.Oid = head_oid
+    let cur_commit: git.object.Commit = head_commit
+    let cur_blob_oid: git.Oid = head_entry.oid
+    let cur_line: u64 = line
+    let total_bytes: u64 = cur_data.len()
+    let steps: u64 = 0u64
+    while steps < MAX_BLAME_COMMITS {
+        if cur_commit.parents.len() == 0u64 {
+            return blame_of_commit(cur_commit_oid, cur_commit, me_email, me_name)
+        }
+        let parents: Vec<git.Oid> = Vec.with_capacity(cur_commit.parents.len())
+        for pi in 0..cur_commit.parents.len() {
+            parents.push(cur_commit.parents[pi])
+        }
+        let chosen: bool = for pi in 0..parents.len() {
+            let parent_oid: git.Oid = parents[pi]
+            let parent_commit: git.object.Commit = store.read_commit(parent_oid)?
+            let parent_entry_opt: Option<git.object.TreeEntry> = blame_tree_entry(
+                mut store, parent_commit.tree, rel,
+            )?
+            let .Some(parent_entry) = parent_entry_opt else {
+                continue
+            }
+            if !parent_entry.is_file() {
+                continue
+            }
+            if parent_entry.oid == cur_blob_oid {
+                cur_commit_oid = parent_oid
+                cur_commit = parent_commit
+                break true
+            }
+            let parent_hdr: git.object.Header = store.read_header(parent_entry.oid)?
+            if parent_hdr.size > MAX_BLAME_FILE_BYTES {
+                continue
+            }
+            if total_bytes + parent_hdr.size > MAX_BLAME_TOTAL_BYTES {
+                return GitLineBlame {}
+            }
+            let parent_data: Vec<u8> = store.read_blob(parent_entry.oid)?
+            if diff.is_binary(parent_data.view_of()) {
+                continue
+            }
+            let bd: git.diff.BlobDiff = git.diff.diff_blobs(
+                parent_data.view_of(), cur_data.view_of(), 0u64,
+            )
+            if bd.is_binary {
+                continue
+            }
+            match blame_parent_line(bd.edits.view_of(), cur_line) {
+                .Some(parent_line) => {
+                    cur_commit_oid = parent_oid
+                    cur_commit = parent_commit
+                    cur_blob_oid = parent_entry.oid
+                    cur_data = parent_data.clone()
+                    cur_line = parent_line
+                    total_bytes += parent_data.len()
+                    break true
+                },
+                .None => continue,
+            }
+        } else {
+            false
+        }
+        if !chosen {
+            return blame_of_commit(cur_commit_oid, cur_commit, me_email, me_name)
+        }
+        steps += 1u64
+    }
+    GitLineBlame {}
+}
+
+/// Resolves the last commit that changed `line` (0-based) of `abs_path` at `HEAD`.
+pub fn blame_head_line(root: str, abs_path: str, line: u64) -> GitLineBlame needs { std.sys.Fs, std.sys.Env } {
+    let res: GitLineBlame = try {
+        blame_head_line_impl(root, abs_path, line)?
+    } catch {
+        git.Error.NotARepo | git.Error.BadGitFile | git.Error.InvalidOid
+            | git.Error.ObjectNotFound | git.Error.AmbiguousPrefix
+            | git.Error.BadObject { .. } | git.Error.BadPack { .. }
+            | git.Error.BadPackIndex { .. } | git.Error.BadDelta { .. }
+            | git.Error.DeltaDepthExceeded | git.Error.DeltaCycle
+            | git.Error.ObjectTooLarge { .. } | git.Error.ChecksumMismatch
+            | git.Error.DecompressFailed | git.Error.RefNotFound | git.Error.BadRef
+            | git.Error.RefLoop | git.Error.BadRevSpec | git.Error.PathNotFound
+            | git.Error.UnsupportedFormat | git.Error.Index { .. }
+            | std.sys.IoError { .. } => GitLineBlame {},
+    }
+    res
+}

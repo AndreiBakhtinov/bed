@@ -6,8 +6,8 @@ Package {
     version: "0.1.0"
     entry: "bed.main"
     src: "src"
-    caps: [.Env, .Fs, .Net, .Scheduler, .Process]
-    test_caps: [.Env, .Fs, .Net, .Scheduler, .Process]
+    caps: [.Env, .Fs, .Net, .Scheduler, .Process, .Clock]
+    test_caps: [.Env, .Fs, .Net, .Scheduler, .Process, .Clock]
     ffi: Ffi {
         symbols: ["bed_ts_*"]
         linux: Link {

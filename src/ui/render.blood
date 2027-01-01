@@ -656,13 +656,13 @@ fn draw_help<Msg>(mut v: tui.View<Msg>) {
         v.text("u undo   Ctrl-r redo   . repeat change   v / V visual", foreground: fg)
         v.text("] c / [ c next / prev git diff hunk", foreground: fg)
         v.text("] d / [ d next / prev diagnostic   :diagnostics list", foreground: fg)
-        v.text("K hover  g d definition  g r references  Space r rename", foreground: fg)
+        v.text("K hover  g d definition  g r references  g b blame commit  Space r rename", foreground: fg)
         v.text("Insert: Ctrl-Space completion (auto after trigger chars)", foreground: fg)
         v.text("AST: ]f/[f fn  ]t/[t type  g p/c/s/S parent/child/sibling", foreground: fg)
         v.text("Alt+arrows parent/child/sibling  af/if/ac/ic/a(/i( text objects", foreground: fg)
         v.text("Folds: za toggle  zo open  zc close  zR open all  zM close all  :ast", foreground: fg)
         v.text(":w save   :q close   :wq save+close   :e file", foreground: fg)
-        v.text(":12 go to line 12   :rename name   :diag", foreground: fg)
+        v.text(":12 go to line 12   :rename name   :diag   :blame", foreground: fg)
     }
 }
 
