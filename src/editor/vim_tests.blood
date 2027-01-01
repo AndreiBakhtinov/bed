@@ -1,0 +1,258 @@
+/// Vim key handling integration tests through the application keymap.
+namespace bed
+
+fn editor_state(text: str, path: str) -> State {
+    let ed: EditorState = EditorState.new()
+    ed.buffer = Buffer.from_text(path, text)
+    ed.loaded = true
+    ed.hl = HighlightState.new(path)
+    State {
+        root: "/tmp",
+        nodes: Vec.new(),
+        truncated: false,
+        collapsed: std.Set.new(),
+        visible: Vec.new(),
+        tree_sel: 0u64,
+        tree_scroll: 0u64,
+        git: unavailable(),
+        git_sel: 0u64,
+        git_scroll: 0u64,
+        git_history_sel: 0u64,
+        git_history_scroll: 0u64,
+        git_section: .Changes,
+        focus: .Editor,
+        mode: .Panel,
+        show_help: false,
+        pending_g: false,
+        list_h: 10u64,
+        editor: ed,
+        terminal: TerminalPane.new(),
+    }
+}
+
+fn key(code: u32) -> terminal.Event {
+    terminal.Event.Key { code: code, mods: 0u8, kind: terminal.KEY_PRESS }
+}
+
+fn ctrl_key(code: u32) -> terminal.Event {
+    terminal.Event.Key { code: code, mods: terminal.MOD_CTRL, kind: terminal.KEY_PRESS }
+}
+
+fn type_keys(mut s: State, codes: [u32]) needs { std.sys.Fs } {
+    for c in codes {
+        let _ = on_event(mut s, key(c))
+    }
+}
+
+test "insert mode edits, escape moves cursor and normal motion works" {
+    provide { std.sys.SystemFs } {
+        let s: State = editor_state("abc", "")
+        type_keys(mut s, ['a', 'X', terminal.KEY_ESCAPE])
+        assert s.editor.buffer.lines[0] == "aXbc"
+        assert s.editor.buffer.cursor_col == 1u64
+        assert s.editor.vim_mode is .Normal
+
+        type_keys(mut s, ['i', 'Y', terminal.KEY_ESCAPE])
+        assert s.editor.buffer.lines[0] == "aYXbc"
+        assert s.editor.buffer.cursor_col == 1u64
+
+        type_keys(mut s, ['o', 'z', terminal.KEY_ESCAPE])
+        assert s.editor.buffer.lines.len() == 2u64
+        assert s.editor.buffer.lines[1] == "z"
+        assert s.editor.buffer.cursor_row == 1u64
+    }
+}
+
+test "operators, counts, yank and paste" {
+    provide { std.sys.SystemFs } {
+        let s: State = editor_state("one two three\nfour", "")
+        type_keys(mut s, ['d', 'w'])
+        assert s.editor.buffer.lines[0] == "two three"
+        assert s.editor.buffer.register == "one "
+
+        type_keys(mut s, ['d', 'd'])
+        assert s.editor.buffer.lines.len() == 1u64
+        assert s.editor.buffer.lines[0] == "four"
+        assert s.editor.buffer.register_linewise
+
+        type_keys(mut s, ['y', 'y', 'p'])
+        assert s.editor.buffer.lines.len() == 2u64
+        assert s.editor.buffer.lines[1] == "four"
+
+        let s2: State = editor_state("a b c d", "")
+        type_keys(mut s2, ['2', 'w'])
+        assert s2.editor.buffer.cursor_col == 4u64
+        type_keys(mut s2, ['0', '2', 'x'])
+        assert s2.editor.buffer.lines[0] == "b c d"
+    }
+}
+
+test "undo, redo and visual selection" {
+    provide { std.sys.SystemFs } {
+        let s: State = editor_state("abcdef", "")
+        type_keys(mut s, ['x'])
+        assert s.editor.buffer.lines[0] == "bcdef"
+        let _ = on_event(mut s, key('u'))
+        assert s.editor.buffer.lines[0] == "abcdef"
+        let _ = on_event(mut s, ctrl_key('r'))
+        assert s.editor.buffer.lines[0] == "bcdef"
+
+        let s2: State = editor_state("abcdef", "")
+        type_keys(mut s2, ['v', 'l', 'l', 'd'])
+        assert s2.editor.buffer.lines[0] == "def"
+        assert s2.editor.vim_mode is .Normal
+
+        let s3: State = editor_state("a\nb\nc", "")
+        type_keys(mut s3, ['V', 'j', 'd'])
+        assert s3.editor.buffer.lines.len() == 1u64
+        assert s3.editor.buffer.lines[0] == "c"
+    }
+}
+
+test "command line save and explorer open integration" {
+    provide { std.sys.SystemEnv, std.sys.SystemFs } {
+        let td: std.r#test.TempDir = std.r#test.TempDir.with_prefix("bed-edit")?
+        defer std.r#test.TempDir.close_quiet(move td)
+        let root: str = std.r#test.TempDir.path(td)
+        let path: str = td.join("a.blood")?
+        std.sys.write_text(path, "abc\n")?
+
+        let s: State = State.open(root)
+        assert s.mode is .Panes
+        let _ = on_event(mut s, key(terminal.KEY_ENTER))
+        assert s.mode is .Panel
+        let _ = on_event(mut s, key(terminal.KEY_ENTER))
+        assert s.focus is .Editor
+        assert s.editor.loaded
+        assert s.editor.buffer.lines[0] == "abc"
+
+        type_keys(mut s, ['x', ':', 'w', terminal.KEY_ENTER])
+        assert s.editor.buffer.lines[0] == "bc"
+        assert !s.editor.buffer.modified
+        let saved: str = std.sys.Fs.read_text(path)?
+        assert saved == "bc\n"
+
+        type_keys(mut s, [':', 'q', terminal.KEY_ENTER])
+        assert !s.editor.loaded
+        assert s.focus is .Explorer
+        assert s.mode is .Panel
+    }
+}
+
+test "autosave writes edits on normal action and insert escape" {
+    provide { std.sys.SystemEnv, std.sys.SystemFs } {
+        let td: std.r#test.TempDir = std.r#test.TempDir.with_prefix("bed-auto")?
+        defer std.r#test.TempDir.close_quiet(move td)
+        let path: str = td.join("a.blood")?
+        std.sys.write_text(path, "abc\n")?
+        let s: State = State.open(std.r#test.TempDir.path(td))
+        let _ = on_event(mut s, key(terminal.KEY_ENTER))
+        let _ = on_event(mut s, key(terminal.KEY_ENTER))
+        assert s.focus is .Editor
+
+        // Normal-mode edit settles immediately and autosaves.
+        let _ = on_event(mut s, key('x'))
+        assert !s.editor.buffer.modified
+        assert std.sys.Fs.read_text(path)? == "bc\n"
+
+        // Insert typing stays in memory until Escape ends the session.
+        type_keys(mut s, ['a', 'X'])
+        assert s.editor.buffer.modified
+        assert std.sys.Fs.read_text(path)? == "bc\n"
+        let _ = on_event(mut s, key(terminal.KEY_ESCAPE))
+        assert !s.editor.buffer.modified
+        assert std.sys.Fs.read_text(path)? == "bXc\n"
+    }
+}
+
+test "preview follows explorer selection and Enter pins it" {
+    provide { std.sys.SystemEnv, std.sys.SystemFs } {
+        let td: std.r#test.TempDir = std.r#test.TempDir.with_prefix("bed-prev")?
+        defer std.r#test.TempDir.close_quiet(move td)
+        let root: str = std.r#test.TempDir.path(td)
+        let pa: str = td.join("a.blood")?
+        let pb: str = td.join("b.blood")?
+        std.sys.write_text(pa, "one\n")?
+        std.sys.write_text(pb, "two\n")?
+
+        let s: State = State.open(root)
+        let _ = on_event(mut s, key(terminal.KEY_ENTER))
+        assert s.focus is .Explorer
+        assert s.mode is .Panel
+        assert s.editor.loaded
+        assert s.editor.preview
+        assert s.editor.buffer.path == pa
+        assert s.editor.buffer.lines[0] == "one"
+
+        let _ = on_event(mut s, key('j'))
+        assert s.focus is .Explorer
+        assert s.editor.preview
+        assert s.editor.buffer.path == pb
+        assert s.editor.buffer.lines[0] == "two"
+
+        let _ = on_event(mut s, key(terminal.KEY_ENTER))
+        assert s.focus is .Editor
+        assert !s.editor.preview
+        assert s.editor.buffer.path == pb
+        assert s.editor.buffer.lines[0] == "two"
+    }
+}
+
+test "selecting a directory keeps the current preview" {
+    provide { std.sys.SystemEnv, std.sys.SystemFs } {
+        let td: std.r#test.TempDir = std.r#test.TempDir.with_prefix("bed-prevdir")?
+        defer std.r#test.TempDir.close_quiet(move td)
+        let root: str = std.r#test.TempDir.path(td)
+        let pa: str = td.join("a.blood")?
+        std.sys.write_text(pa, "one\n")?
+        std.sys.Fs.make_dir_all(std.path.join(root, "zdir"))?
+
+        let s: State = State.open(root)
+        s.mode = .Panel
+        s.focus = .Explorer
+        let file_row: u64 = 0u64
+        let dir_row: u64 = 0u64
+        for slot in 0..s.visible.len() {
+            let n: Node = s.nodes[s.visible[slot]]
+            if n.is_dir { dir_row = slot } else { file_row = slot }
+        }
+        s.tree_sel = file_row
+        s.sync_preview()
+        assert s.editor.preview
+        assert s.editor.buffer.path == pa
+        s.tree_sel = dir_row
+        s.sync_preview()
+        assert s.editor.preview
+        assert s.editor.buffer.path == pa
+        assert s.editor.buffer.lines[0] == "one"
+    }
+}
+
+test "tilde opens terminal in normal and visual but is input in insert and command" {
+    provide { std.sys.SystemFs } {
+        let s: State = editor_state("abc", "")
+        let _ = on_event(mut s, key('~'))
+        assert s.terminal.open
+        let _ = on_event(mut s, key(terminal.KEY_ESCAPE))
+        assert !s.terminal.open
+        assert s.editor.vim_mode is .Normal
+
+        let _ = on_event(mut s, key('v'))
+        let _ = on_event(mut s, key('~'))
+        assert s.terminal.open
+        let _ = on_event(mut s, key(terminal.KEY_ESCAPE))
+        assert !s.terminal.open
+
+        let s2: State = editor_state("abc", "")
+        let _ = on_event(mut s2, key('i'))
+        let _ = on_event(mut s2, key('~'))
+        assert !s2.terminal.open
+        assert s2.editor.buffer.lines[0] == "~abc"
+
+        let s3: State = editor_state("abc", "")
+        let _ = on_event(mut s3, key(':'))
+        let _ = on_event(mut s3, key('~'))
+        assert !s3.terminal.open
+        assert s3.editor.cmd == "~"
+    }
+}

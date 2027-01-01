@@ -1,0 +1,294 @@
+/// Event loop and PTY host for bed: integrates terminal input, PTY output/resize and the TUI runtime.
+namespace bed
+
+@derive(Copy)
+priv enum PtyRead {
+    Data
+    Eof
+    Idle
+    Error
+}
+
+fn clamp_u16(v: u64) -> u16 {
+    if v < 1u64 { 1u16 } else if v > 65535u64 { 65535u16 } else { v.to_u16() }
+}
+
+fn pty_read_now(mut p: pty.Pty, mut buf: std.bytes.Bytes) -> PtyRead needs { pty.PtySys, std.os.Libc } {
+    let res: Result<u64, std.sys.IoError> = try {
+        p.read_within(mut buf, std.time.millis(0i64))?
+    }
+    match res {
+        .Ok(n) => if n == 0u64 { .Eof } else { .Data },
+        .Err(e) => if e.kind is std.sys.IoKind.TimedOut { .Idle } else { .Error },
+    }
+}
+
+fn spawn_program(program: str, cwd: str, rows: u64, cols: u64) -> Option<pty.Pty> needs { pty.PtySys } {
+    let opts: pty.SpawnOptions = pty.SpawnOptions {
+        cwd: cwd.clone(),
+        env: pty.EnvPolicy.Inherit,
+        size: pty.WinSize.new(clamp_u16(rows), clamp_u16(cols)),
+    }
+    let res: Option<pty.Pty> = try {
+        .Some(pty.Pty.spawn(program, [], opts)?)
+    } catch {
+        std.sys.IoError { .. } => .None,
+    }
+    res
+}
+
+fn spawn_shell(cwd: str, rows: u64, cols: u64) -> Option<pty.Pty> needs { pty.PtySys, std.sys.Env } {
+    let shell_var: Option<str> = std.sys.Env.var("SHELL")
+    match shell_var {
+        .Some(s) => {
+            if s.len() > 0u64 {
+                match spawn_program(s, cwd, rows, cols) {
+                    .Some(p) => return .Some(p),
+                    .None => (),
+                }
+            }
+        },
+        .None => (),
+    }
+    spawn_program("/bin/sh", cwd, rows, cols)
+}
+
+fn write_pty_bytes(mut p: pty.Pty, bytes: [u8]) -> bool needs { pty.PtySys, std.os.Libc } {
+    let res: Result<bool, std.sys.IoError> = try {
+        p.write_all(bytes)?
+        true
+    }
+    match res {
+        .Ok(_) => true,
+        .Err(_) => false,
+    }
+}
+
+fn resize_pty(mut p: pty.Pty, rows: u64, cols: u64) -> bool needs { pty.PtySys } {
+    let res: Result<bool, std.sys.IoError> = try {
+        p.resize(pty.WinSize.new(clamp_u16(rows), clamp_u16(cols)))?
+        true
+    }
+    match res {
+        .Ok(_) => true,
+        .Err(_) => false,
+    }
+}
+
+fn dispatch_terminal_event(mut rt: tui.Runtime<Msg>, mut state: State, ev: terminal.Event) -> tui.Action needs { std.sys.Fs } {
+    let routed: Option<u32> = rt.route_event(ev)
+    match routed {
+        .Some(ix) => match rt.msg_at(ix) {
+            .Some(m) => on_msg(mut state, m),
+            .None => .None,
+        },
+        .None => match ev {
+            terminal.Event.Paste { span } => {
+                let rx: [u8] = rt.rx.view_of()
+                let off: u64 = span.off.to_u64()
+                let len: u64 = span.len.to_u64()
+                if off <= rx.len() && len <= rx.len() - off {
+                    on_paste(mut state, rx[off..off + len])
+                } else {
+                    .None
+                }
+            },
+            _ => on_event(mut state, ev),
+        },
+    }
+}
+
+fn run_loop_with_pty(
+    mut state: State,
+    mut rt: tui.Runtime<Msg>,
+    mut h: terminal.Host,
+    wake: terminal.WakeChannel,
+    move pty_in: pty.Pty,
+    pty_fd_in: i32,
+) -> i32 needs {
+    std.sys.Fs,
+    std.os.Libc,
+    std.os.ExitCleanup,
+    terminal.HostSys,
+    terminal.TermWakeCtlSys,
+    pty.PtySys,
+} {
+    let child: pty.Pty = pty_in
+    let pty_fd: i32 = pty_fd_in
+    let pty_rows: u64 = state.terminal.rows
+    let pty_cols: u64 = state.terminal.cols
+    let scratch: [u8; 4096] = [0; 4096]
+    let events: Vec<terminal.Event> = Vec.with_capacity(64u64)
+    let pty_buf: std.bytes.Bytes = std.bytes.Bytes.with_capacity(8192u64)
+    let status: i32 = 0i32
+    let quit: bool = false
+
+    while !quit && terminal.Host.is_tty(h) {
+        // Flush pending keys/paste to the child PTY.
+        if state.terminal.pending_out.len() > 0u64 {
+            if state.terminal.running {
+                let ok: bool = write_pty_bytes(mut child, state.terminal.pending_out.view_of())
+                if !ok {
+                    state.terminal.status = "input failed"
+                }
+            }
+            state.terminal.pending_out.clear()
+        }
+
+        if rt.is_dirty() {
+            let now: u64 = terminal.Host.now(h)
+            let _ = rt.render(now, { mut v => draw(mut state, mut v) })
+            if !rt.flush(mut h) {
+                status = 1i32
+                break
+            }
+        }
+
+        // Match the PTY to the overlay's current content grid.
+        if state.terminal.running && (state.terminal.rows != pty_rows || state.terminal.cols != pty_cols) {
+            let _ = resize_pty(mut child, state.terminal.rows, state.terminal.cols)
+            pty_rows = state.terminal.rows
+            pty_cols = state.terminal.cols
+        }
+
+        let dl: u64 = rt.keys.wait_deadline(0u64)
+        let now_wait: u64 = terminal.Host.now(h)
+        let wait_ns: i64 = if dl == 0u64 {
+            -1i64
+        } else if dl <= now_wait {
+            0i64
+        } else {
+            let diff: u64 = dl - now_wait
+            let capped: u64 = if diff > 60_000_000_000u64 { 60_000_000_000u64 } else { diff }
+            capped.to_i64()
+        }
+        let ready: i32 = terminal.WakeChannel.wait_host(wake, mut h, pty_fd, wait_ns)
+        if ready == -std.os.EINTR {
+            continue
+        }
+        if ready < 0i32 {
+            status = 1i32
+            break
+        }
+        let now2: u64 = terminal.Host.now(h)
+        events.clear()
+        if (ready & terminal.WAIT_RESIZE) != 0i32 {
+            let ws: terminal.Winsize = terminal.Host.size(h)
+            if ws.ws_col > 0u16 && ws.ws_row > 0u16 {
+                rt.resize(ws.ws_col, ws.ws_row)
+                let (tr, tc) = terminal_content_size(ws.ws_col, ws.ws_row)
+                state.terminal.resize_grid(tr, tc)
+                rt.mark_dirty()
+            }
+        }
+        if (ready & terminal.WAIT_INPUT) != 0i32 {
+            let got: i64 = terminal.Host.read(mut h, terminal.Host.now(h), mut scratch)
+            if got > 0i64 {
+                rt.step_host_bytes(scratch[0..got.to_u64()], terminal.Host.last_read_was_report(h), now2, mut events)
+            } else if got < 0i64 {
+                status = 1i32
+                break
+            }
+        } else if dl != 0u64 && now2 >= dl {
+            rt.step_host_bytes([], false, now2, mut events)
+        }
+        if (ready & terminal.WAIT_EXTRA) != 0i32 && state.terminal.running {
+            match pty_read_now(mut child, mut pty_buf) {
+                .Data => {
+                    if pty_buf.len() > 0u64 {
+                        state.terminal.feed(pty_buf.view_of())
+                        pty_buf.clear()
+                        if state.terminal.open {
+                            rt.mark_dirty()
+                        }
+                    }
+                },
+                .Eof => {
+                    let _ = pty.Pty.try_wait(mut child)
+                    pty_fd = -1i32
+                    state.terminal.running = false
+                    state.terminal.exited = true
+                    state.terminal.status = "exited"
+                    rt.mark_dirty()
+                },
+                .Idle => (),
+                .Error => {
+                    let _ = pty.Pty.try_wait(mut child)
+                    pty_fd = -1i32
+                    state.terminal.running = false
+                    state.terminal.exited = true
+                    state.terminal.status = "read error"
+                    rt.mark_dirty()
+                },
+            }
+        }
+
+        // Dispatch decoded terminal events. Paste spans borrow rt.rx and stay valid until the next
+        // step_host_bytes call, so handling them here is safe.
+        if events.len() > 0u64 {
+            let i: u64 = 0u64
+            while i < events.len() {
+                let ev: terminal.Event = events[i]
+                i += 1u64
+                let action: tui.Action = dispatch_terminal_event(mut rt, mut state, ev)
+                match action {
+                    .Quit => {
+                        quit = true
+                        break
+                    },
+                    .Redraw => {
+                        rt.mark_dirty()
+                    },
+                    .None => (),
+                }
+            }
+        }
+    }
+
+    let _ = pty.Pty.kill_and_close(move child)
+    status
+}
+
+/// Runs the active application with a persistent PTY shell and the TUI event loop.
+pub fn run_app(
+    mut state: State,
+    mut rt: tui.Runtime<Msg>,
+    config: tui.RunConfig,
+    wake: terminal.WakeChannel,
+) -> i32 needs {
+    std.sys.Fs,
+    std.sys.Env,
+    std.os.Libc,
+    std.os.ExitCleanup,
+    terminal.HostSys,
+    terminal.TermWakeCtlSys,
+    pty.PtySys,
+} {
+    let h = tui.open_host(config)
+    if !terminal.Host.is_tty(h) {
+        return terminal.Host.close(move h)
+    }
+    let ws0: terminal.Winsize = terminal.Host.size(h)
+    if ws0.ws_col > 0u16 && ws0.ws_row > 0u16 {
+        rt.resize(ws0.ws_col, ws0.ws_row)
+        rt.note_host_size(ws0)
+        let (tr, tc) = terminal_content_size(ws0.ws_col, ws0.ws_row)
+        state.terminal.resize_grid(tr, tc)
+    }
+
+    let spawned: Option<pty.Pty> = spawn_shell(state.root, state.terminal.rows, state.terminal.cols)
+    let .Some(child_in) = spawned else {
+        let hc: i32 = terminal.Host.close(move h)
+        return if hc != 0i32 { hc } else { 1i32 }
+    }
+    let fd: i32 = match child_in.wait_handle() {
+        .PosixFd(fd) => fd,
+        _ => -1i32,
+    }
+    state.terminal.running = true
+    state.terminal.exited = false
+    state.terminal.status = ""
+    let status: i32 = run_loop_with_pty(mut state, mut rt, mut h, wake, move child_in, fd)
+    let hc: i32 = terminal.Host.close(move h)
+    if hc != 0i32 { hc } else { status }
+}

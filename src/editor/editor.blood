@@ -1,0 +1,326 @@
+/// Editor state: open buffer, Vim mode and per-frame view state.
+namespace bed
+
+@derive(Copy)
+pub enum VimMode {
+    Normal
+    Insert
+    Visual
+    VisualLine
+    Command
+}
+
+@derive(Copy)
+pub enum PendingOp {
+    Idle
+    Delete
+    Change
+    Yank
+}
+
+pub struct EditorState {
+    pub buffer: Buffer,
+    pub loaded: bool,
+    pub preview: bool,
+    pub vim_mode: VimMode,
+    pub count: u64,
+    pub op: PendingOp,
+    pub awaiting_g: bool,
+    pub cmd: str,
+    pub message: str,
+    pub visual_row: u64,
+    pub visual_col: u64,
+    pub scroll_row: u64,
+    pub scroll_sub: u64,
+    pub wrap_cols: u64,
+    pub view_rows: Vec<ViewRow>,
+    pub view_h: u64,
+    pub hl: HighlightState,
+    pub view_spans: Vec<Vec<HiSpan>>,
+    pub diff_active: bool,
+    pub diff_path: str,
+    pub diff_base: Vec<u8>,
+    pub diff_marks: Vec<u8>,
+    pub diff_hunks: Vec<u64>,
+    pub diff_added: u64,
+    pub diff_deleted: u64,
+    pub diff_epoch: u64,
+    pub awaiting_bracket: u8,
+}
+
+pub fn EditorState.new() -> EditorState {
+    EditorState {
+        buffer: Buffer.empty(),
+        loaded: false,
+        preview: false,
+        vim_mode: .Normal,
+        count: 0u64,
+        op: .Idle,
+        awaiting_g: false,
+        cmd: "",
+        message: "",
+        visual_row: 0u64,
+        visual_col: 0u64,
+        scroll_row: 0u64,
+        scroll_sub: 0u64,
+        wrap_cols: 78u64,
+        view_rows: Vec.new(),
+        view_h: 20u64,
+        hl: HighlightState.new(""),
+        view_spans: Vec.new(),
+        diff_active: false,
+        diff_path: "",
+        diff_base: Vec.new(),
+        diff_marks: Vec.new(),
+        diff_hunks: Vec.new(),
+        diff_added: 0u64,
+        diff_deleted: 0u64,
+        diff_epoch: 0u64,
+        awaiting_bracket: 0u8,
+    }
+}
+
+pub fn EditorState.reset_pending(mut e: EditorState) {
+    e.count = 0u64
+    e.op = .Idle
+    e.awaiting_g = false
+    e.awaiting_bracket = 0u8
+}
+
+fn opened_buffer(path: str) -> Option<Buffer> needs { std.sys.Fs } {
+    let opened: Option<Buffer> = try {
+        .Some(Buffer.open(path)?)
+    } catch {
+        std.sys.IoError { .. } => .None,
+        std.Malformed { .. } => .None,
+    }
+    opened
+}
+
+fn apply_buffer(mut e: EditorState, move b: Buffer, path: str, preview: bool) {
+    e.buffer = b
+    e.loaded = true
+    e.preview = preview
+    e.vim_mode = .Normal
+    e.reset_pending()
+    e.cmd = ""
+    e.message = ""
+    e.visual_row = 0u64
+    e.visual_col = 0u64
+    e.scroll_row = 0u64
+    e.scroll_sub = 0u64
+    e.view_rows.clear()
+    e.hl = HighlightState.new(path)
+    e.view_spans.clear()
+    e.diff_active = false
+    e.diff_path = ""
+    e.diff_base.clear()
+    e.diff_marks.clear()
+    e.diff_hunks.clear()
+    e.diff_added = 0u64
+    e.diff_deleted = 0u64
+    e.diff_epoch = 0u64
+    e.awaiting_bracket = 0u8
+}
+
+/// Saves a modified buffer before replacing it; returns an error message on failure.
+fn flush_before_switch(mut e: EditorState) -> Option<str> needs { std.sys.Fs } {
+    if e.loaded && e.buffer.modified {
+        match Buffer.save(mut e.buffer) {
+            .Some(msg) => return .Some(msg),
+            .None => (),
+        }
+    }
+    .None
+}
+
+/// Opens a UTF-8 text file as the active editable buffer.
+pub fn EditorState.open_path(mut e: EditorState, path: str) -> Option<str> needs { std.sys.Fs } {
+    if e.loaded && e.buffer.path == path {
+        e.preview = false
+        e.message = ""
+        return .None
+    }
+    match flush_before_switch(mut e) {
+        .Some(msg) => return .Some(msg),
+        .None => (),
+    }
+    match opened_buffer(path) {
+        .Some(b) => {
+            apply_buffer(mut e, move b, path, false)
+            .None
+        },
+        .None => {
+            e.message = "cannot open file (missing or not UTF-8)"
+            .Some("cannot open file (missing or not UTF-8)")
+        },
+    }
+}
+
+/// Loads a file as a read-only preview while browsing the Explorer tree.
+pub fn EditorState.open_preview(mut e: EditorState, path: str) -> Option<str> needs { std.sys.Fs } {
+    if e.loaded && e.buffer.path == path {
+        e.message = ""
+        return .None
+    }
+    match flush_before_switch(mut e) {
+        .Some(msg) => {
+            e.message = msg.clone()
+            return .Some(msg)
+        },
+        .None => (),
+    }
+    match opened_buffer(path) {
+        .Some(b) => {
+            apply_buffer(mut e, move b, path, true)
+            .None
+        },
+        .None => {
+            let msg: str = "cannot preview file (missing or not UTF-8)"
+            e.message = msg.clone()
+            .Some(msg)
+        },
+    }
+}
+
+pub fn EditorState.close(mut e: EditorState) {
+    e.buffer = Buffer.empty()
+    e.loaded = false
+    e.preview = false
+    e.vim_mode = .Normal
+    e.reset_pending()
+    e.cmd = ""
+    e.message = ""
+    e.visual_row = 0u64
+    e.visual_col = 0u64
+    e.scroll_row = 0u64
+    e.scroll_sub = 0u64
+    e.view_rows.clear()
+    e.hl = HighlightState.new("")
+    e.view_spans.clear()
+    e.diff_active = false
+    e.diff_path = ""
+    e.diff_base.clear()
+    e.diff_marks.clear()
+    e.diff_hunks.clear()
+    e.diff_added = 0u64
+    e.diff_deleted = 0u64
+    e.diff_epoch = 0u64
+    e.awaiting_bracket = 0u8
+}
+
+/// Recomputes the visible visual rows for the current cursor and wrap width.
+pub fn EditorState.prepare_view(mut e: EditorState, view_h: u64, wrap_cols: u64) {
+    e.view_h = view_h
+    e.wrap_cols = if wrap_cols < 1u64 { 1u64 } else { wrap_cols }
+    e.view_rows.clear()
+    if !e.loaded || view_h == 0u64 {
+        return
+    }
+    let total: u64 = e.buffer.lines.len()
+    if total == 0u64 {
+        return
+    }
+    if e.scroll_row >= total {
+        e.scroll_row = total - 1u64
+        e.scroll_sub = 0u64
+    }
+    let cursor_row: u64 = if e.buffer.cursor_row < total { e.buffer.cursor_row } else { total - 1u64 }
+    let cursor_col: u64 = e.buffer.cursor_col
+    let segs: Vec<WrapSeg> = Vec.with_capacity(16u64)
+    wrap_line(e.buffer.lines[cursor_row], e.wrap_cols, mut segs)
+    let csub: u64 = find_cursor_seg(segs.view_of(), cursor_col)
+    let ch: u64 = segs.len()
+    if cursor_row < e.scroll_row {
+        e.scroll_row = cursor_row
+        e.scroll_sub = if csub >= view_h { csub + 1u64 - view_h } else { 0u64 }
+    } else if cursor_row == e.scroll_row {
+        if e.scroll_sub >= ch {
+            e.scroll_sub = ch - 1u64
+        }
+        if csub < e.scroll_sub {
+            e.scroll_sub = csub
+        } else if csub >= e.scroll_sub + view_h {
+            e.scroll_sub = csub + 1u64 - view_h
+        }
+    } else {
+        let far: bool = cursor_row - e.scroll_row > view_h * 2u64
+        if far {
+            e.scroll_row = cursor_row
+            e.scroll_sub = if csub >= view_h { csub + 1u64 - view_h } else { 0u64 }
+        } else {
+            let rows_to: u64 = 0u64
+            let r: u64 = e.scroll_row
+            let sub: u64 = e.scroll_sub
+            wrap_line(e.buffer.lines[r], e.wrap_cols, mut segs)
+            let s0: u64 = if sub >= segs.len() { segs.len() - 1u64 } else { sub }
+            rows_to += segs.len() - s0
+            r += 1u64
+            while r < cursor_row {
+                wrap_line(e.buffer.lines[r], e.wrap_cols, mut segs)
+                rows_to += segs.len()
+                r += 1u64
+            }
+            let cursor_v: u64 = rows_to + csub
+            if cursor_v >= view_h {
+                let adv0: u64 = cursor_v - view_h + 1u64
+                let adv: u64 = adv0
+                let safety: u64 = 0u64
+                while adv > 0u64 && e.scroll_row <= cursor_row && safety < 1_000_000u64 {
+                    wrap_line(e.buffer.lines[e.scroll_row], e.wrap_cols, mut segs)
+                    let segn: u64 = segs.len()
+                    if e.scroll_sub >= segn {
+                        e.scroll_sub = segn - 1u64
+                    }
+                    let avail: u64 = segn - e.scroll_sub
+                    if adv < avail {
+                        e.scroll_sub += adv
+                        adv = 0u64
+                    } else {
+                        adv -= avail
+                        if e.scroll_row + 1u64 < total {
+                            e.scroll_row += 1u64
+                            e.scroll_sub = 0u64
+                        } else {
+                            e.scroll_sub = segn - 1u64
+                            adv = 0u64
+                        }
+                    }
+                    safety += 1u64
+                }
+            }
+        }
+    }
+    wrap_line(e.buffer.lines[e.scroll_row], e.wrap_cols, mut segs)
+    let sh: u64 = segs.len()
+    if e.scroll_sub >= sh {
+        e.scroll_sub = sh - 1u64
+    }
+    let r2: u64 = e.scroll_row
+    let sub2: u64 = e.scroll_sub
+    while e.view_rows.len() < view_h && r2 < total {
+        wrap_line(e.buffer.lines[r2], e.wrap_cols, mut segs)
+        let segn: u64 = segs.len()
+        let start_sub: u64 = if sub2 >= segn { 0u64 } else { sub2 }
+        let sub: u64 = start_sub
+        while sub < segn && e.view_rows.len() < view_h {
+            let sg: WrapSeg = segs[sub]
+            e.view_rows.push(ViewRow { line: r2, start: sg.start, end: sg.end, first: sub == 0u64 })
+            sub += 1u64
+        }
+        r2 += 1u64
+        sub2 = 0u64
+    }
+    let last_line: u64 = if e.view_rows.len() > 0u64 {
+        e.view_rows[e.view_rows.len() - 1u64].line
+    } else {
+        e.scroll_row
+    }
+    let count: u64 = last_line - e.scroll_row + 1u64
+    while e.view_spans.len() < count {
+        e.view_spans.push(Vec.new())
+    }
+    for i in 0..count {
+        e.hl.collect_line(e.buffer, e.scroll_row + i, mut e.view_spans[i])
+    }
+}

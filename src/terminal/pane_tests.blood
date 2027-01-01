@@ -1,0 +1,47 @@
+/// Terminal pane model tests: key encoding, paste, emulator feed and grid resize.
+namespace bed
+
+fn term_key(code: u32, mods: u8) -> terminal.Event {
+    terminal.Event.Key { code: code, mods: mods, kind: terminal.KEY_PRESS }
+}
+
+test "terminal encodes printable keys, enter and arrows" {
+    let p: TerminalPane = TerminalPane.new()
+    p.request_open()
+    assert p.open
+    p.resize_grid(5u64, 20u64)
+    assert p.rows == 5u64
+    assert p.cols == 20u64
+
+    p.encode_key(term_key('e', 0u8))
+    assert std.text.from_utf8_lossy(p.pending_out.view_of()) == "e"
+    p.pending_out.clear()
+    p.encode_key(term_key(terminal.KEY_ENTER, 0u8))
+    assert std.text.from_utf8_lossy(p.pending_out.view_of()) == "\r"
+    p.pending_out.clear()
+    p.encode_key(term_key(terminal.KEY_UP, 0u8))
+    assert std.text.from_utf8_lossy(p.pending_out.view_of()) == "\x1b[A"
+    p.hide()
+    assert !p.open
+}
+
+test "terminal paste honors bracketed paste mode" {
+    let p: TerminalPane = TerminalPane.new()
+    p.encode_paste("hi")
+    assert std.text.from_utf8_lossy(p.pending_out.view_of()) == "hi"
+    p.pending_out.clear()
+    p.feed("\x1b[?2004h")
+    p.encode_paste("hi")
+    assert std.text.from_utf8_lossy(p.pending_out.view_of()) == "\x1b[200~hi\x1b[201~"
+}
+
+test "terminal emulator stores fed output and resizes" {
+    let p: TerminalPane = TerminalPane.new()
+    p.resize_grid(4u64, 12u64)
+    p.feed("hello\r\nworld")
+    assert vt.Terminal.row_text(p.vt, 0u64) == "hello"
+    assert vt.Terminal.row_text(p.vt, 1u64) == "world"
+    p.resize_grid(6u64, 30u64)
+    assert vt.Terminal.rows(p.vt) == 6u64
+    assert vt.Terminal.cols(p.vt) == 30u64
+}

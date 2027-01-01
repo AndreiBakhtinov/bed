@@ -1,0 +1,141 @@
+/// Headless rendering tests for the editor pane and syntax highlighting.
+namespace bed
+
+fn editor_view_state(text: str, path: str) -> State {
+    let ed: EditorState = EditorState.new()
+    ed.buffer = Buffer.from_text(path, text)
+    ed.loaded = true
+    ed.hl = HighlightState.new(path)
+    State {
+        root: "/project",
+        nodes: Vec.new(),
+        truncated: false,
+        collapsed: std.Set.new(),
+        visible: Vec.new(),
+        tree_sel: 0u64,
+        tree_scroll: 0u64,
+        git: unavailable(),
+        git_sel: 0u64,
+        git_scroll: 0u64,
+        git_history_sel: 0u64,
+        git_history_scroll: 0u64,
+        git_section: .Changes,
+        focus: .Editor,
+        mode: .Panel,
+        show_help: false,
+        pending_g: false,
+        list_h: 10u64,
+        editor: ed,
+        terminal: TerminalPane.new(),
+    }
+}
+
+fn editor_headless(cols: u16, rows: u16) -> tui.TestApp<Msg> {
+    let app = tui.TestApp.new<Msg>(cols, rows)
+    app.rt.set_theme(helix_theme(std.sys.ColorDepth.Truecolor))
+    app
+}
+
+test "editor shows helix syntax tones and cursor line" {
+    let state: State = editor_view_state("let answer = 42\n// note\n", "/project/a.blood")
+    let app = editor_headless(100u16, 24u16)
+    app.draw { mut v => draw(mut state, mut v) }
+    assert app.contains("Editor · a.blood")
+    assert app.contains("NORMAL")
+    assert app.contains("let answer = 42")
+    assert app.contains("// note")
+    assert app.contains("1 │")
+    assert app.contains("2 │")
+    let ansi: str = app.ansi_str()
+    // comment sirocco #697c81
+    assert std.text.contains(ansi, "105;124;129")
+    // number chamois #e8dca0
+    assert std.text.contains(ansi, "232;220;160")
+    // cursor line bossanova #452859
+    assert std.text.contains(ansi, "69;40;89")
+    // cursor cell white background
+    assert std.text.contains(ansi, "255;255;255")
+}
+
+test "edited buffer marks title and visual/command modes render" {
+    let state: State = editor_view_state("abc\ndef\n", "/project/a.blood")
+    state.editor.buffer.modified = true
+    state.editor.vim_mode = .Visual
+    state.editor.visual_row = 0u64
+    state.editor.visual_col = 0u64
+    state.editor.buffer.cursor_row = 0u64
+    state.editor.buffer.cursor_col = 1u64
+    let app = editor_headless(100u16, 24u16)
+    app.draw { mut v => draw(mut state, mut v) }
+    assert app.contains("Editor · a.blood [+]")
+    assert app.contains("VISUAL")
+    let ansi: str = app.ansi_str()
+    // selection #540099
+    assert std.text.contains(ansi, "84;0;153")
+
+    let cmd: State = editor_view_state("abc\n", "/project/a.blood")
+    cmd.editor.vim_mode = .Command
+    cmd.editor.cmd = "wq"
+    let app2 = editor_headless(100u16, 24u16)
+    app2.draw { mut v => draw(mut cmd, mut v) }
+    assert app2.contains("COMMAND")
+    assert app2.contains(":wq")
+
+    let ins: State = editor_view_state("abc\n", "/project/a.blood")
+    ins.editor.vim_mode = .Insert
+    let app3 = editor_headless(100u16, 24u16)
+    app3.draw { mut v => draw(mut ins, mut v) }
+    assert app3.contains("INSERT")
+
+    let prev: State = editor_view_state("abc\n", "/project/a.blood")
+    prev.editor.preview = true
+    prev.focus = .Explorer
+    let app4 = editor_headless(100u16, 24u16)
+    app4.draw { mut v => draw(mut prev, mut v) }
+    assert app4.contains("Preview · a.blood")
+    assert !app4.contains("[+]")
+}
+
+test "editor renders Helix diff gutter signs and stats" {
+    let state: State = editor_view_state("a\nB\nc\nd\n", "/project/a.blood")
+    state.editor.diff_active = true
+    state.editor.diff_path = "/project/a.blood"
+    let marks: Vec<u8> = [DIFF_ADD, DIFF_MOD, DIFF_DEL, DIFF_NONE]
+    state.editor.diff_marks = marks
+    state.editor.diff_added = 2u64
+    state.editor.diff_deleted = 1u64
+    let app = editor_headless(100u16, 24u16)
+    app.draw { mut v => draw(mut state, mut v) }
+    assert app.contains("+  1 │")
+    assert app.contains("~  2 │")
+    assert app.contains("-  3 │")
+    assert app.contains("+2")
+    assert app.contains("-1")
+    let ansi: str = app.ansi_str()
+    // diff.plus #35bf86 (53;191;134), diff.delta #6f44f0 (111;68;240), diff.minus #f22c86 (242;44;134)
+    assert std.text.contains(ansi, "53;191;134")
+    assert std.text.contains(ansi, "111;68;240")
+    assert std.text.contains(ansi, "242;44;134")
+}
+
+test "editor renders markdown heading and inline code colors" {
+    let state: State = editor_view_state("# Title\nsome `code` here\n", "/project/README.md")
+    let app = editor_headless(100u16, 24u16)
+    app.draw { mut v => draw(mut state, mut v) }
+    assert app.contains("# Title")
+    let ansi: str = app.ansi_str()
+    // Helix markup.heading lilac #dbbfef
+    assert std.text.contains(ansi, "219;191;239")
+    // Helix markup.raw almond #eccdba
+    assert std.text.contains(ansi, "236;205;186")
+}
+
+test "editor wraps long lines at word boundaries by default" {
+    let state: State = editor_view_state("alpha beta gamma delta\n", "/project/a.blood")
+    let app = editor_headless(51u16, 24u16)
+    app.draw { mut v => draw(mut state, mut v) }
+    assert app.contains("alpha beta")
+    assert app.contains("gamma delta")
+    assert app.contains("1 │")
+    assert !app.contains("2 │")
+}

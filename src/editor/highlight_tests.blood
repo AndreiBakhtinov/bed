@@ -1,0 +1,30 @@
+/// Incremental highlighting cache tests for pkg/syntax and the Markdown lexer.
+namespace bed
+
+test "syntax cache classifies blood tokens and invalidates from edited row" {
+    let b: Buffer = Buffer.from_text("/tmp/a.blood", "// note\nlet answer = 42\n")
+    let hl: HighlightState = HighlightState.new("a.blood")
+    let spans: Vec<HiSpan> = Vec.new()
+    HighlightState.collect_line(mut hl, b, 0u64, mut spans)
+    assert spans.len() > 0u64
+    assert spans[0].fg == ui.tokens.PackedColor.hex(0x697c81u32)
+
+    HighlightState.collect_line(mut hl, b, 1u64, mut spans)
+    let kw: bool = false
+    let num: bool = false
+    for s in spans {
+        if s.fg == ui.tokens.PackedColor.hex(0xdbbfefu32) { kw = true }
+        if s.fg == ui.tokens.PackedColor.hex(0xe8dca0u32) { num = true }
+    }
+    assert kw
+    assert num
+
+    Buffer.set_cursor(mut b, 0u64, 0u64)
+    Buffer.insert_str(mut b, "x")
+    HighlightState.sync(mut hl, b)
+    assert hl.seen_epoch == b.edit_epoch
+    assert hl.line_starts.len() <= 1u64
+    HighlightState.collect_line(mut hl, b, 0u64, mut spans)
+    assert spans.len() > 0u64
+    assert spans[0].fg != ui.tokens.PackedColor.hex(0x697c81u32)
+}

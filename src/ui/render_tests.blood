@@ -1,0 +1,149 @@
+/// Headless rendering tests for the three-pane shell and Helix theme integration.
+namespace bed
+
+fn render_state() -> State {
+    let nodes: Vec<Node> = [
+        Node { path: "src", name: "src", depth: 0u64, is_dir: true },
+        Node { path: "src/main.blood", name: "main.blood", depth: 1u64, is_dir: false },
+        Node { path: "src/ui.blood", name: "ui.blood", depth: 1u64, is_dir: false },
+        Node { path: "README.md", name: "README.md", depth: 0u64, is_dir: false },
+    ]
+    let collapsed: std.Set<str> = std.Set.new()
+    let visible: Vec<u64> = rebuild_visible(nodes, collapsed)
+    let rows: Vec<GitRow> = [
+        GitRow { code: " M", path: "src/main.blood", tone: TONE_WARN },
+        GitRow { code: "??", path: "notes.txt", tone: TONE_OK },
+    ]
+    let history: Vec<GitCommit> = [
+        GitCommit { hash: "abc1234", summary: "split git panel" },
+        GitCommit { hash: "def5678", summary: "initial commit" },
+    ]
+    State {
+        root: "/project",
+        nodes: nodes,
+        truncated: false,
+        collapsed: collapsed,
+        visible: visible,
+        tree_sel: 0u64,
+        tree_scroll: 0u64,
+        git: GitInfo { available: true, branch: "main", rows: rows, history: history, message: "" },
+        git_sel: 0u64,
+        git_scroll: 0u64,
+        git_history_sel: 0u64,
+        git_history_scroll: 0u64,
+        git_section: .Changes,
+        focus: .Explorer,
+        mode: .Panes,
+        show_help: false,
+        pending_g: false,
+        list_h: 10u64,
+        editor: EditorState.new(),
+        terminal: TerminalPane.new(),
+    }
+}
+
+fn headless(cols: u16, rows: u16) -> tui.TestApp<Msg> {
+    let app = tui.TestApp.new<Msg>(cols, rows)
+    app.rt.set_theme(helix_theme(std.sys.ColorDepth.Truecolor))
+    app
+}
+
+test "draw renders explorer, editor and git panels" {
+    let state = render_state()
+    let app = headless(100u16, 24u16)
+    app.draw { mut v => draw(mut state, mut v) }
+    assert app.contains("Explorer")
+    assert app.contains("Explorer · project")
+    assert app.contains("src")
+    assert app.contains("main.blood")
+    assert app.contains("Editor")
+    assert app.contains("blood editor")
+    assert app.contains("Git · main")
+    assert app.contains(" M")
+    assert app.contains("notes.txt")
+    assert app.contains("Changes · 2")
+    assert app.contains("History · 2")
+    assert app.contains("abc1234 split git panel")
+    assert app.contains("def5678 initial commit")
+    assert app.contains("PANES")
+    assert app.contains("PANES · EXPLORER")
+    assert app.contains("2 changed")
+    assert app.contains("work in panel")
+}
+
+test "panel mode renders active editor and panel hints" {
+    let panel = State {
+        mode: .Panel,
+        focus: .Editor,
+        ..render_state()
+    }
+    let app = headless(100u16, 24u16)
+    app.draw { mut v => draw(mut panel, mut v) }
+    assert app.contains("EDITOR")
+    assert app.contains("Esc")
+    assert app.contains("fold")
+}
+
+test "draw shows clean and non-repo git states" {
+    let clean = State {
+        git: GitInfo { available: true, branch: "main", rows: Vec.new(), history: Vec.new(), message: "" },
+        ..render_state()
+    }
+    let app = headless(100u16, 24u16)
+    app.draw { mut v => draw(mut clean, mut v) }
+    assert app.contains("working tree clean")
+
+    let none = State {
+        git: GitInfo { available: false, branch: "", rows: Vec.new(), history: Vec.new(), message: "not a git repository" },
+        ..render_state()
+    }
+    let app2 = headless(100u16, 24u16)
+    app2.draw { mut v => draw(mut none, mut v) }
+    assert app2.contains("not a git repository")
+    assert app2.contains("no git")
+}
+
+test "help overlay opens with Helix help colors" {
+    let state = State { show_help: true, ..render_state() }
+    let app = headless(100u16, 24u16)
+    app.draw { mut v => draw(mut state, mut v) }
+    assert app.contains("blood editor · keys")
+    assert app.contains("PANES (default)")
+    let ansi: str = app.ansi_str()
+    // ui.help background #7958dc -> SGR 48;2;121;88;220
+    assert std.text.contains(ansi, "121;88;220")
+}
+
+test "modified buffer is highlighted in the explorer tree" {
+    let ed: EditorState = EditorState.new()
+    ed.buffer = Buffer.from_text("/project/src/main.blood", "let x = 1\n")
+    ed.loaded = true
+    ed.buffer.modified = true
+    ed.hl = HighlightState.new("/project/src/main.blood")
+    let state = State {
+        editor: ed,
+        focus: .Explorer,
+        mode: .Panel,
+        ..render_state()
+    }
+    let app = headless(100u16, 24u16)
+    app.draw { mut v => draw(mut state, mut v) }
+    assert app.contains("main.blood ●")
+    assert app.contains("Editor · src/main.blood [+]")
+    let ansi: str = app.ansi_str()
+    // Helix lightning warn #ffcd1c -> 255;205;28
+    assert std.text.contains(ansi, "255;205;28")
+}
+
+test "draw uses Helix purple palette in encoded ANSI" {
+    let state = render_state()
+    let app = headless(100u16, 24u16)
+    app.draw { mut v => draw(mut state, mut v) }
+    let ansi: str = app.ansi_str()
+    // midnight panel background #3b224c -> SGR 48;2;59;34;76
+    assert std.text.contains(ansi, "59;34;76")
+    // lilac title #dbbfef -> SGR 38;2;219;191;239
+    assert std.text.contains(ansi, "219;191;239")
+    // selection #540099 -> SGR 48;2;84;0;153
+    assert std.text.contains(ansi, "84;0;153")
+}

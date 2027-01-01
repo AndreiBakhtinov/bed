@@ -1,0 +1,165 @@
+/// Vim-style key translation from terminal events to state transitions.
+namespace bed
+
+/// Maps one key event to an action. Ctrl-C is left to the TUI runtime for clean exit.
+///
+/// `Panes` is the default mode: h/l select a panel and Enter activates it. `Panel` binds the
+/// focused panel's keys and Escape returns to `Panes`.
+pub fn on_event(mut s: State, ev: terminal.Event) -> tui.Action needs { std.sys.Fs } {
+    let .Key { code, mods, kind, .. } = ev else {
+        return .None
+    }
+    if s.terminal.open {
+        if kind != terminal.KEY_RELEASE && code == terminal.KEY_ESCAPE {
+            s.terminal.hide()
+            return .Redraw
+        }
+        if !s.terminal.running || s.terminal.exited {
+            if kind != terminal.KEY_RELEASE && (code == '~' || code == 'q') {
+                s.terminal.hide()
+                return .Redraw
+            }
+            return .None
+        }
+        s.terminal.encode_key(ev)
+        return .Redraw
+    }
+    if kind == terminal.KEY_RELEASE {
+        return .None
+    }
+    if (mods & terminal.MOD_CTRL) != 0 && (code == 'c' || code == 'C') {
+        if s.editor.loaded && s.editor.buffer.modified {
+            let _ = Buffer.save(mut s.editor.buffer)
+        }
+        return .Quit
+    }
+    let editor_input: bool = s.mode is .Panel && s.focus is .Editor
+        && (s.editor.vim_mode is .Insert || s.editor.vim_mode is .Command)
+    if !editor_input && (code == '~' || code == '`') {
+        s.show_help = false
+        s.terminal.request_open()
+        return .Redraw
+    }
+    if s.show_help {
+        s.show_help = false
+        if code == 'q' {
+            return .Quit
+        }
+        return .Redraw
+    }
+    if s.mode is .Panes {
+        if code == 'q' {
+            return .Quit
+        }
+        if code == '?' {
+            s.show_help = true
+            return .Redraw
+        }
+        if code == 'h' || code == terminal.KEY_LEFT {
+            s.focus_left()
+            return .Redraw
+        }
+        if code == 'l' || code == terminal.KEY_RIGHT {
+            s.focus_right()
+            return .Redraw
+        }
+        if code == terminal.KEY_ENTER || code == 'j' || code == terminal.KEY_DOWN {
+            s.enter_panel()
+            s.sync_preview()
+            return .Redraw
+        }
+        return .None
+    }
+    if s.focus is .Editor {
+        return on_editor_key(mut s, code, mods)
+    }
+    if code == 'q' {
+        return .Quit
+    }
+    if code == '?' {
+        s.show_help = true
+        return .Redraw
+    }
+    if code == terminal.KEY_ESCAPE {
+        s.leave_panel()
+        return .Redraw
+    }
+    if code == terminal.KEY_TAB && s.focus is .Git {
+        s.toggle_git_section()
+        return .Redraw
+    }
+    if s.pending_g {
+        s.pending_g = false
+        if code == 'g' {
+            s.jump_top()
+            s.sync_preview()
+            return .Redraw
+        }
+        return .Redraw
+    }
+    if code == 'g' {
+        s.pending_g = true
+        return .None
+    }
+    if code == 'G' {
+        s.jump_bottom()
+        s.sync_preview()
+        return .Redraw
+    }
+    if code == 'j' || code == terminal.KEY_DOWN {
+        s.move_selection(true)
+        s.sync_preview()
+        return .Redraw
+    }
+    if code == 'k' || code == terminal.KEY_UP {
+        s.move_selection(false)
+        s.sync_preview()
+        return .Redraw
+    }
+    if code == 'h' || code == terminal.KEY_LEFT {
+        s.collapse_or_parent()
+        s.sync_preview()
+        return .Redraw
+    }
+    if code == 'l' || code == terminal.KEY_RIGHT {
+        s.expand_or_child()
+        s.sync_preview()
+        return .Redraw
+    }
+    if code == terminal.KEY_ENTER || code == ' ' {
+        s.activate_selected()
+        return .Redraw
+    }
+    if code == 'r' {
+        s.refresh()
+        s.sync_preview()
+        return .Redraw
+    }
+    .None
+}
+
+/// Routes bracketed paste bytes to the terminal or the active Insert-mode editor buffer.
+pub fn on_paste(mut s: State, bytes: [u8]) -> tui.Action {
+    if s.terminal.open && s.terminal.running {
+        let text: str = std.text.from_utf8_lossy(bytes)
+        s.terminal.encode_paste(text)
+        return .Redraw
+    }
+    if s.mode is .Panel && s.focus is .Editor && s.editor.loaded && s.editor.vim_mode is .Insert {
+        let text: str = std.text.from_utf8_lossy(bytes)
+        Buffer.insert_str(mut s.editor.buffer, text)
+        sync_diff(mut s.editor)
+        return .Redraw
+    }
+    .None
+}
+
+/// Handles widget messages; stage 1 has none.
+pub fn on_msg(mut s: State, msg: Msg) -> tui.Action {
+    match msg {
+        Msg.Noop => {
+            let _ = s
+            .None
+        },
+    }
+}

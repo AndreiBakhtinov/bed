@@ -1,0 +1,86 @@
+/// Tests for the Helix-style Git diff gutter model and hunk navigation.
+namespace bed
+
+fn diff_editor(current: str, base: str) -> EditorState {
+    let e: EditorState = EditorState.new()
+    e.buffer = Buffer.from_text("/project/a.blood", current)
+    e.loaded = true
+    e.diff_active = true
+    e.diff_path = "/project/a.blood"
+    e.diff_base = std.bytes.of_str(base)
+    sync_diff(mut e)
+    e
+}
+
+test "diff gutter marks modified, added and deleted lines with hunks" {
+    let e: EditorState = diff_editor("a\nB\nc\nd\n", "a\nb\nc\n")
+    assert e.diff_marks.len() == 4u64
+    assert e.diff_marks[0] == DIFF_NONE
+    assert e.diff_marks[1] == DIFF_MOD
+    assert e.diff_marks[2] == DIFF_NONE
+    assert e.diff_marks[3] == DIFF_ADD
+    assert e.diff_added == 2u64
+    assert e.diff_deleted == 1u64
+    assert e.diff_hunks.len() == 2u64
+    assert e.diff_hunks[0] == 1u64
+    assert e.diff_hunks[1] == 3u64
+
+    let del: EditorState = diff_editor("a\nc\n", "a\nb\nc\n")
+    assert del.diff_marks[1] == DIFF_DEL
+    assert del.diff_hunks.len() == 1u64
+    assert del.diff_hunks[0] == 1u64
+
+    let untracked: EditorState = diff_editor("x\ny\n", "")
+    assert untracked.diff_marks[0] == DIFF_ADD
+    assert untracked.diff_marks[1] == DIFF_ADD
+    assert untracked.diff_added == 2u64
+}
+
+test "next and previous hunk navigation wraps" {
+    provide { std.sys.SystemFs } {
+        let s: State = editor_state("a\nB\nc\nd\n", "")
+        s.editor.diff_active = true
+        s.editor.diff_path = "/tmp/a.blood"
+        s.editor.diff_base = std.bytes.of_str("a\nb\nc\n")
+        sync_diff(mut s.editor)
+        assert s.editor.diff_hunks.len() == 2u64
+        s.editor.buffer.cursor_row = 0u64
+        let _ = on_event(mut s, key(']'))
+        let _ = on_event(mut s, key('c'))
+        assert s.editor.buffer.cursor_row == 1u64
+        let _ = on_event(mut s, key(']'))
+        let _ = on_event(mut s, key('c'))
+        assert s.editor.buffer.cursor_row == 3u64
+        let _ = on_event(mut s, key(']'))
+        let _ = on_event(mut s, key('c'))
+        assert s.editor.buffer.cursor_row == 1u64
+        let _ = on_event(mut s, key('['))
+        let _ = on_event(mut s, key('c'))
+        assert s.editor.buffer.cursor_row == 3u64
+    }
+}
+
+test "git panel selection previews changed file and Enter focuses it" {
+    provide { std.sys.SystemEnv, std.sys.SystemFs } {
+        let td: std.r#test.TempDir = std.r#test.TempDir.with_prefix("bed-gitprev")?
+        defer std.r#test.TempDir.close_quiet(move td)
+        let root: str = std.r#test.TempDir.path(td)
+        let path: str = td.join("a.blood")?
+        std.sys.write_text(path, "hello\n")?
+
+        let s: State = State.open(root)
+        s.mode = .Panel
+        s.focus = .Git
+        let rows: Vec<GitRow> = [GitRow { code: " M", path: "a.blood", tone: TONE_WARN }]
+        s.git = GitInfo { available: true, branch: "main", rows: rows, history: Vec.new(), message: "" }
+        s.git_sel = 0u64
+        s.sync_preview()
+        assert s.editor.loaded
+        assert s.editor.preview
+        assert s.editor.buffer.path == path
+        let _ = on_event(mut s, key(terminal.KEY_ENTER))
+        assert s.focus is .Editor
+        assert s.mode is .Panel
+        assert !s.editor.preview
+    }
+}

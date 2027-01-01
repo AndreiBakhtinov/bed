@@ -1,0 +1,18 @@
+/// Checks that the Helix palette is mapped onto the semantic TUI theme tokens.
+namespace bed
+
+test "helix theme uses purple surfaces and selection" {
+    let th: tui.Theme = helix_theme(std.sys.ColorDepth.Truecolor)
+    assert th.sunken == ui.tokens.PackedColor.hex(HELIX_BG_SUNKEN)
+    assert th.base == ui.tokens.PackedColor.hex(HELIX_BG_BASE)
+    assert th.overlay == ui.tokens.PackedColor.hex(HELIX_BG_OVERLAY)
+    assert th.selected == ui.tokens.PackedColor.hex(HELIX_SELECTION)
+    assert th.text.foreground == ui.tokens.PackedColor.hex(HELIX_TEXT)
+    assert th.title.foreground == ui.tokens.PackedColor.hex(HELIX_TITLE)
+    assert th.accent.foreground == ui.tokens.PackedColor.hex(HELIX_ACCENT)
+    assert th.ok.foreground == ui.tokens.PackedColor.hex(HELIX_OK)
+    assert th.warn.foreground == ui.tokens.PackedColor.hex(HELIX_WARN)
+    assert th.danger.foreground == ui.tokens.PackedColor.hex(HELIX_DANGER)
+    assert th.border == ui.tokens.PackedColor.hex(HELIX_BORDER)
+    assert th.border_focus == ui.tokens.PackedColor.hex(HELIX_BORDER_FOCUS)
+}

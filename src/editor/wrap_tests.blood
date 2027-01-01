@@ -1,0 +1,52 @@
+/// Word-wrap segmentation and visual viewport tests.
+namespace bed
+
+test "wrap_line breaks at whitespace and hard-wraps long words" {
+    let segs: Vec<WrapSeg> = Vec.new()
+    wrap_line("alpha beta gamma delta", 10u64, mut segs)
+    assert segs.len() == 3u64
+    assert segs[0].start == 0u64
+    assert segs[0].end == 11u64
+    assert segs[1].start == 11u64
+    assert segs[1].end == 17u64
+    assert segs[2].start == 17u64
+    assert segs[2].end == 22u64
+
+    wrap_line("abcdefghijklmno", 4u64, mut segs)
+    assert segs.len() == 4u64
+    assert segs[0].end == 4u64
+    assert segs[1].end == 8u64
+    assert segs[2].end == 12u64
+    assert segs[3].end == 15u64
+
+    wrap_line("", 10u64, mut segs)
+    assert segs.len() == 1u64
+    assert segs[0].start == 0u64
+    assert segs[0].end == 0u64
+}
+
+test "prepare_view does not clamp an insert cursor at end of line" {
+    let e: EditorState = EditorState.new()
+    e.buffer = Buffer.from_text("/project/a.blood", "abc\n")
+    e.loaded = true
+    e.hl = HighlightState.new("/project/a.blood")
+    Buffer.set_cursor(mut e.buffer, 0u64, 3u64)
+    e.vim_mode = .Insert
+    e.prepare_view(10u64, 40u64)
+    assert e.buffer.cursor_col == 3u64
+    assert e.view_rows.len() > 0u64
+}
+
+test "prepare_view wraps lines and keeps the cursor visible" {
+    let e: EditorState = EditorState.new()
+    e.buffer = Buffer.from_text("/project/a.blood", "alpha beta gamma delta\nsecond\n")
+    e.loaded = true
+    e.hl = HighlightState.new("/project/a.blood")
+    Buffer.set_cursor(mut e.buffer, 0u64, 22u64)
+    e.prepare_view(2u64, 10u64)
+    assert e.view_rows.len() == 2u64
+    assert e.scroll_sub > 0u64
+    assert e.view_rows[1].line == 0u64
+    assert e.view_rows[1].end == 22u64
+    assert !e.view_rows[0].first || e.scroll_sub == 0u64
+}

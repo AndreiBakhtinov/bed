@@ -1,0 +1,856 @@
+/// Vim-style modal editing: Normal, Insert, Visual/VisualLine and `:` command line.
+namespace bed
+
+@derive(Copy)
+pub struct MotionResult {
+    pub pos: Pos
+    pub linewise: bool
+    pub inclusive: bool
+    pub valid: bool
+}
+
+fn count_or_one(count: u64) -> u64 {
+    if count == 0u64 { 1u64 } else { count }
+}
+
+fn goto_line(mut b: Buffer, target: u64) {
+    let last: u64 = b.lines.len() - 1u64
+    let row: u64 = if target > last { last } else { target }
+    b.cursor_row = row
+    let line: str = b.lines[row]
+    let col: u64 = Buffer.first_nonblank(line)
+    let max_col: u64 = Buffer.last_char_start(line)
+    b.cursor_col = if col > max_col { max_col } else { col }
+}
+
+fn apply_motion(mut b: Buffer, code: u32, count: u64) -> MotionResult {
+    let n: u64 = count_or_one(count)
+    let orig: Pos = Pos { row: b.cursor_row, col: b.cursor_col }
+    if code == 'G' {
+        let last: u64 = b.lines.len() - 1u64
+        let row: u64 = if count > 0u64 {
+            if count - 1u64 > last { last } else { count - 1u64 }
+        } else {
+            last
+        }
+        goto_line(mut b, row)
+        return MotionResult {
+            pos: Pos { row: b.cursor_row, col: b.cursor_col },
+            linewise: true,
+            inclusive: false,
+            valid: true,
+        }
+    }
+    if code == '0' {
+        b.cursor_col = 0u64
+        return MotionResult { pos: Pos { row: b.cursor_row, col: 0u64 }, linewise: false, inclusive: false, valid: true }
+    }
+    if code == '^' {
+        Buffer.move_first_nonblank(mut b)
+        return MotionResult { pos: Pos { row: b.cursor_row, col: b.cursor_col }, linewise: false, inclusive: false, valid: true }
+    }
+    if code == '$' {
+        Buffer.move_end(mut b)
+        return MotionResult { pos: Pos { row: b.cursor_row, col: b.cursor_col }, linewise: false, inclusive: true, valid: true }
+    }
+    if code == 'h' || code == terminal.KEY_LEFT {
+        for _ in 0..n {
+            Buffer.move_left(mut b)
+        }
+        return MotionResult { pos: Pos { row: b.cursor_row, col: b.cursor_col }, linewise: false, inclusive: false, valid: true }
+    }
+    if code == 'l' || code == terminal.KEY_RIGHT {
+        for _ in 0..n {
+            Buffer.move_right(mut b)
+        }
+        return MotionResult { pos: Pos { row: b.cursor_row, col: b.cursor_col }, linewise: false, inclusive: false, valid: true }
+    }
+    if code == 'j' || code == terminal.KEY_DOWN {
+        for _ in 0..n {
+            Buffer.move_down(mut b)
+        }
+        return MotionResult { pos: Pos { row: b.cursor_row, col: b.cursor_col }, linewise: true, inclusive: false, valid: true }
+    }
+    if code == 'k' || code == terminal.KEY_UP {
+        for _ in 0..n {
+            Buffer.move_up(mut b)
+        }
+        return MotionResult { pos: Pos { row: b.cursor_row, col: b.cursor_col }, linewise: true, inclusive: false, valid: true }
+    }
+    if code == 'w' {
+        for _ in 0..n {
+            Buffer.word_next(mut b)
+        }
+        return MotionResult { pos: Pos { row: b.cursor_row, col: b.cursor_col }, linewise: false, inclusive: false, valid: true }
+    }
+    if code == 'b' {
+        for _ in 0..n {
+            Buffer.word_prev(mut b)
+        }
+        return MotionResult { pos: Pos { row: b.cursor_row, col: b.cursor_col }, linewise: false, inclusive: false, valid: true }
+    }
+    if code == 'e' {
+        for _ in 0..n {
+            Buffer.word_end(mut b)
+        }
+        return MotionResult { pos: Pos { row: b.cursor_row, col: b.cursor_col }, linewise: false, inclusive: true, valid: true }
+    }
+    let _ = orig
+    MotionResult { pos: orig, linewise: false, inclusive: false, valid: false }
+}
+
+fn is_motion_key(code: u32) -> bool {
+    code == 'h' || code == 'j' || code == 'k' || code == 'l'
+        || code == 'w' || code == 'b' || code == 'e'
+        || code == '0' || code == '^' || code == '$' || code == 'G'
+        || code == terminal.KEY_LEFT || code == terminal.KEY_RIGHT
+        || code == terminal.KEY_UP || code == terminal.KEY_DOWN
+}
+
+fn enter_insert(mut e: EditorState) {
+    e.vim_mode = .Insert
+    e.reset_pending()
+}
+
+fn start_visual(mut e: EditorState, linewise: bool) {
+    e.visual_row = e.buffer.cursor_row
+    e.visual_col = e.buffer.cursor_col
+    e.vim_mode = if linewise { .VisualLine } else { .Visual }
+    e.reset_pending()
+}
+
+fn ordered_pos(a: Pos, b: Pos) -> (Pos, Pos) {
+    if b.row < a.row || (b.row == a.row && b.col < a.col) {
+        (b, a)
+    } else {
+        (a, b)
+    }
+}
+
+fn enter_change_at(mut s: State, row: u64, col: u64) {
+    Buffer.set_cursor(mut s.editor.buffer, row, col)
+    enter_insert(mut s.editor)
+}
+
+fn apply_operator(mut s: State, op: PendingOp, code: u32, motion: MotionResult, orig: Pos) {
+    if !motion.valid {
+        s.editor.reset_pending()
+        return
+    }
+    let target: Pos = motion.pos
+    if motion.linewise {
+        let a: u64 = if orig.row < target.row { orig.row } else { target.row }
+        let z: u64 = if orig.row > target.row { orig.row } else { target.row }
+        let count: u64 = z - a + 1u64
+        match op {
+            .Yank => {
+                let text: str = Buffer.yank_positions(s.editor.buffer, a, 0u64, z, 0u64, true)
+                Buffer.set_register(mut s.editor.buffer, text, true)
+                s.editor.buffer.cursor_row = orig.row
+                s.editor.buffer.cursor_col = orig.col
+                Buffer.clamp_normal(mut s.editor.buffer)
+            },
+            .Delete => {
+                let removed: str = Buffer.delete_positions(mut s.editor.buffer, a, 0u64, z, 0u64, true)
+                Buffer.set_register(mut s.editor.buffer, removed, true)
+            },
+            .Change => {
+                let removed: str = Buffer.change_lines(mut s.editor.buffer, a, count)
+                Buffer.set_register(mut s.editor.buffer, removed, true)
+                enter_change_at(mut s, a, 0u64)
+            },
+            .Idle => (),
+        }
+        s.editor.reset_pending()
+        return
+    }
+    let (sp0, ep0) = ordered_pos(orig, target)
+    let sp: Pos = sp0
+    let ep: Pos = ep0
+    let end_col: u64 = if motion.inclusive {
+        let line: str = s.editor.buffer.lines[ep.row]
+        if ep.col < line.len() { Buffer.next_boundary(line, ep.col) } else { ep.col }
+    } else {
+        ep.col
+    }
+    let empty: bool = sp.row == ep.row && sp.col == end_col
+    match op {
+        .Yank => {
+            if !empty {
+                let text: str = Buffer.yank_positions(s.editor.buffer, sp.row, sp.col, ep.row, end_col, false)
+                Buffer.set_register(mut s.editor.buffer, text, false)
+            }
+            s.editor.buffer.cursor_row = orig.row
+            s.editor.buffer.cursor_col = orig.col
+            Buffer.clamp_normal(mut s.editor.buffer)
+            let _ = code
+        },
+        .Delete => {
+            let removed: str = if empty {
+                if code == 'l' { Buffer.delete_char(mut s.editor.buffer) } else { "" }
+            } else {
+                Buffer.delete_positions(mut s.editor.buffer, sp.row, sp.col, ep.row, end_col, false)
+            }
+            Buffer.set_register(mut s.editor.buffer, removed, false)
+            Buffer.clamp_normal(mut s.editor.buffer)
+        },
+        .Change => {
+            let removed: str = Buffer.delete_positions(mut s.editor.buffer, sp.row, sp.col, ep.row, end_col, false)
+            Buffer.set_register(mut s.editor.buffer, removed, false)
+            enter_change_at(mut s, sp.row, sp.col)
+        },
+        .Idle => (),
+    }
+    s.editor.reset_pending()
+}
+
+fn normal_motion(mut s: State, code: u32, count: u64) {
+    let motion: MotionResult = apply_motion(mut s.editor.buffer, code, count)
+    if motion.valid {
+        Buffer.clamp_normal(mut s.editor.buffer)
+        s.editor.scroll_row = s.editor.scroll_row
+    }
+    s.editor.reset_pending()
+}
+
+fn normal_operator(mut s: State, op: PendingOp, code: u32) {
+    let count: u64 = s.editor.count
+    let orig: Pos = Pos { row: s.editor.buffer.cursor_row, col: s.editor.buffer.cursor_col }
+    let motion: MotionResult = apply_motion(mut s.editor.buffer, code, count)
+    // apply_motion moved the cursor; restore before applying so operators anchor at orig.
+    s.editor.buffer.cursor_row = orig.row
+    s.editor.buffer.cursor_col = orig.col
+    apply_operator(mut s, op, code, motion, orig)
+}
+
+fn linewise_op(mut s: State, op: PendingOp) {
+    let count: u64 = count_or_one(s.editor.count)
+    let row: u64 = s.editor.buffer.cursor_row
+    let last: u64 = s.editor.buffer.lines.len() - 1u64
+    let end_row: u64 = if row + count - 1u64 > last { last } else { row + count - 1u64 }
+    let orig: Pos = Pos { row: row, col: s.editor.buffer.cursor_col }
+    let motion: MotionResult = MotionResult {
+        pos: Pos { row: end_row, col: 0u64 },
+        linewise: true,
+        inclusive: false,
+        valid: true,
+    }
+    apply_operator(mut s, op, 0u32, motion, orig)
+}
+
+fn visual_apply(mut s: State, op: PendingOp) {
+    let linewise: bool = s.editor.vim_mode is .VisualLine
+    let anchor: Pos = Pos { row: s.editor.visual_row, col: s.editor.visual_col }
+    let cur: Pos = Pos { row: s.editor.buffer.cursor_row, col: s.editor.buffer.cursor_col }
+    let (a, b) = ordered_pos(anchor, cur)
+    if linewise {
+        match op {
+            .Yank => {
+                let text: str = Buffer.yank_positions(s.editor.buffer, a.row, 0u64, b.row, 0u64, true)
+                Buffer.set_register(mut s.editor.buffer, text, true)
+                s.editor.buffer.cursor_row = a.row
+                s.editor.buffer.cursor_col = 0u64
+            },
+            .Delete => {
+                let removed: str = Buffer.delete_positions(mut s.editor.buffer, a.row, 0u64, b.row, 0u64, true)
+                Buffer.set_register(mut s.editor.buffer, removed, true)
+            },
+            .Change => {
+                let count: u64 = b.row - a.row + 1u64
+                let removed: str = Buffer.change_lines(mut s.editor.buffer, a.row, count)
+                Buffer.set_register(mut s.editor.buffer, removed, true)
+                enter_change_at(mut s, a.row, 0u64)
+                return
+            },
+            .Idle => (),
+        }
+    } else {
+        let end_col: u64 = {
+            let line: str = s.editor.buffer.lines[b.row]
+            if b.col < line.len() { Buffer.next_boundary(line, b.col) } else { b.col }
+        }
+        match op {
+            .Yank => {
+                let text: str = Buffer.yank_positions(s.editor.buffer, a.row, a.col, b.row, end_col, false)
+                Buffer.set_register(mut s.editor.buffer, text, false)
+                s.editor.buffer.cursor_row = a.row
+                s.editor.buffer.cursor_col = a.col
+            },
+            .Delete => {
+                let removed: str = Buffer.delete_positions(mut s.editor.buffer, a.row, a.col, b.row, end_col, false)
+                Buffer.set_register(mut s.editor.buffer, removed, false)
+            },
+            .Change => {
+                let removed: str = Buffer.delete_positions(mut s.editor.buffer, a.row, a.col, b.row, end_col, false)
+                Buffer.set_register(mut s.editor.buffer, removed, false)
+                enter_change_at(mut s, a.row, a.col)
+                return
+            },
+            .Idle => (),
+        }
+    }
+    Buffer.clamp_normal(mut s.editor.buffer)
+    s.editor.vim_mode = .Normal
+    s.editor.reset_pending()
+}
+
+fn save_editor(mut s: State) -> bool needs { std.sys.Fs } {
+    let err: Option<str> = Buffer.save(mut s.editor.buffer)
+    match err {
+        .Some(msg) => {
+            s.editor.message = msg
+            false
+        },
+        .None => {
+            s.editor.message = "written"
+            true
+        },
+    }
+}
+
+fn close_editor(mut s: State) {
+    s.editor.close()
+    s.focus = .Explorer
+    s.mode = .Panel
+}
+
+fn execute_command(mut s: State) -> tui.Action needs { std.sys.Fs } {
+    let cmd: str = s.editor.cmd.trim()
+    s.editor.vim_mode = .Normal
+    s.editor.cmd = ""
+    if cmd == "w" || cmd == "write" {
+        let _ = save_editor(mut s)
+        return .Redraw
+    }
+    if cmd == "q" || cmd == "quit" {
+        if s.editor.buffer.modified {
+            s.editor.message = "unsaved changes (use :q! or :wq)"
+            return .Redraw
+        }
+        close_editor(mut s)
+        return .Redraw
+    }
+    if cmd == "q!" || cmd == "quit!" {
+        close_editor(mut s)
+        return .Redraw
+    }
+    if cmd == "wq" || cmd == "x" || cmd == "xit" {
+        if save_editor(mut s) {
+            close_editor(mut s)
+        }
+        return .Redraw
+    }
+    if cmd == "qa" || cmd == "qall" {
+        if s.editor.loaded && s.editor.buffer.modified {
+            s.editor.message = "unsaved changes (use :qa! or :w)"
+            return .Redraw
+        }
+        return .Quit
+    }
+    if cmd == "qa!" || cmd == "qall!" {
+        return .Quit
+    }
+    if std.text.starts_with(cmd, "e ") || std.text.starts_with(cmd, "edit ") {
+        let off: u64 = if std.text.starts_with(cmd, "edit ") { 5u64 } else { 2u64 }
+        let raw: str = cmd[off..cmd.len()].trim()
+        if raw.len() == 0u64 {
+            s.editor.message = "missing file name"
+            return .Redraw
+        }
+        let full: str = if raw.byte(0u64) == '/' {
+            raw.clone()
+        } else {
+            std.path.join(s.root, raw)
+        }
+        match s.editor.open_path(full) {
+            .Some(msg) => {
+                s.editor.message = msg
+                .Redraw
+            },
+            .None => {
+                load_git_base(mut s.editor, s.root)
+                s.focus = .Editor
+                s.mode = .Panel
+                .Redraw
+            },
+        }
+    } else {
+        s.editor.message = "unknown command: $cmd"
+        .Redraw
+    }
+}
+
+fn is_text_code(code: u32) -> bool {
+    code >= 32u32 && code != 127u32 && code <= 0x10FFFFu32
+        && !(code >= 0x80u32 && code <= 0x9Fu32)
+        && !(code >= 0xD800u32 && code <= 0xDFFFu32)
+        && !(code >= 0xE000u32 && code <= 0xF8FFu32)
+}
+
+fn insert_key(mut s: State, code: u32) -> tui.Action {
+    if code == terminal.KEY_ESCAPE {
+        let row: u64 = s.editor.buffer.cursor_row
+        let col: u64 = s.editor.buffer.cursor_col
+        if col > 0u64 {
+            let line: str = s.editor.buffer.lines[row]
+            s.editor.buffer.cursor_col = Buffer.prev_boundary(line, col)
+        }
+        Buffer.clamp_normal(mut s.editor.buffer)
+        s.editor.vim_mode = .Normal
+        return .Redraw
+    }
+    if code == terminal.KEY_ENTER || code == '\n' {
+        Buffer.insert_str(mut s.editor.buffer, "\n")
+        return .Redraw
+    }
+    if code == terminal.KEY_BACKSPACE || code == 127u32 {
+        Buffer.backspace(mut s.editor.buffer)
+        return .Redraw
+    }
+    if code == terminal.KEY_DELETE {
+        let _ = Buffer.delete_char(mut s.editor.buffer)
+        return .Redraw
+    }
+    if code == terminal.KEY_TAB {
+        Buffer.insert_str(mut s.editor.buffer, "    ")
+        return .Redraw
+    }
+    if code == terminal.KEY_LEFT {
+        Buffer.move_left(mut s.editor.buffer)
+        return .Redraw
+    }
+    if code == terminal.KEY_RIGHT {
+        let line: str = s.editor.buffer.lines[s.editor.buffer.cursor_row]
+        if s.editor.buffer.cursor_col < line.len() {
+            s.editor.buffer.cursor_col = Buffer.next_boundary(line, s.editor.buffer.cursor_col)
+        } else if s.editor.buffer.cursor_row + 1u64 < s.editor.buffer.lines.len() {
+            s.editor.buffer.cursor_row += 1u64
+            s.editor.buffer.cursor_col = 0u64
+        }
+        return .Redraw
+    }
+    if code == terminal.KEY_UP {
+        Buffer.move_up(mut s.editor.buffer)
+        return .Redraw
+    }
+    if code == terminal.KEY_DOWN {
+        Buffer.move_down(mut s.editor.buffer)
+        return .Redraw
+    }
+    if is_text_code(code) {
+        Buffer.insert_str(mut s.editor.buffer, std.text.from_scalar(code))
+        return .Redraw
+    }
+    .None
+}
+
+fn command_key(mut s: State, code: u32) -> tui.Action needs { std.sys.Fs } {
+    if code == terminal.KEY_ESCAPE {
+        s.editor.vim_mode = .Normal
+        s.editor.cmd = ""
+        return .Redraw
+    }
+    if code == terminal.KEY_ENTER {
+        return execute_command(mut s)
+    }
+    if code == terminal.KEY_BACKSPACE || code == 127u32 {
+        let n: u64 = s.editor.cmd.len()
+        if n > 0u64 {
+            let prev: u64 = Buffer.prev_boundary(s.editor.cmd, n)
+            s.editor.cmd = s.editor.cmd[0u64..prev].clone()
+        }
+        return .Redraw
+    }
+    if is_text_code(code) {
+        s.editor.cmd.push(std.text.from_scalar(code))
+        return .Redraw
+    }
+    .None
+}
+
+fn visual_key(mut s: State, code: u32) -> tui.Action {
+    if code == terminal.KEY_ESCAPE {
+        s.editor.vim_mode = .Normal
+        s.editor.reset_pending()
+        return .Redraw
+    }
+    if code == 'v' {
+        if s.editor.vim_mode is .Visual { s.editor.vim_mode = .Normal }
+        else { s.editor.vim_mode = .Visual }
+        s.editor.reset_pending()
+        return .Redraw
+    }
+    if code == 'V' {
+        if s.editor.vim_mode is .VisualLine { s.editor.vim_mode = .Normal }
+        else { s.editor.vim_mode = .VisualLine }
+        s.editor.reset_pending()
+        return .Redraw
+    }
+    if code == 'o' {
+        let r: u64 = s.editor.visual_row
+        let c: u64 = s.editor.visual_col
+        s.editor.visual_row = s.editor.buffer.cursor_row
+        s.editor.visual_col = s.editor.buffer.cursor_col
+        s.editor.buffer.cursor_row = r
+        s.editor.buffer.cursor_col = c
+        Buffer.clamp_normal(mut s.editor.buffer)
+        return .Redraw
+    }
+    if code == 'd' || code == 'x' {
+        visual_apply(mut s, .Delete)
+        return .Redraw
+    }
+    if code == 'c' || code == 's' {
+        visual_apply(mut s, .Change)
+        return .Redraw
+    }
+    if code == 'y' {
+        visual_apply(mut s, .Yank)
+        return .Redraw
+    }
+    if code >= '1' && code <= '9' {
+        let digit: u64 = (code - '0').to_u64()
+        s.editor.count = s.editor.count * 10u64 + digit
+        return .Redraw
+    }
+    if code == '0' && s.editor.count > 0u64 {
+        s.editor.count = s.editor.count * 10u64
+        return .Redraw
+    }
+    if code == 'g' {
+        if s.editor.awaiting_g {
+            s.editor.awaiting_g = false
+            goto_line(mut s.editor.buffer, 0u64)
+            s.editor.reset_pending()
+        } else {
+            s.editor.awaiting_g = true
+        }
+        return .Redraw
+    }
+    if s.editor.awaiting_g {
+        if code == 'g' {
+            goto_line(mut s.editor.buffer, 0u64)
+        }
+        s.editor.reset_pending()
+        return .Redraw
+    }
+    if is_motion_key(code) {
+        let motion: MotionResult = apply_motion(mut s.editor.buffer, code, s.editor.count)
+        if !motion.valid {
+            s.editor.reset_pending()
+        } else {
+            Buffer.clamp_normal(mut s.editor.buffer)
+            s.editor.count = 0u64
+        }
+        return .Redraw
+    }
+    .None
+}
+
+/// Autosaves the active editor buffer once an edit is settled (Normal/Visual/Command, not while
+/// typing in Insert or Command mode). Failures stay visible in the editor message line.
+pub fn autosave_editor(mut s: State) needs { std.sys.Fs } {
+    if !s.editor.loaded || s.editor.buffer.path.len() == 0u64 || !s.editor.buffer.modified {
+        return
+    }
+    if s.editor.vim_mode is .Insert || s.editor.vim_mode is .Command {
+        return
+    }
+    match Buffer.save(mut s.editor.buffer) {
+        .Some(msg) => {
+            s.editor.message = msg
+        },
+        .None => (),
+    }
+}
+
+/// Handles a key while the Editor panel is active (all Vim modes), then autosaves settled edits.
+pub fn on_editor_key(mut s: State, code: u32, mods: u8) -> tui.Action needs { std.sys.Fs } {
+    let action: tui.Action = handle_editor_key(mut s, code, mods)
+    autosave_editor(mut s)
+    sync_diff(mut s.editor)
+    action
+}
+
+fn handle_editor_key(mut s: State, code: u32, mods: u8) -> tui.Action needs { std.sys.Fs } {
+    if !s.editor.loaded {
+        if code == terminal.KEY_ESCAPE {
+            s.leave_panel()
+            return .Redraw
+        }
+        return .None
+    }
+    let ctrl: bool = (mods & terminal.MOD_CTRL) != 0
+    if s.editor.message.len() > 0u64 {
+        s.editor.message = ""
+    }
+    if ctrl && !((s.editor.vim_mode is .Normal) && (code == 'r' || code == 'R')) {
+        return .None
+    }
+    match s.editor.vim_mode {
+        .Insert => return insert_key(mut s, code),
+        .Command => return command_key(mut s, code),
+        .Visual | .VisualLine => return visual_key(mut s, code),
+        .Normal => (),
+    }
+    // Normal mode.
+    if code == terminal.KEY_ESCAPE {
+        if s.editor.count > 0u64 || !(s.editor.op is .Idle) || s.editor.awaiting_g
+            || s.editor.awaiting_bracket != 0u8
+        {
+            s.editor.reset_pending()
+        } else {
+            s.leave_panel()
+        }
+        return .Redraw
+    }
+    if ctrl && (code == 'r' || code == 'R') {
+        Buffer.redo(mut s.editor.buffer)
+        Buffer.clamp_normal(mut s.editor.buffer)
+        return .Redraw
+    }
+    if s.editor.awaiting_bracket != 0u8 {
+        let next: bool = s.editor.awaiting_bracket == 1u8
+        s.editor.awaiting_bracket = 0u8
+        if code == 'c' {
+            jump_hunk(mut s.editor, next)
+        }
+        s.editor.reset_pending()
+        return .Redraw
+    }
+    if code == ']' || code == '[' {
+        s.editor.awaiting_bracket = if code == ']' { 1u8 } else { 2u8 }
+        return .None
+    }
+    if s.editor.awaiting_g {
+        s.editor.awaiting_g = false
+        let count: u64 = s.editor.count
+        let op: PendingOp = s.editor.op
+        if code == 'g' {
+            let last: u64 = s.editor.buffer.lines.len() - 1u64
+            let target: u64 = if count > 0u64 {
+                if count - 1u64 > last { last } else { count - 1u64 }
+            } else {
+                0u64
+            }
+            if op is .Idle {
+                goto_line(mut s.editor.buffer, target)
+                s.editor.reset_pending()
+            } else {
+                let orig: Pos = Pos { row: s.editor.buffer.cursor_row, col: s.editor.buffer.cursor_col }
+                let target_row: u64 = if target > orig.row { target } else { target }
+                let motion: MotionResult = MotionResult {
+                    pos: Pos { row: target_row, col: 0u64 },
+                    linewise: true,
+                    inclusive: false,
+                    valid: true,
+                }
+                apply_operator(mut s, op, 0u32, motion, orig)
+            }
+        } else {
+            s.editor.reset_pending()
+        }
+        return .Redraw
+    }
+    if code == 'g' {
+        s.editor.awaiting_g = true
+        return .None
+    }
+    if code == 'G' {
+        if s.editor.op is .Idle {
+            let _ = apply_motion(mut s.editor.buffer, 'G', s.editor.count)
+            Buffer.clamp_normal(mut s.editor.buffer)
+            s.editor.reset_pending()
+        } else {
+            let op: PendingOp = s.editor.op
+            normal_operator(mut s, op, 'G')
+        }
+        return .Redraw
+    }
+    if code >= '1' && code <= '9' {
+        let digit: u64 = (code - '0').to_u64()
+        s.editor.count = s.editor.count * 10u64 + digit
+        return .Redraw
+    }
+    if code == '0' && s.editor.count > 0u64 {
+        s.editor.count = s.editor.count * 10u64
+        return .Redraw
+    }
+    if code == 'd' || code == 'c' || code == 'y' {
+        let same: bool = match s.editor.op {
+            .Delete => code == 'd',
+            .Change => code == 'c',
+            .Yank => code == 'y',
+            .Idle => false,
+        }
+        if same {
+            let op: PendingOp = s.editor.op
+            linewise_op(mut s, op)
+        } else if s.editor.op is .Idle {
+            s.editor.op = match code {
+                'd' => .Delete,
+                'c' => .Change,
+                'y' => .Yank,
+                _ => .Idle,
+            }
+        } else {
+            s.editor.reset_pending()
+        }
+        return .Redraw
+    }
+    if !(s.editor.op is .Idle) {
+        if is_motion_key(code) {
+            let op: PendingOp = s.editor.op
+            normal_operator(mut s, op, code)
+            return .Redraw
+        }
+        s.editor.reset_pending()
+        return .Redraw
+    }
+    if code == 'h' || code == 'j' || code == 'k' || code == 'l'
+        || code == 'w' || code == 'b' || code == 'e'
+        || code == '0' || code == '^' || code == '$'
+        || code == terminal.KEY_LEFT || code == terminal.KEY_RIGHT
+        || code == terminal.KEY_UP || code == terminal.KEY_DOWN
+    {
+        normal_motion(mut s, code, s.editor.count)
+        return .Redraw
+    }
+    if code == 'i' {
+        enter_insert(mut s.editor)
+        return .Redraw
+    }
+    if code == 'a' {
+        let line: str = s.editor.buffer.lines[s.editor.buffer.cursor_row]
+        if s.editor.buffer.cursor_col < line.len() {
+            s.editor.buffer.cursor_col = Buffer.next_boundary(line, s.editor.buffer.cursor_col)
+        } else {
+            s.editor.buffer.cursor_col = line.len()
+        }
+        enter_insert(mut s.editor)
+        return .Redraw
+    }
+    if code == 'I' {
+        let line: str = s.editor.buffer.lines[s.editor.buffer.cursor_row]
+        let col: u64 = Buffer.first_nonblank(line)
+        s.editor.buffer.cursor_col = if col > line.len() { line.len() } else { col }
+        enter_insert(mut s.editor)
+        return .Redraw
+    }
+    if code == 'A' {
+        let line: str = s.editor.buffer.lines[s.editor.buffer.cursor_row]
+        s.editor.buffer.cursor_col = line.len()
+        enter_insert(mut s.editor)
+        return .Redraw
+    }
+    if code == 'o' {
+        let line: str = s.editor.buffer.lines[s.editor.buffer.cursor_row]
+        s.editor.buffer.cursor_col = line.len()
+        Buffer.insert_str(mut s.editor.buffer, "\n")
+        enter_insert(mut s.editor)
+        return .Redraw
+    }
+    if code == 'O' {
+        let row: u64 = s.editor.buffer.cursor_row
+        s.editor.buffer.cursor_row = row
+        s.editor.buffer.cursor_col = 0u64
+        Buffer.insert_str(mut s.editor.buffer, "\n")
+        s.editor.buffer.cursor_row = row
+        s.editor.buffer.cursor_col = 0u64
+        enter_insert(mut s.editor)
+        return .Redraw
+    }
+    if code == 'x' {
+        let n: u64 = count_or_one(s.editor.count)
+        let out = ""
+        for _ in 0..n {
+            out.push(Buffer.delete_char(mut s.editor.buffer))
+        }
+        Buffer.set_register(mut s.editor.buffer, out, false)
+        Buffer.clamp_normal(mut s.editor.buffer)
+        s.editor.reset_pending()
+        return .Redraw
+    }
+    if code == 'X' {
+        let n: u64 = count_or_one(s.editor.count)
+        let out = ""
+        for _ in 0..n {
+            out.push(Buffer.delete_before(mut s.editor.buffer))
+        }
+        Buffer.set_register(mut s.editor.buffer, out, false)
+        Buffer.clamp_normal(mut s.editor.buffer)
+        s.editor.reset_pending()
+        return .Redraw
+    }
+    if code == 's' {
+        let removed: str = Buffer.delete_char(mut s.editor.buffer)
+        Buffer.set_register(mut s.editor.buffer, removed, false)
+        enter_insert(mut s.editor)
+        return .Redraw
+    }
+    if code == 'S' {
+        let row: u64 = s.editor.buffer.cursor_row
+        let removed: str = Buffer.change_lines(mut s.editor.buffer, row, 1u64)
+        Buffer.set_register(mut s.editor.buffer, removed, true)
+        enter_change_at(mut s, row, 0u64)
+        return .Redraw
+    }
+    if code == 'D' {
+        let row: u64 = s.editor.buffer.cursor_row
+        let col: u64 = s.editor.buffer.cursor_col
+        let line: str = s.editor.buffer.lines[row]
+        if col < line.len() {
+            let removed: str = Buffer.delete_positions(mut s.editor.buffer, row, col, row, line.len(), false)
+            Buffer.set_register(mut s.editor.buffer, removed, false)
+        }
+        Buffer.clamp_normal(mut s.editor.buffer)
+        s.editor.reset_pending()
+        return .Redraw
+    }
+    if code == 'C' {
+        let row: u64 = s.editor.buffer.cursor_row
+        let col: u64 = s.editor.buffer.cursor_col
+        let line: str = s.editor.buffer.lines[row]
+        if col < line.len() {
+            let removed: str = Buffer.delete_positions(mut s.editor.buffer, row, col, row, line.len(), false)
+            Buffer.set_register(mut s.editor.buffer, removed, false)
+        }
+        enter_change_at(mut s, row, col)
+        return .Redraw
+    }
+    if code == 'p' {
+        Buffer.paste_after(mut s.editor.buffer)
+        Buffer.clamp_normal(mut s.editor.buffer)
+        return .Redraw
+    }
+    if code == 'P' {
+        Buffer.paste_before(mut s.editor.buffer)
+        Buffer.clamp_normal(mut s.editor.buffer)
+        return .Redraw
+    }
+    if code == 'u' {
+        Buffer.undo(mut s.editor.buffer)
+        Buffer.clamp_normal(mut s.editor.buffer)
+        s.editor.reset_pending()
+        return .Redraw
+    }
+    if code == 'v' {
+        start_visual(mut s.editor, false)
+        return .Redraw
+    }
+    if code == 'V' {
+        start_visual(mut s.editor, true)
+        return .Redraw
+    }
+    if code == ':' {
+        s.editor.vim_mode = .Command
+        s.editor.cmd = ""
+        s.editor.reset_pending()
+        return .Redraw
+    }
+    if code == terminal.KEY_ENTER {
+        return .None
+    }
+    s.editor.reset_pending()
+    .None
+}

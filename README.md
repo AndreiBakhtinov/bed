@@ -1,0 +1,218 @@
+# bed — blood editor
+
+Keyboard-only TUI code editor written in [Blood](https://blood-lang.org). Three panes: project
+explorer on the left, a Vim-modal editor with syntax highlighting in the middle, and a read-only
+Git status panel on the right (`r` refreshes it).
+
+## Requirements
+
+- Blood 0.0.30+ (`.blood/bin` toolchain)
+- Clang 16+ (Blood native backend)
+
+## Run
+
+```sh
+make run                 # open the current directory
+make run ARGS="some/dir" # open another project root
+```
+
+Other targets:
+
+```sh
+make build   # optimized native binary at ./bed
+make check   # type/ownership checks
+make test    # model, key-handling and headless TUI render tests
+make lint    # lint rules
+make clean
+```
+
+## Keys (Vim-style)
+
+The editor starts in **PANES** mode: choose a panel, press `Enter` to work inside it, and `Esc`
+to return to panel selection.
+
+### PANES mode (default)
+
+| Keys | Action |
+|---|---|
+| `h` / `←`, `l` / `→` | Select panel (Explorer → Editor → Git, clamped at edges) |
+| `Enter`, `j` | Commit selection and work in that panel |
+| `~` / `` ` `` | Open centered terminal overlay (works in any non-input mode) |
+| `?` | Toggle key help overlay |
+| `q` | Quit |
+
+### Inside a panel (Explorer / Git)
+
+| Keys | Action |
+|---|---|
+| `Esc` | Return to PANES mode |
+| `j` / `k`, `↓` / `↑` | Move selection in the focused panel |
+| `h` / `←` | Collapse directory, or jump to parent directory (Explorer) |
+| `l` / `→` | Expand directory, or move to first child (Explorer) |
+| `Enter`, `Space` | Toggle directory, or pin/open selected file in Editor (Explorer) |
+| `g g` / `G` | Jump to top / bottom |
+| `Tab` | In the Git panel, switch between **Changes** and **History** |
+| `r` | Reload tree and Git status/history |
+| `?` | Toggle key help overlay |
+| `q` | Quit |
+
+### Git panel
+
+The right-hand Git panel is split in half: the top section lists working-tree **Changes**
+(`XY path`), and the bottom section shows **History** as `short-oid summary` rows for recent
+commits reachable from `HEAD` (newest first, up to 200 commits; an unborn branch shows
+`no commits`). Press `Tab` while working in the Git panel to switch the active section; `j`/`k`,
+`g g`/`G` and scrolling apply to the selected section. History navigation never changes the editor
+preview.
+
+### Git diff gutter (Helix-style)
+
+When a file is open or previewed from a Git repository, the editor compares the buffer against
+the `HEAD` blob of that path and renders Helix-style gutter signs:
+
+- `+` added lines — `diff.plus` `#35bf86`
+- `~` modified lines — `diff.delta` `#6f44f0`
+- `-` deleted lines — `diff.minus` `#f22c86`
+
+Gutter markers update live while editing (autosaved Normal/Visual edits and on Insert `Esc`), and
+the editor status line shows `+N -M` stats when focused. `]c` / `[c` jump between changed hunks
+with wrap-around. Untracked files (or repositories without `HEAD`) show all lines as added.
+Selecting a changed file in the Git panel previews it in the Editor with these markers; `Enter`
+pins it and focuses the editor. This is the same mental model as Helix: diff information lives
+in the editor gutter rather than a separate modal diff window.
+
+### Terminal overlay
+
+Press `~` (or backtick) in any panel or editor Normal/Visual mode to open a centered terminal
+window over the editor. In editor Insert/Command mode `~` remains text input. A persistent shell
+session is kept alive per app run: hiding the window keeps the process running, and `~` reopens it
+with the current screen intact.
+
+- Emulation: `pkg/vt` VT500/xterm emulator (colors, 256/RGB, wide chars, cursor, alt screen,
+  scrollback, resize reflow).
+- I/O: `pkg/pty` pseudo-terminal; input keys are encoded with the child's active legacy/Kitty
+  modes, bracketed paste is forwarded, and the PTY is resized with the overlay.
+- Event loop: custom poll over TUI input, PTY fd, wake channel and resize signals — no per-frame
+  polling and no I/O in `draw`.
+- Keys while terminal is open go to the shell (including `Ctrl-C`); `Esc` collapses the overlay
+  without killing the shell, and `~` restores the same session. When the shell exits, `Esc` or
+  `~` hides the exited overlay.
+- Rendering uses the Helix palette for default terminal foreground/background and cell colors.
+
+### File preview while browsing
+
+Moving the Explorer selection over files (`j/k`, `gg/G`, arrows, fold moves) immediately shows the
+file in the Editor pane as **Preview · path** while focus stays in Explorer. Selecting a directory
+keeps the last preview. `Enter` on the previewed file pins it as the active editable buffer and
+moves focus to Editor. A modified buffer is flushed before switching preview; if saving fails the
+preview does not change and the error is shown.
+
+### Editor (Vim modal)
+
+Open a file from Explorer (`Enter` on a file, or from its preview). `Esc` in Normal mode returns
+to PANES.
+
+| Keys | Action |
+|---|---|
+| `i a I A o O` | Enter Insert mode (before/after/line start/end/new line) |
+| `Esc` | Insert/Visual/Command → Normal; Normal → PANES |
+| `h j k l`, `w b e`, `0 ^ $`, `g g` / `G` | Motions; counts work (`3j`, `2w`, …) |
+| `d c y` + motion | Delete / change / yank (`d w`, `c $`, `y j`, …) |
+| `d d`, `c c`, `y y` | Linewise delete / change / yank (counts work) |
+| `x`, `X`, `D`, `C`, `s`, `S` | Character/line shortcuts |
+| `p`, `P` | Paste after / before (charwise or linewise) |
+| `v` / `V` | Visual / Visual-line selection (`d`, `c`, `y`, `o`) |
+| `u`, `Ctrl-r` | Undo / redo |
+| `] c`, `[ c` | Jump to next / previous Git diff hunk |
+| `:` | Command line: `:w`, `:q`, `:q!`, `:wq`, `:x`, `:qa[!]`, `:e path` |
+| `?` | Toggle key help overlay |
+
+Syntax highlighting uses `pkg/syntax` with per-line incremental lexer-state caching and Helix
+default theme tones; the editor draws only visible lines with line numbers, cursorline, cursor
+cell and visual selection. Long lines word-wrap at whitespace by default (oversized words
+hard-wrap at character boundaries), and the viewport scrolls by wrapped segment. The Explorer
+panel title includes the root directory name (`Explorer · <dir>`).
+
+### Autosave and modified files
+
+- Normal/Visual edits are autosaved as soon as the command settles; an Insert session is saved
+  when `Esc` returns to Normal (regular editors' save-on-edit-completion behavior).
+- Leaving the editor or `Ctrl-C` also flushes modified buffers; write failures stay visible in
+  the message line and keep the buffer marked modified.
+- While a buffer is modified, the editor title shows `[+]`, and the edited file is highlighted
+  in the Explorer tree with Helix `lightning` color and a `●` marker.
+- Manual `:w` still works and reports `written`.
+
+## Layout
+
+```text
+bed/
+├── package.blood
+├── Makefile
+├── PLAN.md
+├── README.md
+├── blood-lint.json
+└── src/
+    ├── main.blood              # composition root, terminal host, tui.run loop
+    ├── app/
+    │   ├── state.blood         # State, State.open/refresh, navigation operations
+    │   ├── keymap.blood        # mode/key translation (on_event/on_msg)
+    │   └── keymap_tests.blood
+    ├── editor/
+    │   ├── buffer.blood        # lines, cursor, edits, registers, undo/redo, open/save
+    │   ├── buffer_tests.blood
+    │   ├── editor.blood        # EditorState, Vim modes, viewport/highlight cache
+    │   ├── vim.blood           # Vim commands: motions, operators, insert, visual, :cmd
+    │   ├── vim_tests.blood
+    │   ├── git_diff.blood      # HEAD blob lookup + diff gutter marks/hunks (pkg/git, pkg/diff)
+    │   ├── diff_tests.blood
+    │   ├── highlight.blood     # incremental pkg/syntax cache + Helix tone palette
+    │   ├── highlight_tests.blood
+    │   ├── markdown.blood      # line-oriented Markdown lexer with fenced code blocks
+    │   ├── markdown_tests.blood
+    │   ├── wrap.blood          # word-wrap segmentation and visual rows
+    │   └── wrap_tests.blood
+    ├── project/
+    │   ├── tree.blood          # cached project tree via pkg/walk
+    │   └── tree_tests.blood
+    ├── git/
+    │   ├── status.blood        # read-only Git status snapshot via pkg/git
+    │   ├── history.blood       # cached HEAD commit history via git.rev walk
+    │   └── history_tests.blood
+    ├── terminal/
+    │   ├── pane.blood          # TerminalPane: vt emulator, key/paste encoding, outbound buffer
+    │   ├── pane_tests.blood
+    │   ├── host.blood          # custom event loop: PTY + TUI poll integration, resize
+    │   ├── view.blood          # centered overlay renderer (pkg/vt -> pkg/tui spans)
+    │   └── view_tests.blood
+    └── ui/
+        ├── theme.blood         # Helix default purple palette -> tui.Theme
+        ├── theme_tests.blood
+        ├── render.blood        # panes, statusline, hints, overlay (pkg/tui)
+        ├── render_tests.blood
+        ├── editor_view.blood   # line numbers, cursorline, cursor, selection, code spans
+        └── editor_view_tests.blood
+```
+
+- **Architecture:** layered and one-directional — `project`/`git` are data snapshots, `app`
+  owns state and transitions, `ui` only reads state and renders, `main` wires capabilities and
+  the runtime. No I/O in `render`.
+- **Syntax highlighting:** `pkg/syntax` for code languages, plus a built-in line-oriented
+  Markdown lexer (`editor/markdown.blood`): headings, emphasis, inline code, links, lists/tasks,
+  quotes, rules, YAML frontmatter and fenced code blocks highlighted with `pkg/syntax` for the
+  fence language.
+- **Theme:** colors are borrowed from Helix's built-in default (purple) theme: midnight/revolver
+  surfaces, lilac/lavender text, delta focus borders, Helix selection and help colors,
+  mint/lightning/apricot semantic accents; syntax tones follow Helix's default mapping. RGB values
+  are quantized by `pkg/terminal` for 256/16-color terminals.
+- **Capabilities:** manifest requests only `.Env` and `.Fs`; tests use the same `test_caps`.
+- **Naming:** `blood-lint.json` enables the `lexicon` lint rules.
+
+## Stage 1 guarantees
+
+- No filesystem or Git I/O while drawing; a frame renders only cached model data, and only the
+  visible list rows are emitted (cost depends on terminal height, not project size).
+- Explorer respects `.gitignore`/`.ignore`, skips `.git`, and bounds cached entries at `MAX_NODES`.
+- Git status works without shelling out; outside a repository the panel degrades gracefully.
+- Headless tests cover folding, scrolling, navigation, pane switching, help state and rendering.
+- Roadmap and performance gates: [`PLAN.md`](PLAN.md).

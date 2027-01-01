@@ -1,0 +1,442 @@
+/// Retained-frame renderer for blood editor.
+///
+/// Only visible list rows are emitted, so draw cost depends on terminal height rather than
+/// project size; node strings are borrowed from the cached model wherever possible. Visual
+/// tokens come from the Helix-derived palette in `theme.blood`.
+namespace bed
+
+const INDENT: str = "                                "
+
+@derive(Copy)
+struct TreeRowFlags {
+    selected: bool
+    collapsed: bool
+    modified: bool
+}
+
+fn tone_pen(th: tui.Theme, tone: u8) -> tui.InkPen {
+    match tone {
+        TONE_OK => th.ok,
+        TONE_WARN => th.warn,
+        TONE_DANGER => th.danger,
+        TONE_QUIET => th.faint,
+        _ => th.text,
+    }
+}
+
+fn draw_tree_row<Msg>(mut v: tui.View<Msg>, node: Node, flags: TreeRowFlags, th: tui.Theme) {
+    let selected_bg: ui.tokens.PackedColor = th.selected
+    let bg: ui.tokens.PackedColor = if flags.selected { selected_bg } else { ui.tokens.PackedColor.default() }
+    let pad: u64 = if node.depth * 2u64 > INDENT.len() { INDENT.len() } else { node.depth * 2u64 }
+    let indent: str = INDENT[0u64..pad]
+    let glyph: str = if node.is_dir {
+        if flags.collapsed { "▸" } else { "▾" }
+    } else {
+        " "
+    }
+    let base: tui.InkPen = if node.is_dir { th.accent } else { th.text }
+    let fg: ui.tokens.PackedColor = if flags.modified {
+        th.warn.foreground
+    } else if flags.selected {
+        th.title.foreground
+    } else {
+        base.foreground
+    }
+    let attrs: u16 = if flags.modified {
+        th.warn.attributes | ui.tokens.ATTR_BOLD
+    } else if flags.selected {
+        th.title.attributes
+    } else {
+        base.attributes
+    }
+    v.rich(width: .Fill, height: .fixed(1), background: bg) { mut v =>
+        v.span(indent)
+        v.span(glyph, tui.Style { foreground: th.accent.foreground, attributes: th.accent.attributes })
+        v.span(" ")
+        v.span(node.name, tui.Style { foreground: fg, attributes: attrs })
+        if flags.modified {
+            v.span(" ●", tui.Style { foreground: th.warn.foreground, attributes: th.warn.attributes })
+        }
+    }
+}
+
+fn draw_git_row<Msg>(mut v: tui.View<Msg>, row: GitRow, selected: bool, th: tui.Theme) {
+    let bg: ui.tokens.PackedColor = if selected { th.selected } else { ui.tokens.PackedColor.default() }
+    let pen: tui.InkPen = tone_pen(th, row.tone)
+    let code_fg: ui.tokens.PackedColor = if selected { th.title.foreground } else { pen.foreground }
+    let path_fg: ui.tokens.PackedColor = if selected { th.title.foreground } else { th.text.foreground }
+    let path_attrs: u16 = if selected { th.title.attributes } else { th.text.attributes }
+    v.rich(width: .Fill, height: .fixed(1), background: bg) { mut v =>
+        v.span(row.code, tui.Style { foreground: code_fg, attributes: ui.tokens.ATTR_BOLD })
+        v.span(" ")
+        v.span(row.path, tui.Style { foreground: path_fg, attributes: path_attrs })
+    }
+}
+
+fn draw_git_section_header<Msg>(
+    mut v: tui.View<Msg>, label: str, count: u64, active: bool, th: tui.Theme,
+) {
+    let fg: ui.tokens.PackedColor = if active { th.title.foreground } else { th.quiet.foreground }
+    let attrs: u16 = if active { th.title.attributes } else { th.quiet.attributes }
+    let count_txt: str = " · ${count}"
+    v.rich(width: .Fill, height: .fixed(1)) { mut v =>
+        v.span(label, tui.Style { foreground: fg, attributes: attrs })
+        v.span(count_txt, tui.Style { foreground: th.faint.foreground, attributes: 0u16 })
+    }
+}
+
+fn draw_git_commit_row<Msg>(
+    mut v: tui.View<Msg>, commit: GitCommit, selected: bool, th: tui.Theme,
+) {
+    let bg: ui.tokens.PackedColor = if selected { th.selected } else { ui.tokens.PackedColor.default() }
+    let hash_fg: ui.tokens.PackedColor = if selected { th.title.foreground } else { th.accent.foreground }
+    let hash_attrs: u16 = if selected { th.title.attributes } else { ui.tokens.ATTR_BOLD }
+    let summary_fg: ui.tokens.PackedColor = if selected { th.title.foreground } else { th.text.foreground }
+    let summary_attrs: u16 = if selected { th.title.attributes } else { th.text.attributes }
+    v.rich(width: .Fill, height: .fixed(1), background: bg) { mut v =>
+        v.span(commit.hash, tui.Style { foreground: hash_fg, attributes: hash_attrs })
+        v.span(" ")
+        v.span(commit.summary, tui.Style { foreground: summary_fg, attributes: summary_attrs })
+    }
+}
+
+fn centered_note<Msg>(mut v: tui.View<Msg>, text: str, th: tui.Theme) {
+    v.row(width: .Fill, height: .Fill, align: .Center, justify: .Center) { mut v =>
+        v.text(text, foreground: th.faint.foreground, attributes: th.faint.attributes)
+    }
+}
+
+fn root_dir_name(root: str) -> str {
+    let end: u64 = root.len()
+    while end > 0u64 && root.byte(end - 1u64) == '/' {
+        end -= 1u64
+    }
+    if end == 0u64 {
+        if root.len() > 0u64 { return "/" }
+        return ""
+    }
+    let i: u64 = end
+    while i > 0u64 && root.byte(i - 1u64) != '/' {
+        i -= 1u64
+    }
+    root[i..end].clone()
+}
+
+fn draw_explorer<Msg>(mut v: tui.View<Msg>, s: State, th: tui.Theme) {
+    let active: bool = s.focus is .Explorer
+    let border = if active { th.border_focus } else { th.border }
+    let dir_name: str = root_dir_name(s.root)
+    let base_title: str = if dir_name.len() > 0u64 { "Explorer · ${dir_name}" } else { "Explorer" }
+    let title: str = if s.truncated { "${base_title} · truncated" } else { base_title }
+    tui.kit.panel(
+        mut v,
+        "explorer",
+        title,
+        tui.Box {
+            width: tui.Sizing.fill_weight(3u8),
+            height: .Fill,
+            border: .Rounded,
+            border_color: border,
+        },
+    ) { mut v =>
+        if s.visible.len() == 0u64 {
+            centered_note(mut v, "empty", th)
+        } else if s.list_h > 0u64 {
+            let modified_rel: str = if s.editor.loaded && s.editor.buffer.modified && s.editor.buffer.path.len() > 0u64 {
+                display_path(s.root, s.editor.buffer.path)
+            } else {
+                ""
+            }
+            let end: u64 = min_u64(s.tree_scroll + s.list_h, s.visible.len())
+            for slot in s.tree_scroll..end {
+                let node: Node = s.nodes[s.visible[slot]]
+                draw_tree_row(
+                    mut v,
+                    node,
+                    TreeRowFlags {
+                        selected: slot == s.tree_sel,
+                        collapsed: s.is_collapsed(node.path),
+                        modified: modified_rel.len() > 0u64 && node.path == modified_rel,
+                    },
+                    th,
+                )
+            }
+        }
+    }
+}
+
+fn draw_git<Msg>(mut v: tui.View<Msg>, s: State, th: tui.Theme) {
+    let active: bool = s.focus is .Git
+    let border = if active { th.border_focus } else { th.border }
+    let title: str = if s.git.available && s.git.branch.len() > 0 {
+        "Git · ${s.git.branch}"
+    } else {
+        "Git"
+    }
+    tui.kit.panel(
+        mut v,
+        "git",
+        title,
+        tui.Box {
+            width: tui.Sizing.fill_weight(3u8),
+            height: .Fill,
+            border: .Rounded,
+            border_color: border,
+        },
+    ) { mut v =>
+        if !s.git.available {
+            centered_note(mut v, s.git.message, th)
+        } else if s.list_h >= 3u64 {
+            let (changes_h, history_h) = git_split_rows(s.list_h)
+            let git_focused: bool = s.focus is .Git
+            let changes_active: bool = git_focused && s.git_section is .Changes
+            let history_active: bool = git_focused && s.git_section is .History
+            draw_git_section_header(mut v, "Changes", s.git.rows.len(), changes_active, th)
+            if s.git.rows.len() == 0u64 {
+                if changes_h > 0u64 {
+                    v.row(width: .Fill, height: .fixed(1), align: .Center, justify: .Center) { mut v =>
+                        v.text("working tree clean", foreground: th.ok.foreground, attributes: th.ok.attributes)
+                    }
+                }
+            } else if changes_h > 0u64 {
+                let end: u64 = min_u64(s.git_scroll + changes_h, s.git.rows.len())
+                for slot in s.git_scroll..end {
+                    let selected: bool = s.git_section is .Changes && slot == s.git_sel
+                    draw_git_row(mut v, s.git.rows[slot], selected, th)
+                }
+            }
+            v.divider(foreground: th.border, border: .Single, axis: .Horizontal)
+            draw_git_section_header(mut v, "History", s.git.history.len(), history_active, th)
+            if s.git.history.len() == 0u64 {
+                if history_h > 0u64 {
+                    v.row(width: .Fill, height: .fixed(1), align: .Center, justify: .Center) { mut v =>
+                        v.text("no commits", foreground: th.faint.foreground, attributes: th.faint.attributes)
+                    }
+                }
+            } else if history_h > 0u64 {
+                let end: u64 = min_u64(s.git_history_scroll + history_h, s.git.history.len())
+                for slot in s.git_history_scroll..end {
+                    let selected: bool = s.git_section is .History && slot == s.git_history_sel
+                    draw_git_commit_row(mut v, s.git.history[slot], selected, th)
+                }
+            }
+        } else if s.list_h > 0u64 {
+            if s.git.rows.len() == 0u64 {
+                v.row(width: .Fill, height: .fixed(1), align: .Center, justify: .Center) { mut v =>
+                    v.text("working tree clean", foreground: th.ok.foreground, attributes: th.ok.attributes)
+                }
+            } else {
+                let end: u64 = min_u64(s.git_scroll + s.list_h, s.git.rows.len())
+                for slot in s.git_scroll..end {
+                    draw_git_row(mut v, s.git.rows[slot], slot == s.git_sel, th)
+                }
+            }
+        }
+    }
+}
+
+fn focus_label(focus: Focus) -> str {
+    match focus {
+        .Explorer => "EXPLORER",
+        .Editor => "EDITOR",
+        .Git => "GIT",
+    }
+}
+
+fn draw_status<Msg>(mut v: tui.View<Msg>, s: State, th: tui.Theme) {
+    let in_editor: bool = s.mode is .Panel && s.focus is .Editor && s.editor.loaded
+    let mode_label: str = if s.mode is .Panes {
+        "PANES"
+    } else if in_editor {
+        vim_mode_label(s.editor.vim_mode)
+    } else {
+        focus_label(s.focus)
+    }
+    let focus_name: str = focus_label(s.focus)
+    v.row_keyed("status", width: .Fill, height: .fixed(1), gap: 1, padding: .x(1), background: th.sunken) { mut v =>
+        v.rich { mut v =>
+            v.span("bed", tui.Style { foreground: th.title.foreground, attributes: th.title.attributes })
+            v.span("  ")
+            v.span(mode_label, tui.Style { foreground: th.accent.foreground, attributes: th.accent.attributes | ui.tokens.ATTR_BOLD })
+            if s.mode is .Panes {
+                v.span(" · ")
+                v.span(focus_name, tui.Style { foreground: th.title.foreground, attributes: th.title.attributes })
+            }
+            if in_editor {
+                v.span("  ")
+                let name: str = display_path(s.root, s.editor.buffer.path)
+                v.span(name, tui.Style { foreground: th.text.foreground, attributes: th.text.attributes })
+                if s.editor.buffer.modified {
+                    v.span(" [+]", tui.Style { foreground: th.warn.foreground, attributes: th.warn.attributes })
+                }
+                let row: u64 = s.editor.buffer.cursor_row
+                let col: u64 = s.editor.buffer.cursor_col
+                let line: str = s.editor.buffer.lines[row]
+                let ccol: u64 = std.text.char_count(line[0u64..col]) + 1u64
+                let pos: str = "  ${row + 1u64}:${ccol}"
+                v.span(pos, tui.Style { foreground: th.quiet.foreground, attributes: th.quiet.attributes })
+                if s.editor.diff_active && (s.editor.diff_added > 0u64 || s.editor.diff_deleted > 0u64) {
+                    let add_txt: str = "+${s.editor.diff_added}"
+                    let del_txt: str = "-${s.editor.diff_deleted}"
+                    v.span("  ")
+                    v.span(add_txt, tui.Style { foreground: ui.tokens.PackedColor.hex(0x35bf86u32), attributes: 0u16 })
+                    v.span(" ")
+                    v.span(del_txt, tui.Style { foreground: ui.tokens.PackedColor.hex(0xf22c86u32), attributes: 0u16 })
+                }
+            } else {
+                v.span("  ")
+                v.span(s.root, tui.Style { foreground: th.quiet.foreground, attributes: th.quiet.attributes })
+            }
+        }
+        v.spacer(.Fill, .fixed(1))
+        v.rich { mut v =>
+            if s.git.available {
+                v.span(s.git.branch, tui.Style { foreground: th.accent.foreground, attributes: th.accent.attributes })
+                v.span("  ")
+                let summary: str = "${s.git.rows.len()} changed"
+                v.span(summary, tui.Style { foreground: th.quiet.foreground, attributes: th.quiet.attributes })
+            } else {
+                v.span("no git", tui.Style { foreground: th.quiet.foreground, attributes: th.quiet.attributes })
+            }
+        }
+    }
+}
+
+fn draw_hint<Msg>(mut v: tui.View<Msg>, key: str, label: str, th: tui.Theme) {
+    v.rich { mut v =>
+        v.span(key, tui.Style { foreground: th.accent.foreground, attributes: th.accent.attributes | ui.tokens.ATTR_BOLD })
+        v.span(" ")
+        v.span(label, tui.Style { foreground: th.quiet.foreground, attributes: th.quiet.attributes })
+    }
+}
+
+fn draw_hints<Msg>(mut v: tui.View<Msg>, s: State, th: tui.Theme) {
+    let in_editor: bool = s.mode is .Panel && s.focus is .Editor && s.editor.loaded
+    v.row_keyed("hints", width: .Fill, height: .fixed(1), gap: 2, padding: .x(1), background: th.sunken) { mut v =>
+        if in_editor && s.editor.vim_mode is .Command {
+            let cmdline: str = ":${s.editor.cmd}"
+            v.text(cmdline, foreground: th.text.foreground, attributes: th.text.attributes)
+        } else if s.editor.message.len() > 0u64 {
+            v.text(s.editor.message, foreground: th.warn.foreground, attributes: th.warn.attributes)
+        } else if in_editor {
+            match s.editor.vim_mode {
+                .Insert => {
+                    draw_hint(mut v, "Esc", "normal", th)
+                    draw_hint(mut v, "Enter", "newline", th)
+                    draw_hint(mut v, "Bksp", "delete", th)
+                    draw_hint(mut v, "Tab", "4 spaces", th)
+                },
+                .Visual | .VisualLine => {
+                    draw_hint(mut v, "Esc", "cancel", th)
+                    draw_hint(mut v, "d/c/y", "operate", th)
+                    draw_hint(mut v, "o", "swap", th)
+                    draw_hint(mut v, "gg/G", "top/end", th)
+                },
+                .Normal => {
+                    draw_hint(mut v, "Esc", "panes", th)
+                    draw_hint(mut v, "i/a", "insert", th)
+                    draw_hint(mut v, "v", "visual", th)
+                    draw_hint(mut v, ":", "command", th)
+                    draw_hint(mut v, "u", "undo", th)
+                    draw_hint(mut v, "?", "help", th)
+                },
+                .Command => (),
+            }
+        } else if s.mode is .Panes {
+            draw_hint(mut v, "h/l", "select panel", th)
+            draw_hint(mut v, "j/Enter", "work in panel", th)
+            draw_hint(mut v, "~", "terminal", th)
+            draw_hint(mut v, "?", "help", th)
+            draw_hint(mut v, "q", "quit", th)
+        } else {
+            draw_hint(mut v, "Esc", "panels", th)
+            draw_hint(mut v, "j/k", "move", th)
+            if s.focus is .Git {
+                draw_hint(mut v, "Tab", "changes/history", th)
+            } else {
+                draw_hint(mut v, "h/l", "fold", th)
+            }
+            draw_hint(mut v, "gg/G", "top/end", th)
+            draw_hint(mut v, "r", "refresh", th)
+            draw_hint(mut v, "?", "help", th)
+            draw_hint(mut v, "q", "quit", th)
+        }
+    }
+}
+
+fn draw_help<Msg>(mut v: tui.View<Msg>) {
+    let bg: ui.tokens.PackedColor = ui.tokens.PackedColor.hex(HELIX_HELP_BG)
+    let fg: ui.tokens.PackedColor = ui.tokens.PackedColor.hex(HELIX_HELP_FG)
+    v.overlay(
+        "help",
+        tui.Overlay {
+            anchor: .Center,
+            width: .fixed(56u16),
+            height: .Hug,
+            border: .Rounded,
+            border_color: fg,
+            background: bg,
+            padding: .all(1),
+            trap_focus: false,
+        },
+    ) { mut v =>
+        v.text("blood editor · keys", foreground: fg, bold: true)
+        v.divider(foreground: fg, border: .Single, axis: .Horizontal)
+        v.text("PANES (default)", foreground: fg, bold: true)
+        v.text("h l select   j / Enter open   q quit", foreground: fg)
+        v.text("~ terminal from any non-input mode", foreground: fg)
+        v.text("PANEL", foreground: fg, bold: true)
+        v.text("Esc panes   j k move   h l fold   Enter toggle", foreground: fg)
+        v.text("Git: Tab changes/history   j k move   Enter open", foreground: fg)
+        v.text("g g / G top/end   r refresh   ? help", foreground: fg)
+        v.text("EDITOR (Vim)", foreground: fg, bold: true)
+        v.text("i a I A o O insert   Esc normal   Tab 4 spaces", foreground: fg)
+        v.text("h j k l w b e 0 ^ $ motions (counts work)", foreground: fg)
+        v.text("d c y + motion, dd/cc/yy, x X D C, p P", foreground: fg)
+        v.text("u undo   Ctrl-r redo   v / V visual", foreground: fg)
+        v.text("] c / [ c next / prev git diff hunk", foreground: fg)
+        v.text(":w save   :q close   :wq save+close   :e file", foreground: fg)
+    }
+}
+
+fn min_u64(a: u64, b: u64) -> u64 {
+    if a < b { a } else { b }
+}
+
+/// Draws one complete frame from cached state.
+pub fn draw(mut s: State, mut v: tui.View<Msg>) {
+    let rows: u64 = v.height().to_u64()
+    let list_h: u64 = if rows > 6u64 { rows - 6u64 } else { 0u64 }
+    s.list_h = list_h
+    s.tree_scroll = fit_scroll(s.tree_sel, s.tree_scroll, s.visible.len(), list_h)
+    let (git_changes_h, git_history_h) = git_split_rows(list_h)
+    s.git_scroll = fit_scroll(s.git_sel, s.git_scroll, s.git.rows.len(), git_changes_h)
+    s.git_history_scroll = fit_scroll(
+        s.git_history_sel, s.git_history_scroll, s.git.history.len(), git_history_h,
+    )
+    let total_lines: u64 = if s.editor.loaded && s.editor.buffer.lines.len() > 0u64 {
+        s.editor.buffer.lines.len()
+    } else {
+        1u64
+    }
+    let wrap_cols: u64 = editor_wrap_cols(v.width(), total_lines)
+    s.editor.prepare_view(list_h, wrap_cols)
+    let (term_rows, term_cols) = terminal_content_size(v.width(), v.height())
+    s.terminal.resize_grid(term_rows, term_cols)
+    let th: tui.Theme = v.theme()
+    v.col(width: .Fill, height: .Fill, background: th.base) { mut v =>
+        v.row(width: .Fill, height: .Fill) { mut v =>
+            draw_explorer(mut v, s, th)
+            draw_editor(mut v, s, th)
+            draw_git(mut v, s, th)
+        }
+        draw_status(mut v, s, th)
+        draw_hints(mut v, s, th)
+    }
+    if s.terminal.open {
+        draw_terminal_overlay(mut v, s, th)
+    }
+    if s.show_help {
+        draw_help(mut v)
+    }
+}

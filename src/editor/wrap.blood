@@ -1,0 +1,95 @@
+/// Word wrapping for long editor lines: breaks at whitespace when possible and hard-wraps
+/// oversized words at character boundaries.
+namespace bed
+
+@derive(Copy)
+pub struct WrapSeg {
+    pub start: u64
+    pub end: u64
+}
+
+/// One visible visual row produced by wrapping a logical buffer line.
+@derive(Copy)
+pub struct ViewRow {
+    pub line: u64
+    pub start: u64
+    pub end: u64
+    pub first: bool
+}
+
+fn wrap_char_width(c: std.text.Char) -> u64 {
+    if c == '\t' {
+        4u64
+    } else {
+        std.text.char_width(c)
+    }
+}
+
+/// Splits `line` into contiguous display-width segments of at most `max_cols` cells.
+pub fn wrap_line(line: str, max_cols: u64, mut out: Vec<WrapSeg>) {
+    out.clear()
+    let n: u64 = line.len()
+    let width: u64 = if max_cols < 1u64 { 1u64 } else { max_cols }
+    if n == 0u64 {
+        out.push(WrapSeg { start: 0u64, end: 0u64 })
+        return
+    }
+    let start: u64 = 0u64
+    while start < n {
+        let i: u64 = start
+        let w: u64 = 0u64
+        let last_space: u64 = start
+        let has_space: bool = false
+        while i < n {
+            let dec = std.text.decode_char_bounded(line, i, n)
+            let clen: u64 = if dec.len == 0u64 { 1u64 } else { dec.len }
+            let c: std.text.Char = dec.c
+            let cw: u64 = wrap_char_width(c)
+            let is_ws: bool = c == ' ' || c == '\t'
+            if w + cw > width && i > start {
+                if is_ws && w >= width {
+                    i += clen
+                    last_space = i
+                    has_space = true
+                }
+                break
+            }
+            w += cw
+            i += clen
+            if is_ws {
+                last_space = i
+                has_space = true
+            }
+        }
+        let end: u64 = if i >= n {
+            n
+        } else if has_space && last_space > start {
+            last_space
+        } else if i > start {
+            i
+        } else {
+            let dec = std.text.decode_char_bounded(line, start, n)
+            let clen: u64 = if dec.len == 0u64 { 1u64 } else { dec.len }
+            start + clen
+        }
+        let safe_end: u64 = if end <= start { n } else { end }
+        out.push(WrapSeg { start: start, end: safe_end })
+        start = safe_end
+    }
+}
+
+/// Index of the wrap segment containing `cursor_col`; boundaries belong to the next segment
+/// except at end-of-line.
+pub fn find_cursor_seg(segs: [WrapSeg], cursor_col: u64) -> u64 {
+    let n: u64 = segs.len()
+    if n == 0u64 {
+        return 0u64
+    }
+    for i in 0..n {
+        let sg: WrapSeg = segs[i]
+        if cursor_col < sg.end || (i + 1u64 == n && cursor_col <= sg.end) {
+            return i
+        }
+    }
+    n - 1u64
+}

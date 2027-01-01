@@ -1,0 +1,441 @@
+/// Application state and cached view-model for blood editor.
+///
+/// Stage 1: project explorer, editor placeholder, Git status panel. State transitions are pure
+/// in-memory operations except explicit `State.open` and `State.refresh` calls.
+namespace bed
+
+@derive(Copy)
+pub enum Focus {
+    Explorer
+    Editor
+    Git
+}
+
+/// Interaction mode: `Panes` selects a panel with h/l and Enter; `Panel` works inside it.
+@derive(Copy)
+pub enum Mode {
+    Panes
+    Panel
+}
+
+/// Active list inside the split Git panel.
+@derive(Copy)
+pub enum GitSection {
+    Changes
+    History
+}
+
+/// Message type for the TUI runtime. Stage 1 is keyboard-driven and emits no widget messages.
+@derive(Copy)
+pub enum Msg {
+    Noop
+}
+
+pub struct State {
+    pub root: str
+    pub nodes: Vec<Node>
+    pub truncated: bool
+    pub collapsed: std.Set<str>
+    pub visible: Vec<u64>
+    pub tree_sel: u64
+    pub tree_scroll: u64
+    pub git: GitInfo
+    pub git_sel: u64
+    pub git_scroll: u64
+    pub git_history_sel: u64
+    pub git_history_scroll: u64
+    pub git_section: GitSection
+    pub focus: Focus
+    pub mode: Mode
+    pub show_help: bool
+    pub pending_g: bool
+    pub list_h: u64
+    pub editor: EditorState
+    pub terminal: TerminalPane
+}
+
+/// Opens the project at `root_arg`, resolving it against the current directory.
+pub fn State.open(root_arg: str) -> State needs { std.sys.Fs } {
+    let root: str = try {
+        std.path.resolve(root_arg)?
+    } catch {
+        std.sys.IoError { .. } => root_arg.clone()
+    }
+    let tree: TreeData = load_tree(root)
+    let collapsed: std.Set<str> = std.Set.new()
+    let visible: Vec<u64> = rebuild_visible(tree.nodes, collapsed)
+    let git: GitInfo = load_git(root) ?? unavailable()
+    State {
+        root: root,
+        nodes: tree.nodes,
+        truncated: tree.truncated,
+        collapsed: collapsed,
+        visible: visible,
+        tree_sel: 0u64,
+        tree_scroll: 0u64,
+        git: git,
+        git_sel: 0u64,
+        git_scroll: 0u64,
+        git_history_sel: 0u64,
+        git_history_scroll: 0u64,
+        git_section: .Changes,
+        focus: .Explorer,
+        mode: .Panes,
+        show_help: false,
+        pending_g: false,
+        list_h: 20u64,
+        editor: EditorState.new(),
+        terminal: TerminalPane.new(),
+    }
+}
+
+/// Visible row capacities of the split Git panel: changes on top, history below.
+pub fn git_split_rows(list_h: u64) -> (u64, u64) {
+    if list_h < 3u64 {
+        return (list_h, 0u64)
+    }
+    let avail: u64 = list_h - 3u64
+    let top: u64 = avail / 2u64
+    (top, avail - top)
+}
+
+/// Opens the selected Explorer/Git file in the editor, or toggles an Explorer directory.
+/// If the file is already shown as a preview, Enter just pins and focuses it.
+pub fn State.activate_selected(mut s: State) needs { std.sys.Fs } {
+    if s.focus is .Git {
+        if !(s.git_section is .Changes) || s.git_sel >= s.git.rows.len() {
+            return
+        }
+        let rel: str = s.git.rows[s.git_sel].path.clone()
+        let full: str = std.path.join(s.root, rel)
+        match s.editor.open_path(full) {
+            .Some(msg) => {
+                s.editor.message = msg
+            },
+            .None => {
+                load_git_base(mut s.editor, s.root)
+                s.focus = .Editor
+                s.mode = .Panel
+                s.pending_g = false
+            },
+        }
+        return
+    }
+    if !(s.focus is .Explorer) || s.tree_sel >= s.visible.len() {
+        return
+    }
+    let node: Node = s.nodes[s.visible[s.tree_sel]]
+    if node.is_dir {
+        s.toggle_selected()
+        return
+    }
+    let full: str = std.path.join(s.root, node.path)
+    match s.editor.open_path(full) {
+        .Some(msg) => {
+            s.editor.message = msg
+        },
+        .None => {
+            load_git_base(mut s.editor, s.root)
+            s.focus = .Editor
+            s.mode = .Panel
+            s.pending_g = false
+        },
+    }
+}
+
+/// While browsing files in Explorer or Git, previews the selected file in the editor pane.
+pub fn State.sync_preview(mut s: State) needs { std.sys.Fs } {
+    if !(s.mode is .Panel) {
+        return
+    }
+    if s.focus is .Explorer {
+        if s.tree_sel >= s.visible.len() {
+            return
+        }
+        let node: Node = s.nodes[s.visible[s.tree_sel]]
+        if node.is_dir {
+            return
+        }
+        let full: str = std.path.join(s.root, node.path)
+        match s.editor.open_preview(full) {
+            .Some(msg) => {
+                s.editor.message = msg
+            },
+            .None => {
+                load_git_base(mut s.editor, s.root)
+            },
+        }
+        return
+    }
+    if s.focus is .Git {
+        if !(s.git_section is .Changes) || s.git_sel >= s.git.rows.len() {
+            return
+        }
+        let rel: str = s.git.rows[s.git_sel].path.clone()
+        let full: str = std.path.join(s.root, rel)
+        match s.editor.open_preview(full) {
+            .Some(msg) => {
+                s.editor.message = msg
+            },
+            .None => {
+                load_git_base(mut s.editor, s.root)
+            },
+        }
+    }
+}
+
+/// Reloads the project tree and Git status while keeping fold state and selection sensible.
+pub fn State.refresh(mut s: State) needs { std.sys.Fs } {
+    let tree: TreeData = load_tree(s.root)
+    s.nodes = tree.nodes
+    s.truncated = tree.truncated
+    s.visible = rebuild_visible(s.nodes, s.collapsed)
+    let tn = s.visible.len()
+    if tn == 0u64 {
+        s.tree_sel = 0u64
+    } else if s.tree_sel >= tn {
+        s.tree_sel = tn - 1u64
+    }
+    s.tree_scroll = fit_scroll(s.tree_sel, s.tree_scroll, tn, s.list_h)
+
+    s.git = load_git(s.root) ?? unavailable()
+    let (changes_h, history_h) = git_split_rows(s.list_h)
+    let gn = s.git.rows.len()
+    if gn == 0u64 {
+        s.git_sel = 0u64
+    } else if s.git_sel >= gn {
+        s.git_sel = gn - 1u64
+    }
+    s.git_scroll = fit_scroll(s.git_sel, s.git_scroll, gn, changes_h)
+    let hn = s.git.history.len()
+    if hn == 0u64 {
+        s.git_history_sel = 0u64
+    } else if s.git_history_sel >= hn {
+        s.git_history_sel = hn - 1u64
+    }
+    s.git_history_scroll = fit_scroll(s.git_history_sel, s.git_history_scroll, hn, history_h)
+}
+
+/// Switches the Git panel between its Changes and History sections.
+pub fn State.toggle_git_section(mut s: State) {
+    if !(s.focus is .Git) {
+        return
+    }
+    s.git_section = match s.git_section {
+        .Changes => .History,
+        .History => .Changes,
+    }
+    s.pending_g = false
+    let (changes_h, history_h) = git_split_rows(s.list_h)
+    if s.git_section is .History {
+        s.git_history_scroll = fit_scroll(
+            s.git_history_sel, s.git_history_scroll, s.git.history.len(), history_h,
+        )
+    } else {
+        s.git_scroll = fit_scroll(s.git_sel, s.git_scroll, s.git.rows.len(), changes_h)
+    }
+}
+
+/// Path of the selected explorer node, or an empty string when the tree is empty.
+pub fn State.selected_path(s: State) -> str {
+    if s.tree_sel < s.visible.len() {
+        s.nodes[s.visible[s.tree_sel]].path.clone()
+    } else {
+        ""
+    }
+}
+
+/// Whether `path` is currently folded in the explorer.
+pub fn State.is_collapsed(s: State, path: str) -> bool {
+    s.collapsed.contains_str(path)
+}
+
+pub fn State.move_selection(mut s: State, down: bool) {
+    match s.focus {
+        .Explorer => {
+            let n = s.visible.len()
+            if n == 0u64 {
+                return
+            }
+            if down {
+                if s.tree_sel + 1u64 < n {
+                    s.tree_sel += 1u64
+                }
+            } else if s.tree_sel > 0u64 {
+                s.tree_sel -= 1u64
+            }
+            s.tree_scroll = fit_scroll(s.tree_sel, s.tree_scroll, n, s.list_h)
+        },
+        .Git => {
+            let (changes_h, history_h) = git_split_rows(s.list_h)
+            if s.git_section is .History {
+                let n = s.git.history.len()
+                if n == 0u64 {
+                    return
+                }
+                if down {
+                    if s.git_history_sel + 1u64 < n {
+                        s.git_history_sel += 1u64
+                    }
+                } else if s.git_history_sel > 0u64 {
+                    s.git_history_sel -= 1u64
+                }
+                s.git_history_scroll = fit_scroll(
+                    s.git_history_sel, s.git_history_scroll, n, history_h,
+                )
+            } else {
+                let n = s.git.rows.len()
+                if n == 0u64 {
+                    return
+                }
+                if down {
+                    if s.git_sel + 1u64 < n {
+                        s.git_sel += 1u64
+                    }
+                } else if s.git_sel > 0u64 {
+                    s.git_sel -= 1u64
+                }
+                s.git_scroll = fit_scroll(s.git_sel, s.git_scroll, n, changes_h)
+            }
+        },
+        .Editor => (),
+    }
+}
+
+pub fn State.jump_bottom(mut s: State) {
+    match s.focus {
+        .Explorer => {
+            let n = s.visible.len()
+            if n > 0u64 {
+                s.tree_sel = n - 1u64
+                s.tree_scroll = fit_scroll(s.tree_sel, s.tree_scroll, n, s.list_h)
+            }
+        },
+        .Git => {
+            let (changes_h, history_h) = git_split_rows(s.list_h)
+            if s.git_section is .History {
+                let n = s.git.history.len()
+                if n > 0u64 {
+                    s.git_history_sel = n - 1u64
+                    s.git_history_scroll = fit_scroll(
+                        s.git_history_sel, s.git_history_scroll, n, history_h,
+                    )
+                }
+            } else {
+                let n = s.git.rows.len()
+                if n > 0u64 {
+                    s.git_sel = n - 1u64
+                    s.git_scroll = fit_scroll(s.git_sel, s.git_scroll, n, changes_h)
+                }
+            }
+        },
+        .Editor => (),
+    }
+}
+
+pub fn State.jump_top(mut s: State) {
+    match s.focus {
+        .Explorer => {
+            s.tree_sel = 0u64
+            s.tree_scroll = 0u64
+        },
+        .Git => {
+            if s.git_section is .History {
+                s.git_history_sel = 0u64
+                s.git_history_scroll = 0u64
+            } else {
+                s.git_sel = 0u64
+                s.git_scroll = 0u64
+            }
+        },
+        .Editor => (),
+    }
+}
+
+/// Moves the pane cursor one panel left (clamped at Explorer).
+pub fn State.focus_left(mut s: State) {
+    s.focus = match s.focus {
+        .Explorer => .Explorer,
+        .Editor => .Explorer,
+        .Git => .Editor,
+    }
+}
+
+/// Moves the pane cursor one panel right (clamped at Git).
+pub fn State.focus_right(mut s: State) {
+    s.focus = match s.focus {
+        .Explorer => .Editor,
+        .Editor => .Git,
+        .Git => .Git,
+    }
+}
+
+/// Commits the selected panel and switches to panel interaction mode.
+pub fn State.enter_panel(mut s: State) {
+    s.mode = .Panel
+    s.pending_g = false
+}
+
+/// Returns from panel interaction mode to panel selection mode.
+pub fn State.leave_panel(mut s: State) {
+    s.mode = .Panes
+    s.pending_g = false
+}
+
+/// Applies a fold toggle to the selected directory and refreshes derived visibility.
+pub fn State.toggle_selected(mut s: State) {
+    if !(s.focus is .Explorer) || s.tree_sel >= s.visible.len() {
+        return
+    }
+    let node: Node = s.nodes[s.visible[s.tree_sel]]
+    if !node.is_dir {
+        return
+    }
+    toggle_collapsed(mut s.collapsed, node.path)
+    s.visible = rebuild_visible(s.nodes, s.collapsed)
+    let n = s.visible.len()
+    if n == 0u64 {
+        s.tree_sel = 0u64
+    } else if s.tree_sel >= n {
+        s.tree_sel = n - 1u64
+    }
+    s.tree_scroll = fit_scroll(s.tree_sel, s.tree_scroll, n, s.list_h)
+}
+
+pub fn State.collapse_or_parent(mut s: State) {
+    if !(s.focus is .Explorer) || s.tree_sel >= s.visible.len() {
+        return
+    }
+    let cur: Node = s.nodes[s.visible[s.tree_sel]]
+    if cur.is_dir && !s.collapsed.contains_str(cur.path) {
+        s.toggle_selected()
+        return
+    }
+    // Jump to the nearest visible ancestor directory.
+    let i: u64 = s.tree_sel
+    while i > 0u64 {
+        i -= 1u64
+        let cand: Node = s.nodes[s.visible[i]]
+        if cand.is_dir && cand.depth < cur.depth {
+            s.tree_sel = i
+            s.tree_scroll = fit_scroll(s.tree_sel, s.tree_scroll, s.visible.len(), s.list_h)
+            return
+        }
+    }
+}
+
+pub fn State.expand_or_child(mut s: State) {
+    if !(s.focus is .Explorer) || s.tree_sel >= s.visible.len() {
+        return
+    }
+    let cur: Node = s.nodes[s.visible[s.tree_sel]]
+    if !cur.is_dir {
+        return
+    }
+    if s.collapsed.contains_str(cur.path) {
+        s.toggle_selected()
+    } else if s.tree_sel + 1u64 < s.visible.len() {
+        s.tree_sel += 1u64
+        s.tree_scroll = fit_scroll(s.tree_sel, s.tree_scroll, s.visible.len(), s.list_h)
+    }
+}

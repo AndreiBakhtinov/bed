@@ -1,0 +1,33 @@
+/// Read-only Git commit history snapshot for the lower half of the Git panel.
+namespace bed
+
+/// Maximum commits loaded into the cached history list.
+pub const GIT_HISTORY_LIMIT: u64 = 200u64
+
+/// One rendered commit row (`short-oid summary`), cached for allocation-free drawing.
+pub struct GitCommit {
+    pub hash: str
+    pub summary: str
+}
+
+/// Walks commits reachable from `HEAD` newest-first; an unborn `HEAD` yields an empty list.
+pub fn history_for_repo(repo: git.Repo) -> Vec<GitCommit> needs { std.sys.Fs } fails { git.Error, std.sys.IoError } {
+    let head: Option<git.Oid> = git.refs.resolve_head(repo)?
+    let .Some(oid) = head else {
+        return Vec.new()
+    }
+    let store: git.object.Store = git.object.Store.open(repo)?
+    let walk: git.rev.Walk = git.rev.Walk.new(git.rev.WalkOptions {
+        max_count: GIT_HISTORY_LIMIT,
+    })
+    walk.push(oid)
+    let entries: Vec<git.rev.Entry> = walk.walk(mut store)?
+    let out: Vec<GitCommit> = Vec.with_capacity(entries.len())
+    for e in entries {
+        out.push(GitCommit {
+            hash: git.Oid.short_hex(e.oid, 7u64),
+            summary: e.commit.summary.clone(),
+        })
+    }
+    out
+}

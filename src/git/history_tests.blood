@@ -1,0 +1,88 @@
+/// Git history cache tests using a minimal loose-object repository fixture.
+namespace bed
+
+const TEST_EMPTY_TREE: str = "4b825dc642cb6eb9a060e54bf8d69288fbee4904"
+
+fn write_loose_object(
+    git_dir: str, kind: str, payload: str,
+) -> str needs { std.sys.Fs } fails { std.sys.IoError } {
+    let raw: Vec<u8> = std.bytes.of_str("${kind} ${payload.len}\0")
+    let body: Vec<u8> = std.bytes.of_str(payload)
+    raw.push_bytes(body.view_of())
+    let sum: [u8; 20] = std.crypto.sha1(raw.view_of())
+    let hex: str = std.enc.hex_str(sum)
+    let shard: str = std.path.join(std.path.join(git_dir, "objects"), hex[0u64..2u64].clone())
+    std.sys.Fs.make_dir_all(shard)?
+    let compressed: Vec<u8> = std.compress.deflate.deflate_zlib(raw.view_of())
+    std.sys.Fs.write(std.path.join(shard, hex[2u64..hex.len()].clone()), compressed)?
+    hex
+}
+
+fn init_test_repo(root: str) -> str needs { std.sys.Fs } fails { std.sys.IoError } {
+    let git_dir: str = std.path.join(root, ".git")
+    std.sys.Fs.make_dir_all(std.path.join(git_dir, "objects/pack"))?
+    std.sys.Fs.make_dir_all(std.path.join(git_dir, "refs/heads"))?
+    std.sys.write_text(std.path.join(git_dir, "HEAD"), "ref: refs/heads/main\n")?
+    git_dir
+}
+
+fn write_test_commit(
+    git_dir: str, parent: Option<str>, summary: str, ts: u64,
+) -> str needs { std.sys.Fs } fails { std.sys.IoError } {
+    let parent_line: str = match parent {
+        .Some(p) => "parent ${p}\n",
+        .None => "",
+    }
+    let payload: str = "tree ${TEST_EMPTY_TREE}\n${parent_line}author Test <t@example.com> ${ts} +0000\ncommitter Test <t@example.com> ${ts} +0000\n\n${summary}\n"
+    write_loose_object(git_dir, "commit", payload)?
+}
+
+test "history_for_repo lists commits newest-first from HEAD" {
+    provide { std.sys.SystemEnv, std.sys.SystemFs } {
+        let td: std.r#test.TempDir = std.r#test.TempDir.with_prefix("bed-history")?
+        defer std.r#test.TempDir.close_quiet(move td)
+        let root: str = std.r#test.TempDir.path(td)
+        let git_dir: str = init_test_repo(root)?
+
+        let first: str = write_test_commit(git_dir, .None, "first commit", 1700000000u64)?
+        let second: str = write_test_commit(git_dir, .Some(first.clone()), "second commit", 1700000100u64)?
+        std.sys.write_text(
+            std.path.join(git_dir, "refs/heads/main"), "${second}\n",
+        )?
+
+        let repo: git.Repo = git.open(root)?
+        let history: Vec<GitCommit> = history_for_repo(repo)?
+        assert history.len() == 2u64
+        assert history[0].summary == "second commit"
+        assert history[1].summary == "first commit"
+        assert history[0].hash == second[0u64..7u64]
+        assert history[1].hash == first[0u64..7u64]
+    }
+}
+
+test "history_for_repo is empty for an unborn repository" {
+    provide { std.sys.SystemEnv, std.sys.SystemFs } {
+        let td: std.r#test.TempDir = std.r#test.TempDir.with_prefix("bed-unborn")?
+        defer std.r#test.TempDir.close_quiet(move td)
+        let root: str = std.r#test.TempDir.path(td)
+        let _ = init_test_repo(root)?
+        let repo: git.Repo = git.open(root)?
+        let history: Vec<GitCommit> = history_for_repo(repo)?
+        assert history.len() == 0u64
+    }
+}
+
+test "git split rows reserve headers and divider" {
+    let (c18, h18) = git_split_rows(18u64)
+    assert c18 == 7u64
+    assert h18 == 8u64
+    let (c3, h3) = git_split_rows(3u64)
+    assert c3 == 0u64
+    assert h3 == 0u64
+    let (c2, h2) = git_split_rows(2u64)
+    assert c2 == 2u64
+    assert h2 == 0u64
+    let (c1, h1) = git_split_rows(0u64)
+    assert c1 == 0u64
+    assert h1 == 0u64
+}

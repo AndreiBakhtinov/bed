@@ -1,0 +1,129 @@
+/// Markdown highlighter tests: coverage invariants, inline styles, fences and frontmatter.
+namespace bed
+
+fn md_verify_cov(line: str, spans: [HiSpan]) {
+    if line.len() == 0u64 {
+        assert spans.len() == 0u64
+        return
+    }
+    assert spans.len() > 0u64
+    let cur: u64 = 0u64
+    for sp in spans {
+        assert sp.start == cur
+        assert sp.end > sp.start
+        assert sp.end <= line.len()
+        cur = sp.end
+    }
+    assert cur == line.len()
+}
+
+fn md_line(line: str, row: u64, mut hl: HighlightState) -> Vec<HiSpan> {
+    let src = ""
+    for _ in 0..row {
+        src.push("\n")
+    }
+    src.push(line)
+    let b: Buffer = Buffer.from_text("/project/a.md", src)
+    let spans: Vec<HiSpan> = Vec.new()
+    HighlightState.collect_line(mut hl, b, row, mut spans)
+    md_verify_cov(line, spans.view_of())
+    spans
+}
+
+test "markdown heading and inline styles cover the line" {
+    let hl: HighlightState = HighlightState.new("README.md")
+    let b: Buffer = Buffer.from_text("/project/a.md", "# Title\n")
+    let spans: Vec<HiSpan> = Vec.new()
+    HighlightState.collect_line(mut hl, b, 0u64, mut spans)
+    md_verify_cov("# Title", spans.view_of())
+    assert spans[0].fg == ui.tokens.PackedColor.hex(0xdbbfefu32)
+    assert (spans[0].attrs & ui.tokens.ATTR_BOLD) != 0u16
+
+    let inline: str = "Some **bold** and *it* and `code` and [link](url) and ~~del~~"
+    let hl2: HighlightState = HighlightState.new("a.md")
+    let spans2: Vec<HiSpan> = md_line(inline, 0u64, mut hl2)
+    let bold: bool = false
+    let italic: bool = false
+    let code: bool = false
+    let link_url: bool = false
+    let strike: bool = false
+    for sp in spans2 {
+        if (sp.attrs & ui.tokens.ATTR_BOLD) != 0u16 && sp.fg == ui.tokens.PackedColor.hex(0xffffffffu32) { bold = true }
+        if (sp.attrs & ui.tokens.ATTR_ITALIC) != 0u16 { italic = true }
+        if sp.fg == ui.tokens.PackedColor.hex(0xeccdbau32) { code = true }
+        if sp.fg == ui.tokens.PackedColor.hex(0xccccccu32) && (sp.attrs & ui.tokens.ATTR_UNDERLINE) != 0u16 { link_url = true }
+        if (sp.attrs & ui.tokens.ATTR_STRIKE) != 0u16 { strike = true }
+    }
+    assert bold
+    assert italic
+    assert code
+    assert link_url
+    assert strike
+}
+
+test "markdown lists, tasks, quotes and rules" {
+    let hl: HighlightState = HighlightState.new("a.md")
+    let item: Vec<HiSpan> = md_line("- item", 1u64, mut hl)
+    assert item[0].fg == ui.tokens.PackedColor.hex(0xefba5du32)
+
+    let hl2: HighlightState = HighlightState.new("a.md")
+    let task: Vec<HiSpan> = md_line("- [x] done", 1u64, mut hl2)
+    let done: bool = false
+    for sp in task {
+        if sp.fg == ui.tokens.PackedColor.hex(0x9ff28fu32) { done = true }
+    }
+    assert done
+
+    let hl3: HighlightState = HighlightState.new("a.md")
+    let quote: Vec<HiSpan> = md_line("> quote", 1u64, mut hl3)
+    assert quote[0].fg == ui.tokens.PackedColor.hex(0x697c81u32)
+
+    let hl4: HighlightState = HighlightState.new("a.md")
+    let rule: Vec<HiSpan> = md_line("***", 1u64, mut hl4)
+    assert rule[0].fg == ui.tokens.PackedColor.hex(0x5a5977u32)
+}
+
+test "markdown fenced code uses embedded syntax and resumes text after close" {
+    let text: str = "```blood\nlet x = 1\n```\n# after\n"
+    let b: Buffer = Buffer.from_text("/project/a.md", text)
+    let hl: HighlightState = HighlightState.new("README.md")
+    assert hl.kind is .Markdown
+    let spans: Vec<HiSpan> = Vec.new()
+
+    HighlightState.collect_line(mut hl, b, 0u64, mut spans)
+    md_verify_cov("```blood", spans.view_of())
+    assert spans[0].fg == ui.tokens.PackedColor.hex(0x697c81u32)
+
+    HighlightState.collect_line(mut hl, b, 1u64, mut spans)
+    md_verify_cov("let x = 1", spans.view_of())
+    let kw: bool = false
+    for sp in spans {
+        if sp.fg == ui.tokens.PackedColor.hex(0xdbbfefu32) { kw = true }
+    }
+    assert kw
+
+    HighlightState.collect_line(mut hl, b, 2u64, mut spans)
+    md_verify_cov("```", spans.view_of())
+    assert spans[0].fg == ui.tokens.PackedColor.hex(0x697c81u32)
+
+    HighlightState.collect_line(mut hl, b, 3u64, mut spans)
+    md_verify_cov("# after", spans.view_of())
+    assert spans[0].fg == ui.tokens.PackedColor.hex(0xdbbfefu32)
+}
+
+test "markdown frontmatter is highlighted then closed" {
+    let text: str = "---\ntitle: Hello\n---\n# Heading\n"
+    let b: Buffer = Buffer.from_text("/project/a.md", text)
+    let hl: HighlightState = HighlightState.new("a.md")
+    let spans: Vec<HiSpan> = Vec.new()
+    HighlightState.collect_line(mut hl, b, 0u64, mut spans)
+    md_verify_cov("---", spans.view_of())
+    HighlightState.collect_line(mut hl, b, 1u64, mut spans)
+    md_verify_cov("title: Hello", spans.view_of())
+    HighlightState.collect_line(mut hl, b, 2u64, mut spans)
+    md_verify_cov("---", spans.view_of())
+    HighlightState.collect_line(mut hl, b, 3u64, mut spans)
+    md_verify_cov("# Heading", spans.view_of())
+    assert spans[0].fg == ui.tokens.PackedColor.hex(0xdbbfefu32)
+    assert (spans[0].attrs & ui.tokens.ATTR_BOLD) != 0u16
+}

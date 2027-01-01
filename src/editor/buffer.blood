@@ -1,0 +1,860 @@
+/// Text buffer for the editor: lines, cursor, edits, undo/redo and file I/O.
+///
+/// Pure document model with no TUI knowledge; all edits are recorded as line-slice undo steps
+/// so changed regions (not the whole file) are retained.
+namespace bed
+
+pub struct UndoStep {
+    pub row: u64
+    pub old_lines: Vec<str>
+    pub new_lines: Vec<str>
+    pub old_row: u64
+    pub old_col: u64
+    pub new_row: u64
+    pub new_col: u64
+    pub old_trailing: bool
+    pub new_trailing: bool
+}
+
+pub struct Buffer {
+    pub path: str
+    pub lines: Vec<str>
+    pub trailing_newline: bool
+    pub modified: bool
+    pub cursor_row: u64
+    pub cursor_col: u64
+    pub edit_epoch: u64
+    pub dirty_from: u64
+    pub undo: Vec<UndoStep>
+    pub redo: Vec<UndoStep>
+    pub register: str
+    pub register_linewise: bool
+}
+
+/// A (row, byte column) position; columns always sit on UTF-8 character boundaries.
+@derive(Copy)
+pub struct Pos {
+    pub row: u64
+    pub col: u64
+}
+
+@inline
+pub fn Buffer.empty() -> Buffer {
+    let lines: Vec<str> = [""]
+    Buffer {
+        path: "",
+        lines: lines,
+        trailing_newline: false,
+        modified: false,
+        cursor_row: 0u64,
+        cursor_col: 0u64,
+        edit_epoch: 0u64,
+        dirty_from: 0u64,
+        undo: Vec.new(),
+        redo: Vec.new(),
+        register: "",
+        register_linewise: false,
+    }
+}
+
+fn vec_insert_line(mut lines: Vec<str>, at: u64, line: str) {
+    let res: Result<bool, std.NotFound> = try {
+        lines.insert(at, line.clone())?
+        true
+    }
+    match res {
+        .Ok(_) => (),
+        .Err(std.NotFound { .. }) => (),
+    }
+}
+
+fn vec_remove_line(mut lines: Vec<str>, at: u64) -> str {
+    let res: Result<str, std.NotFound> = try { lines.remove(at)? }
+    res.ok() ?? ""
+}
+
+fn split_text(text: str) -> (Vec<str>, bool) {
+    let trailing: bool = text.len() > 0u64 && text.byte(text.len() - 1u64) == '\n'
+    let body_len: u64 = if trailing { text.len() - 1u64 } else { text.len() }
+    let lines: Vec<str> = Vec.new()
+    let start: u64 = 0u64
+    for i in 0..body_len {
+        if text.byte(i) == '\n' {
+            lines.push(text[start..i].clone())
+            start = i + 1u64
+        }
+    }
+    lines.push(text[start..body_len].clone())
+    (lines, trailing)
+}
+
+pub fn Buffer.from_text(path: str, text: str) -> Buffer {
+    let (lines, trailing) = split_text(text)
+    let buf: Buffer = Buffer.empty()
+    buf.path = path.clone()
+    buf.lines = lines
+    buf.trailing_newline = trailing
+    buf.dirty_from = 0u64
+    buf.edit_epoch = 1u64
+    buf
+}
+
+pub fn Buffer.open(path: str) -> Buffer needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed } {
+    let text: str = std.sys.Fs.read_text(path)?
+    Buffer.from_text(path, text)
+}
+
+pub fn Buffer.render_text(b: Buffer) -> str {
+    let out = ""
+    for i in 0..b.lines.len() {
+        if i > 0u64 {
+            out.push("\n")
+        }
+        out.push(b.lines[i])
+    }
+    if b.trailing_newline {
+        out.push("\n")
+    }
+    out
+}
+
+/// Writes the buffer to its path; returns a message on failure, or `.None` on success.
+pub fn Buffer.save(mut b: Buffer) -> Option<str> needs { std.sys.Fs } {
+    if b.path.len() == 0u64 {
+        return .Some("no file name")
+    }
+    let text: str = Buffer.render_text(b)
+    let failed: bool = try {
+        std.sys.write_text(b.path, text)?
+        false
+    } catch {
+        std.sys.IoError { .. } => true
+    }
+    if failed {
+        return .Some("write failed")
+    }
+    b.modified = false
+    .None
+}
+
+pub fn Buffer.char_len(c: std.text.Char) -> u64 {
+    if c < 0x80u32 { 1u64 }
+    else if c < 0x800u32 { 2u64 }
+    else if c < 0x10000u32 { 3u64 }
+    else { 4u64 }
+}
+
+pub fn Buffer.prev_boundary(line: str, col: u64) -> u64 {
+    if col == 0u64 {
+        0u64
+    } else {
+        std.text.char_start_before(line, col)
+    }
+}
+
+pub fn Buffer.next_boundary(line: str, col: u64) -> u64 {
+    if col >= line.len() {
+        line.len()
+    } else {
+        let dec = std.text.decode_char_bounded(line, col, line.len())
+        if dec.len == 0u64 { line.len() } else { col + dec.len }
+    }
+}
+
+pub fn Buffer.first_nonblank(line: str) -> u64 {
+    let i: u64 = 0u64
+    while i < line.len() {
+        let c: u8 = line.byte(i)
+        if c == ' ' || c == '\t' {
+            i += 1u64
+        } else {
+            break
+        }
+    }
+    i
+}
+
+pub fn Buffer.last_char_start(line: str) -> u64 {
+    if line.len() == 0u64 {
+        0u64
+    } else {
+        std.text.char_start_before(line, line.len())
+    }
+}
+
+pub fn Buffer.char_class_at(line: str, col: u64) -> u8 {
+    if col >= line.len() {
+        return 0u8
+    }
+    let dec = std.text.decode_char_bounded(line, col, line.len())
+    let c: std.text.Char = dec.c
+    if std.text.is_whitespace(c) {
+        0u8
+    } else if std.text.is_alphanumeric(c) || c == '_' {
+        1u8
+    } else {
+        2u8
+    }
+}
+
+pub fn Buffer.clamp_normal(mut b: Buffer) {
+    if b.lines.len() == 0u64 {
+        b.lines.push("")
+    }
+    let last: u64 = b.lines.len() - 1u64
+    if b.cursor_row > last {
+        b.cursor_row = last
+    }
+    let line: str = b.lines[b.cursor_row]
+    let max_col: u64 = Buffer.last_char_start(line)
+    if b.cursor_col > max_col {
+        b.cursor_col = max_col
+    }
+    if b.cursor_col < line.len() && !std.text.is_char_boundary(line, b.cursor_col) {
+        b.cursor_col = std.text.floor_char_boundary(line, b.cursor_col)
+    }
+}
+
+pub fn Buffer.clamp_insert(mut b: Buffer) {
+    if b.lines.len() == 0u64 {
+        b.lines.push("")
+    }
+    let last: u64 = b.lines.len() - 1u64
+    if b.cursor_row > last {
+        b.cursor_row = last
+    }
+    let line: str = b.lines[b.cursor_row]
+    if b.cursor_col > line.len() {
+        b.cursor_col = line.len()
+    }
+    if b.cursor_col < line.len() && !std.text.is_char_boundary(line, b.cursor_col) {
+        b.cursor_col = std.text.floor_char_boundary(line, b.cursor_col)
+    }
+}
+
+pub fn Buffer.set_cursor(mut b: Buffer, row: u64, col: u64) {
+    b.cursor_row = row
+    b.cursor_col = col
+    Buffer.clamp_insert(mut b)
+}
+
+pub fn Buffer.move_left(mut b: Buffer) {
+    let line: str = b.lines[b.cursor_row]
+    if b.cursor_col > 0u64 {
+        b.cursor_col = Buffer.prev_boundary(line, b.cursor_col)
+    } else if b.cursor_row > 0u64 {
+        b.cursor_row -= 1u64
+        b.cursor_col = Buffer.last_char_start(b.lines[b.cursor_row])
+    }
+}
+
+pub fn Buffer.move_right(mut b: Buffer) {
+    let line: str = b.lines[b.cursor_row]
+    let max_col: u64 = Buffer.last_char_start(line)
+    if b.cursor_col < max_col {
+        let nxt = Buffer.next_boundary(line, b.cursor_col)
+        b.cursor_col = if nxt > max_col { max_col } else { nxt }
+    } else if b.cursor_row + 1u64 < b.lines.len() {
+        b.cursor_row += 1u64
+        b.cursor_col = 0u64
+    }
+}
+
+pub fn Buffer.move_up(mut b: Buffer) {
+    if b.cursor_row > 0u64 {
+        b.cursor_row -= 1u64
+        Buffer.clamp_normal(mut b)
+    }
+}
+
+pub fn Buffer.move_down(mut b: Buffer) {
+    if b.cursor_row + 1u64 < b.lines.len() {
+        b.cursor_row += 1u64
+        Buffer.clamp_normal(mut b)
+    }
+}
+
+pub fn Buffer.move_home(mut b: Buffer) {
+    b.cursor_col = 0u64
+}
+
+pub fn Buffer.move_first_nonblank(mut b: Buffer) {
+    let line: str = b.lines[b.cursor_row]
+    let col: u64 = Buffer.first_nonblank(line)
+    let max_col: u64 = Buffer.last_char_start(line)
+    b.cursor_col = if col > max_col { max_col } else { col }
+}
+
+pub fn Buffer.move_end(mut b: Buffer) {
+    let line: str = b.lines[b.cursor_row]
+    b.cursor_col = Buffer.last_char_start(line)
+}
+
+fn prev_pos(lines: [str], row: u64, col: u64) -> Option<Pos> {
+    if col > 0u64 {
+        let line: str = lines[row]
+        .Some(Pos { row: row, col: Buffer.prev_boundary(line, col) })
+    } else if row > 0u64 {
+        let r: u64 = row - 1u64
+        let line: str = lines[r]
+        let c: u64 = if line.len() > 0u64 { Buffer.prev_boundary(line, line.len()) } else { 0u64 }
+        .Some(Pos { row: r, col: c })
+    } else {
+        .None
+    }
+}
+
+fn next_pos(lines: [str], row: u64, col: u64) -> Option<Pos> {
+    let line: str = lines[row]
+    if col < line.len() {
+        .Some(Pos { row: row, col: Buffer.next_boundary(line, col) })
+    } else if row + 1u64 < lines.len() {
+        .Some(Pos { row: row + 1u64, col: 0u64 })
+    } else {
+        .None
+    }
+}
+
+pub fn Buffer.word_next(mut b: Buffer) {
+    let nrows: u64 = b.lines.len()
+    let r: u64 = b.cursor_row
+    let c: u64 = b.cursor_col
+    let line: str = b.lines[r]
+    let cls: u8 = Buffer.char_class_at(line, c)
+    if c < line.len() && cls != 0u8 {
+        while c < line.len() && Buffer.char_class_at(line, c) == cls {
+            c = Buffer.next_boundary(line, c)
+        }
+    }
+    loop {
+        let cur: str = b.lines[r]
+        while c < cur.len() && Buffer.char_class_at(cur, c) == 0u8 {
+            c = Buffer.next_boundary(cur, c)
+        }
+        if c < cur.len() {
+            break
+        }
+        if r + 1u64 < nrows {
+            r += 1u64
+            c = 0u64
+        } else {
+            c = if cur.len() > 0u64 { Buffer.last_char_start(cur) } else { 0u64 }
+            break
+        }
+    }
+    b.cursor_row = r
+    b.cursor_col = c
+    Buffer.clamp_normal(mut b)
+}
+
+pub fn Buffer.word_prev(mut b: Buffer) {
+    let r: u64 = b.cursor_row
+    let c: u64 = b.cursor_col
+    let .Some(p0) = prev_pos(b.lines, r, c) else { return }
+    let r = p0.row
+    let c = p0.col
+    loop {
+        let line: str = b.lines[r]
+        if c < line.len() && Buffer.char_class_at(line, c) != 0u8 {
+            break
+        }
+        match prev_pos(b.lines, r, c) {
+            .Some(p) => {
+                r = p.row
+                c = p.col
+            },
+            .None => {
+                b.cursor_row = 0u64
+                b.cursor_col = 0u64
+                return
+            },
+        }
+    }
+    let cls: u8 = Buffer.char_class_at(b.lines[r], c)
+    loop {
+        match prev_pos(b.lines, r, c) {
+            .Some(p) => {
+                if p.row == r && p.col < b.lines[p.row].len()
+                    && Buffer.char_class_at(b.lines[p.row], p.col) == cls
+                {
+                    c = p.col
+                } else {
+                    break
+                }
+            },
+            .None => break,
+        }
+    }
+    b.cursor_row = r
+    b.cursor_col = c
+}
+
+pub fn Buffer.word_end(mut b: Buffer) {
+    let r: u64 = b.cursor_row
+    let c: u64 = b.cursor_col
+    let .Some(p0) = next_pos(b.lines, r, c) else { return }
+    let r = p0.row
+    let c = p0.col
+    loop {
+        let line: str = b.lines[r]
+        if c < line.len() && Buffer.char_class_at(line, c) != 0u8 {
+            break
+        }
+        match next_pos(b.lines, r, c) {
+            .Some(p) => {
+                r = p.row
+                c = p.col
+            },
+            .None => {
+                let last_line: str = b.lines[r]
+                b.cursor_row = r
+                b.cursor_col = if last_line.len() > 0u64 { Buffer.last_char_start(last_line) } else { 0u64 }
+                return
+            },
+        }
+    }
+    let line: str = b.lines[r]
+    let cls: u8 = Buffer.char_class_at(line, c)
+    let end_c: u64 = c
+    let scan: u64 = c
+    while scan < line.len() && Buffer.char_class_at(line, scan) == cls {
+        end_c = scan
+        scan = Buffer.next_boundary(line, scan)
+    }
+    b.cursor_row = r
+    b.cursor_col = end_c
+}
+
+priv fn replace_lines(
+    mut b: Buffer, row: u64, old_count: u64, new_lines: Vec<str>, cur_row: u64, cur_col: u64,
+) {
+    let old_cursor_row: u64 = b.cursor_row
+    let old_cursor_col: u64 = b.cursor_col
+    let old_trailing: bool = b.trailing_newline
+    let old_lines: Vec<str> = Vec.with_capacity(old_count)
+    for k in 0..old_count {
+        if row + k < b.lines.len() {
+            old_lines.push(b.lines[row + k].clone())
+        }
+    }
+    let new_snapshot: Vec<str> = new_lines.clone()
+    for _ in 0..old_count {
+        if row < b.lines.len() {
+            let _ = vec_remove_line(mut b.lines, row)
+        }
+    }
+    for k in 0..new_lines.len() {
+        vec_insert_line(mut b.lines, row + k, new_lines[k].clone())
+    }
+    if b.lines.len() == 0u64 {
+        b.lines.push("")
+    }
+    let step: UndoStep = UndoStep {
+        row: row,
+        old_lines: old_lines,
+        new_lines: new_snapshot,
+        old_row: old_cursor_row,
+        old_col: old_cursor_col,
+        new_row: cur_row,
+        new_col: cur_col,
+        old_trailing: old_trailing,
+        new_trailing: b.trailing_newline,
+    }
+    b.undo.push(step)
+    b.redo.clear()
+    b.modified = true
+    b.cursor_row = cur_row
+    b.cursor_col = cur_col
+    b.edit_epoch += 1u64
+    if row < b.dirty_from {
+        b.dirty_from = row
+    }
+}
+
+pub fn Buffer.insert_str(mut b: Buffer, text: str) {
+    if text.len() == 0u64 {
+        return
+    }
+    let row: u64 = b.cursor_row
+    let col: u64 = b.cursor_col
+    let line: str = b.lines[row]
+    let parts: Vec<str> = std.text.split(text, "\n")
+    if parts.len() == 1u64 {
+        let nl = ""
+        nl.push(line[0u64..col])
+        nl.push(parts[0])
+        nl.push(line[col..line.len()])
+        let nv: Vec<str> = [nl]
+        replace_lines(mut b, row, 1u64, nv, row, col + text.len())
+        return
+    }
+    let new_lines: Vec<str> = Vec.with_capacity(parts.len())
+    let first = ""
+    first.push(line[0u64..col])
+    first.push(parts[0])
+    new_lines.push(first)
+    for i in 1u64..(parts.len() - 1u64) {
+        new_lines.push(parts[i].clone())
+    }
+    let last = ""
+    last.push(parts[parts.len() - 1u64])
+    last.push(line[col..line.len()])
+    new_lines.push(last)
+    let new_row: u64 = row + parts.len() - 1u64
+    let new_col: u64 = parts[parts.len() - 1u64].len()
+    replace_lines(mut b, row, 1u64, new_lines, new_row, new_col)
+}
+
+pub fn Buffer.insert_char(mut b: Buffer, ch: std.text.Char) {
+    let text = ""
+    text.push_char(ch)
+    Buffer.insert_str(mut b, text)
+}
+
+pub fn Buffer.backspace(mut b: Buffer) {
+    let row: u64 = b.cursor_row
+    let col: u64 = b.cursor_col
+    if col > 0u64 {
+        let line: str = b.lines[row]
+        let prev: u64 = Buffer.prev_boundary(line, col)
+        let nl = ""
+        nl.push(line[0u64..prev])
+        nl.push(line[col..line.len()])
+        let nv: Vec<str> = [nl]
+        replace_lines(mut b, row, 1u64, nv, row, prev)
+    } else if row > 0u64 {
+        let prev_len: u64 = b.lines[row - 1u64].len()
+        let merged = ""
+        merged.push(b.lines[row - 1u64])
+        merged.push(b.lines[row])
+        let nv: Vec<str> = [merged]
+        replace_lines(mut b, row - 1u64, 2u64, nv, row - 1u64, prev_len)
+    }
+}
+
+/// Deletes the character at the cursor, joining with the next line at end-of-line.
+pub fn Buffer.delete_char(mut b: Buffer) -> str {
+    let row: u64 = b.cursor_row
+    let col: u64 = b.cursor_col
+    let line: str = b.lines[row]
+    if col < line.len() {
+        let nxt: u64 = Buffer.next_boundary(line, col)
+        let removed: str = line[col..nxt].clone()
+        let nl = ""
+        nl.push(line[0u64..col])
+        nl.push(line[nxt..line.len()])
+        let nv: Vec<str> = [nl]
+        replace_lines(mut b, row, 1u64, nv, row, col)
+        Buffer.clamp_normal(mut b)
+        removed
+    } else if row + 1u64 < b.lines.len() {
+        let merged = ""
+        merged.push(line)
+        merged.push(b.lines[row + 1u64])
+        let nv: Vec<str> = [merged]
+        replace_lines(mut b, row, 2u64, nv, row, col)
+        "\n"
+    } else {
+        ""
+    }
+}
+
+/// Deletes the character before the cursor (Normal `X`).
+pub fn Buffer.delete_before(mut b: Buffer) -> str {
+    let row: u64 = b.cursor_row
+    let col: u64 = b.cursor_col
+    if col == 0u64 {
+        return ""
+    }
+    let line: str = b.lines[row]
+    let prev: u64 = Buffer.prev_boundary(line, col)
+    let removed: str = line[prev..col].clone()
+    let nl = ""
+    nl.push(line[0u64..prev])
+    nl.push(line[col..line.len()])
+    let nv: Vec<str> = [nl]
+    replace_lines(mut b, row, 1u64, nv, row, prev)
+    Buffer.clamp_normal(mut b)
+    removed
+}
+
+pub fn Buffer.delete_positions(
+    mut b: Buffer, start_row: u64, start_col: u64, end_row: u64, end_col: u64, linewise: bool,
+) -> str {
+    let sr: u64 = start_row
+    let sc: u64 = start_col
+    let er: u64 = end_row
+    let ec: u64 = end_col
+    if linewise {
+        let count: u64 = er - sr + 1u64
+        let out = ""
+        for r in sr..=er {
+            if r > sr {
+                out.push("\n")
+            }
+            out.push(b.lines[r])
+        }
+        let new_lines: Vec<str> = Vec.new()
+        let all: bool = count >= b.lines.len()
+        if all {
+            new_lines.push("")
+        }
+        let cursor_row: u64 = if all { 0u64 } else { sr }
+        replace_lines(mut b, sr, count, new_lines, cursor_row, 0u64)
+        if !all {
+            let cr: u64 = if sr < b.lines.len() { sr } else { b.lines.len() - 1u64 }
+            b.cursor_row = cr
+            b.cursor_col = 0u64
+        }
+        Buffer.clamp_normal(mut b)
+        return out
+    }
+    if sr == er {
+        let line: str = b.lines[sr]
+        let out: str = line[sc..ec].clone()
+        let nl = ""
+        nl.push(line[0u64..sc])
+        nl.push(line[ec..line.len()])
+        let nv: Vec<str> = [nl]
+        replace_lines(mut b, sr, 1u64, nv, sr, sc)
+        Buffer.clamp_normal(mut b)
+        return out
+    }
+    let out = ""
+    out.push(b.lines[sr][sc..b.lines[sr].len()])
+    for r in (sr + 1u64)..er {
+        out.push("\n")
+        out.push(b.lines[r])
+    }
+    out.push("\n")
+    out.push(b.lines[er][0u64..ec])
+    let merged = ""
+    merged.push(b.lines[sr][0u64..sc])
+    merged.push(b.lines[er][ec..b.lines[er].len()])
+    let nv: Vec<str> = [merged]
+    replace_lines(mut b, sr, er - sr + 1u64, nv, sr, sc)
+    Buffer.clamp_normal(mut b)
+    out
+}
+
+pub fn Buffer.yank_positions(
+    b: Buffer, start_row: u64, start_col: u64, end_row: u64, end_col: u64, linewise: bool,
+) -> str {
+    let sr: u64 = start_row
+    let sc: u64 = start_col
+    let er: u64 = end_row
+    let ec: u64 = end_col
+    if linewise {
+        let out = ""
+        for r in sr..=er {
+            if r > sr {
+                out.push("\n")
+            }
+            out.push(b.lines[r])
+        }
+        return out
+    }
+    if sr == er {
+        return b.lines[sr][sc..ec].clone()
+    }
+    let out = ""
+    out.push(b.lines[sr][sc..b.lines[sr].len()])
+    for r in (sr + 1u64)..er {
+        out.push("\n")
+        out.push(b.lines[r])
+    }
+    out.push("\n")
+    out.push(b.lines[er][0u64..ec])
+    out
+}
+
+pub fn Buffer.set_register(mut b: Buffer, text: str, linewise: bool) {
+    b.register = text.clone()
+    b.register_linewise = linewise
+}
+
+/// Replaces `count` lines starting at `start_row` with one empty line (Vim `cc`/`S`).
+pub fn Buffer.change_lines(mut b: Buffer, start_row: u64, count: u64) -> str {
+    let out = ""
+    for k in 0..count {
+        if start_row + k < b.lines.len() {
+            if k > 0u64 {
+                out.push("\n")
+            }
+            out.push(b.lines[start_row + k])
+        }
+    }
+    let new_lines: Vec<str> = [""]
+    replace_lines(mut b, start_row, count, new_lines, start_row, 0u64)
+    out
+}
+
+pub fn Buffer.paste_after(mut b: Buffer) {
+    if b.register.len() == 0u64 {
+        return
+    }
+    if b.register_linewise {
+        let parts: Vec<str> = std.text.split(b.register, "\n")
+        let row: u64 = b.cursor_row + 1u64
+        let new_lines: Vec<str> = Vec.with_capacity(parts.len())
+        for p in parts {
+            new_lines.push(p.clone())
+        }
+        let count: u64 = new_lines.len()
+        let old_count: u64 = 0u64
+        // Insert without replacing existing lines.
+        let old_cursor_row: u64 = b.cursor_row
+        let old_cursor_col: u64 = b.cursor_col
+        let old_trailing: bool = b.trailing_newline
+        for k in 0..count {
+            vec_insert_line(mut b.lines, row + k, new_lines[k].clone())
+        }
+        let step: UndoStep = UndoStep {
+            row: row,
+            old_lines: Vec.new(),
+            new_lines: new_lines.clone(),
+            old_row: old_cursor_row,
+            old_col: old_cursor_col,
+            new_row: row,
+            new_col: 0u64,
+            old_trailing: old_trailing,
+            new_trailing: b.trailing_newline,
+        }
+        let _ = old_count
+        b.undo.push(step)
+        b.redo.clear()
+        b.modified = true
+        b.cursor_row = row
+        b.cursor_col = 0u64
+        b.edit_epoch += 1u64
+        if row < b.dirty_from {
+            b.dirty_from = row
+        }
+    } else {
+        let line: str = b.lines[b.cursor_row]
+        if b.cursor_col < line.len() {
+            b.cursor_col = Buffer.next_boundary(line, b.cursor_col)
+        } else {
+            b.cursor_col = line.len()
+        }
+        let reg: str = b.register.clone()
+        let start_col: u64 = b.cursor_col
+        Buffer.insert_str(mut b, reg)
+        b.cursor_col = start_col
+        Buffer.clamp_normal(mut b)
+    }
+}
+
+pub fn Buffer.paste_before(mut b: Buffer) {
+    if b.register.len() == 0u64 {
+        return
+    }
+    if b.register_linewise {
+        let parts: Vec<str> = std.text.split(b.register, "\n")
+        let row: u64 = b.cursor_row
+        let new_lines: Vec<str> = Vec.with_capacity(parts.len())
+        for p in parts {
+            new_lines.push(p.clone())
+        }
+        let old_cursor_row: u64 = b.cursor_row
+        let old_cursor_col: u64 = b.cursor_col
+        let old_trailing: bool = b.trailing_newline
+        for k in 0..new_lines.len() {
+            vec_insert_line(mut b.lines, row + k, new_lines[k].clone())
+        }
+        let step: UndoStep = UndoStep {
+            row: row,
+            old_lines: Vec.new(),
+            new_lines: new_lines.clone(),
+            old_row: old_cursor_row,
+            old_col: old_cursor_col,
+            new_row: row,
+            new_col: 0u64,
+            old_trailing: old_trailing,
+            new_trailing: b.trailing_newline,
+        }
+        b.undo.push(step)
+        b.redo.clear()
+        b.modified = true
+        b.cursor_row = row
+        b.cursor_col = 0u64
+        b.edit_epoch += 1u64
+        if row < b.dirty_from {
+            b.dirty_from = row
+        }
+    } else {
+        let reg: str = b.register.clone()
+        Buffer.insert_str(mut b, reg)
+        Buffer.clamp_normal(mut b)
+    }
+}
+
+fn apply_step_forward(mut b: Buffer, step: UndoStep) {
+    let old_count: u64 = step.old_lines.len()
+    for _ in 0..old_count {
+        if step.row < b.lines.len() {
+            let _ = vec_remove_line(mut b.lines, step.row)
+        }
+    }
+    for k in 0..step.new_lines.len() {
+        vec_insert_line(mut b.lines, step.row + k, step.new_lines[k].clone())
+    }
+    if b.lines.len() == 0u64 {
+        b.lines.push("")
+    }
+    b.cursor_row = step.new_row
+    b.cursor_col = step.new_col
+    b.trailing_newline = step.new_trailing
+    b.modified = true
+    b.edit_epoch += 1u64
+    if step.row < b.dirty_from {
+        b.dirty_from = step.row
+    }
+}
+
+fn apply_step_backward(mut b: Buffer, step: UndoStep) {
+    let new_count: u64 = step.new_lines.len()
+    for _ in 0..new_count {
+        if step.row < b.lines.len() {
+            let _ = vec_remove_line(mut b.lines, step.row)
+        }
+    }
+    for k in 0..step.old_lines.len() {
+        vec_insert_line(mut b.lines, step.row + k, step.old_lines[k].clone())
+    }
+    if b.lines.len() == 0u64 {
+        b.lines.push("")
+    }
+    b.cursor_row = step.old_row
+    b.cursor_col = step.old_col
+    b.trailing_newline = step.old_trailing
+    b.modified = true
+    b.edit_epoch += 1u64
+    if step.row < b.dirty_from {
+        b.dirty_from = step.row
+    }
+}
+
+pub fn Buffer.undo(mut b: Buffer) {
+    if b.undo.len() == 0u64 {
+        return
+    }
+    let idx: u64 = b.undo.len() - 1u64
+    let step: UndoStep = b.undo.remove(idx) catch { std.NotFound { .. } => return }
+    let keep: UndoStep = step.clone()
+    apply_step_backward(mut b, step)
+    b.redo.push(keep)
+    Buffer.clamp_insert(mut b)
+}
+
+pub fn Buffer.redo(mut b: Buffer) {
+    if b.redo.len() == 0u64 {
+        return
+    }
+    let idx: u64 = b.redo.len() - 1u64
+    let step: UndoStep = b.redo.remove(idx) catch { std.NotFound { .. } => return }
+    let keep: UndoStep = step.clone()
+    apply_step_forward(mut b, step)
+    b.undo.push(keep)
+    Buffer.clamp_insert(mut b)
+}

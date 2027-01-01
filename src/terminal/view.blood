@@ -1,0 +1,150 @@
+/// Centered terminal overlay rendering: maps `pkg/vt` cells/styles into `pkg/tui` rich spans.
+namespace bed
+
+pub fn terminal_overlay_size(cols: u16, rows: u16) -> (u16, u16) {
+    let c: u64 = cols.to_u64()
+    let r: u64 = rows.to_u64()
+    let max_w: u64 = if c > 2u64 { c - 2u64 } else { c }
+    let max_h: u64 = if r > 4u64 { r - 2u64 } else { r }
+    let want_w: u64 = (c * 4u64) / 5u64
+    let want_h: u64 = (r * 4u64) / 5u64
+    let w0: u64 = if want_w > max_w {
+        max_w
+    } else if want_w < 24u64 && max_w >= 24u64 {
+        24u64
+    } else {
+        want_w
+    }
+    let h0: u64 = if want_h > max_h {
+        max_h
+    } else if want_h < 8u64 && max_h >= 8u64 {
+        8u64
+    } else {
+        want_h
+    }
+    let w: u64 = if w0 < 1u64 { 1u64 } else { w0 }
+    let h: u64 = if h0 < 1u64 { 1u64 } else { h0 }
+    (w.to_u16(), h.to_u16())
+}
+
+pub fn terminal_content_size(cols: u16, rows: u16) -> (u64, u64) {
+    let (ow, oh) = terminal_overlay_size(cols, rows)
+    let c: u64 = if ow.to_u64() > 2u64 { ow.to_u64() - 2u64 } else { 1u64 }
+    let r: u64 = if oh.to_u64() > 3u64 { oh.to_u64() - 3u64 } else { 1u64 }
+    (r, c)
+}
+
+@derive(Copy, Eq)
+struct TermPen {
+    fg: ui.tokens.PackedColor
+    bg: ui.tokens.PackedColor
+    attrs: u16
+}
+
+fn resolve_color(t: vt.Terminal, packed: ui.tokens.PackedColor, fallback: ui.tokens.PackedColor) -> ui.tokens.PackedColor {
+    match vt.Color.from_packed(packed) {
+        .Default => fallback,
+        .Indexed(idx) => {
+            let rgb: vt.Rgb = vt.Terminal.palette_color(t, vt.ColorTarget.Palette(idx))
+            ui.tokens.PackedColor.rgb(rgb.r, rgb.g, rgb.b)
+        },
+        .Rgb { r, g, b } => ui.tokens.PackedColor.rgb(r, g, b),
+    }
+}
+
+fn cell_pen(s: State, row: u64, col: u64, default_fg: ui.tokens.PackedColor, default_bg: ui.tokens.PackedColor, cursor_row: u64, cursor_col: u64, show_cursor: bool) -> TermPen {
+    let st: vt.Style = vt.Terminal.style_at(s.terminal.vt, row, col)
+    let fg: ui.tokens.PackedColor = resolve_color(s.terminal.vt, st.fg, default_fg)
+    let bg: ui.tokens.PackedColor = resolve_color(s.terminal.vt, st.bg, default_bg)
+    let attrs: u16 = st.attrs
+    if !(st.underline is .None) {
+        attrs = attrs | ui.tokens.ATTR_UNDERLINE
+    }
+    if show_cursor && row == cursor_row && col == cursor_col {
+        return TermPen { fg: bg, bg: fg, attrs: attrs & (0xffffu16 ^ ui.tokens.ATTR_REVERSE) }
+    }
+    TermPen { fg: fg, bg: bg, attrs: attrs }
+}
+
+fn cell_text(s: State, row: u64, col: u64) -> str {
+    let c: vt.Cell = vt.Terminal.cell(s.terminal.vt, row, col)
+    match vt.Cell.content(c) {
+        .Empty => " ",
+        .Scalar(cp) => if cp >= 32u32 { std.text.from_scalar(cp) } else { " " },
+        .Grapheme(_) => {
+            let g: str = vt.Terminal.grapheme_at(s.terminal.vt, row, col)
+            if g.len() > 0u64 { g } else { " " }
+        },
+        .BgPalette(_) => " ",
+        .BgRgb { .. } => " ",
+    }
+}
+
+fn draw_terminal_row<Msg>(mut v: tui.View<Msg>, s: State, row: u64, default_fg: ui.tokens.PackedColor, default_bg: ui.tokens.PackedColor) {
+    let cur: vt.Cursor = vt.Terminal.cursor(s.terminal.vt)
+    let cursor_visible_mode: bool = vt.Terminal.modes(s.terminal.vt).cursor_visible
+    let show_cursor: bool = cur.visible && cursor_visible_mode && cur.row == row
+    let cols: u64 = s.terminal.cols
+    v.rich(width: .Fill, height: .fixed(1), background: default_bg) { mut v =>
+        let run = ""
+        let pen: TermPen = TermPen { fg: default_fg, bg: default_bg, attrs: 0u16 }
+        let has_run: bool = false
+        let col: u64 = 0u64
+        while col < cols {
+            let c: vt.Cell = vt.Terminal.cell(s.terminal.vt, row, col)
+            if c.width() is .WideTail {
+                col += 1u64
+                continue
+            }
+            let cp: TermPen = cell_pen(s, row, col, default_fg, default_bg, cur.row, cur.col, show_cursor)
+            if has_run && cp != pen {
+                v.span(run, tui.Style { foreground: pen.fg, background: pen.bg, attributes: pen.attrs })
+                run = ""
+                pen = cp
+            } else if !has_run {
+                pen = cp
+                has_run = true
+            }
+            run.push(cell_text(s, row, col))
+            col += 1u64
+        }
+        if has_run {
+            v.span(run, tui.Style { foreground: pen.fg, background: pen.bg, attributes: pen.attrs })
+        }
+    }
+}
+
+pub fn draw_terminal_overlay<Msg>(mut v: tui.View<Msg>, s: State, th: tui.Theme) {
+    if !s.terminal.open {
+        return
+    }
+    let (ow, oh) = terminal_overlay_size(v.width(), v.height())
+    let default_fg: ui.tokens.PackedColor = th.title.foreground
+    let default_bg: ui.tokens.PackedColor = th.sunken
+    v.overlay(
+        "terminal",
+        tui.Overlay {
+            anchor: .Center,
+            width: .fixed(ow),
+            height: .fixed(oh),
+            border: .Rounded,
+            border_color: th.border_focus,
+            background: default_bg,
+            padding: tui.Insets.zero(),
+            trap_focus: false,
+        },
+    ) { mut v =>
+        v.row_keyed("term-head", width: .Fill, height: .fixed(1), padding: .x(1), background: th.raised) { mut v =>
+            v.text("Terminal", foreground: th.title.foreground, attributes: th.title.attributes, bold: true)
+            if s.terminal.status.len() > 0u64 {
+                let st: str = "  ${s.terminal.status}"
+                v.text(st, foreground: th.warn.foreground, attributes: th.warn.attributes)
+            }
+            v.spacer(.Fill, .fixed(1))
+            v.text("Esc hide", foreground: th.quiet.foreground, attributes: th.quiet.attributes)
+        }
+        for row in 0u64..s.terminal.rows {
+            draw_terminal_row(mut v, s, row, default_fg, default_bg)
+        }
+    }
+}

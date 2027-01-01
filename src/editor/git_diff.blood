@@ -1,0 +1,265 @@
+/// Git diff gutter model: compares the editor buffer against the HEAD blob of its repository path.
+namespace bed
+
+pub const DIFF_NONE: u8 = 0u8
+pub const DIFF_ADD: u8 = 1u8
+pub const DIFF_MOD: u8 = 2u8
+pub const DIFF_DEL: u8 = 3u8
+
+priv const MAX_DIFF_BYTES: u64 = 1_500_000u64
+
+fn relative_inside(root: str, path: str) -> Option<str> {
+    if root.len() == 0u64 || path.len() <= root.len() {
+        return .None
+    }
+    if !std.text.starts_with(path, root) {
+        return .None
+    }
+    let at: u8 = path.byte(root.len())
+    if at != '/' {
+        return .None
+    }
+    .Some(path[root.len() + 1u64..path.len()].clone())
+}
+
+priv fn repo_at(root: str) -> Option<git.Repo> needs { std.sys.Fs } {
+    let res: Option<git.Repo> = try {
+        .Some(git.open(root)?)
+    } catch {
+        git.Error.NotARepo | git.Error.BadGitFile | git.Error.InvalidOid
+            | git.Error.ObjectNotFound | git.Error.AmbiguousPrefix
+            | git.Error.BadObject { .. } | git.Error.BadPack { .. }
+            | git.Error.BadPackIndex { .. } | git.Error.BadDelta { .. }
+            | git.Error.DeltaDepthExceeded | git.Error.DeltaCycle
+            | git.Error.ObjectTooLarge { .. } | git.Error.ChecksumMismatch
+            | git.Error.DecompressFailed | git.Error.RefNotFound | git.Error.BadRef
+            | git.Error.RefLoop | git.Error.BadRevSpec | git.Error.PathNotFound
+            | git.Error.UnsupportedFormat | git.Error.Index { .. } => .None,
+        std.sys.IoError { .. } => .None,
+    }
+    res
+}
+
+priv fn head_blob_at(repo: git.Repo, rel: str) -> Option<Vec<u8>> needs { std.sys.Fs } {
+    let res: Option<Vec<u8>> = try {
+        let store: git.object.Store = git.object.Store.open(repo)?
+        let head: Option<git.Oid> = git.refs.resolve_head(repo)?
+        match head {
+            .Some(oid) => {
+                let tree: git.Oid = store.peel_to_tree(oid)?
+                let entry: git.object.TreeEntry = store.read_tree_path(tree, rel)?
+                if entry.is_file() {
+                    .Some(store.read_blob(entry.oid)?)
+                } else {
+                    .None
+                }
+            },
+            .None => .None,
+        }
+    } catch {
+        git.Error.NotARepo | git.Error.BadGitFile | git.Error.InvalidOid
+            | git.Error.ObjectNotFound | git.Error.AmbiguousPrefix
+            | git.Error.BadObject { .. } | git.Error.BadPack { .. }
+            | git.Error.BadPackIndex { .. } | git.Error.BadDelta { .. }
+            | git.Error.DeltaDepthExceeded | git.Error.DeltaCycle
+            | git.Error.ObjectTooLarge { .. } | git.Error.ChecksumMismatch
+            | git.Error.DecompressFailed | git.Error.RefNotFound | git.Error.BadRef
+            | git.Error.RefLoop | git.Error.BadRevSpec | git.Error.PathNotFound
+            | git.Error.UnsupportedFormat | git.Error.Index { .. } => .None,
+        std.sys.IoError { .. } => .None,
+    }
+    res
+}
+
+fn clear_diff(mut e: EditorState) {
+    e.diff_active = false
+    e.diff_path = ""
+    e.diff_base.clear()
+    e.diff_marks.clear()
+    e.diff_hunks.clear()
+    e.diff_added = 0u64
+    e.diff_deleted = 0u64
+    e.diff_epoch = 0u64
+}
+
+/// Loads the HEAD blob for the current buffer path and recomputes gutter marks.
+pub fn load_git_base(mut e: EditorState, root: str) needs { std.sys.Fs } {
+    if !e.loaded || e.buffer.path.len() == 0u64 {
+        clear_diff(mut e)
+        return
+    }
+    if e.diff_active && e.diff_path == e.buffer.path {
+        sync_diff(mut e)
+        return
+    }
+    clear_diff(mut e)
+    let repo_opt: Option<git.Repo> = repo_at(root)
+    let .Some(repo) = repo_opt else {
+        return
+    }
+    if repo.bare {
+        return
+    }
+    let rel_opt: Option<str> = relative_inside(repo.root, e.buffer.path)
+    let .Some(rel) = rel_opt else {
+        return
+    }
+    let base_opt: Option<Vec<u8>> = head_blob_at(repo, rel)
+    e.diff_active = true
+    e.diff_path = e.buffer.path.clone()
+    match base_opt {
+        .Some(bytes) => {
+            e.diff_base = bytes
+        },
+        .None => {
+            e.diff_base = Vec.new()
+        },
+    }
+    sync_diff(mut e)
+}
+
+/// Recomputes gutter marks, hunk positions and +/- stats from the current buffer.
+pub fn sync_diff(mut e: EditorState) {
+    if !e.loaded || !e.diff_active {
+        return
+    }
+    let len: u64 = e.buffer.lines.len()
+    if e.diff_epoch == e.buffer.edit_epoch && e.diff_marks.len() == len {
+        return
+    }
+    let marks: Vec<u8> = Vec.filled<u8>(len, DIFF_NONE)
+    let hunks: Vec<u64> = Vec.new()
+    let text: str = Buffer.render_text(e.buffer)
+    if text.len() > MAX_DIFF_BYTES {
+        e.diff_marks = marks
+        e.diff_hunks = hunks
+        e.diff_added = 0u64
+        e.diff_deleted = 0u64
+        e.diff_epoch = e.buffer.edit_epoch
+        return
+    }
+    let cur: Vec<u8> = std.bytes.of_str(text)
+    let bd: git.diff.BlobDiff = git.diff.diff_blobs(e.diff_base.view_of(), cur.view_of(), 0u64)
+    if bd.is_binary {
+        e.diff_marks = marks
+        e.diff_hunks = hunks
+        e.diff_added = 0u64
+        e.diff_deleted = 0u64
+        e.diff_epoch = e.buffer.edit_epoch
+        return
+    }
+    let edits: Vec<diff.Edit> = bd.edits
+    let in_change: bool = false
+    let i: u64 = 0u64
+    while i < edits.len() {
+        let ed: diff.Edit = edits[i]
+        if ed.op is .Equal {
+            in_change = false
+            i += 1u64
+            continue
+        }
+        let hline_raw: u64 = ed.b_start
+        let hline: u64 = if len == 0u64 {
+            0u64
+        } else if hline_raw >= len {
+            len - 1u64
+        } else {
+            hline_raw
+        }
+        if !in_change {
+            if hunks.len() == 0u64 || hunks[hunks.len() - 1u64] != hline {
+                hunks.push(hline)
+            }
+            in_change = true
+        }
+        if ed.op is .Delete {
+            if i + 1u64 < edits.len() && edits[i + 1u64].op is .Insert {
+                let ins: diff.Edit = edits[i + 1u64]
+                for k in 0..ins.b_len {
+                    let idx: u64 = ins.b_start + k
+                    if idx < len {
+                        marks[idx] = DIFF_MOD
+                    }
+                }
+                if ed.a_len > ins.b_len {
+                    let at: u64 = ins.b_start + ins.b_len
+                    let line: u64 = if len == 0u64 {
+                        0u64
+                    } else if at < len {
+                        at
+                    } else {
+                        len - 1u64
+                    }
+                    if line < len && marks[line] == DIFF_NONE {
+                        marks[line] = DIFF_DEL
+                    }
+                }
+                i += 2u64
+                continue
+            }
+            let line: u64 = if len == 0u64 {
+                0u64
+            } else if ed.b_start < len {
+                ed.b_start
+            } else {
+                len - 1u64
+            }
+            if line < len && marks[line] == DIFF_NONE {
+                marks[line] = DIFF_DEL
+            }
+            i += 1u64
+            continue
+        }
+        if ed.op is .Insert {
+            for k in 0..ed.b_len {
+                let idx: u64 = ed.b_start + k
+                if idx < len {
+                    marks[idx] = DIFF_ADD
+                }
+            }
+        }
+        i += 1u64
+    }
+    e.diff_marks = marks
+    e.diff_hunks = hunks
+    e.diff_added = bd.stats.added
+    e.diff_deleted = bd.stats.deleted
+    e.diff_epoch = e.buffer.edit_epoch
+}
+
+/// Moves the cursor to the next/previous changed hunk in the current buffer.
+pub fn jump_hunk(mut e: EditorState, next: bool) {
+    let n: u64 = e.diff_hunks.len()
+    if n == 0u64 {
+        return
+    }
+    let row: u64 = e.buffer.cursor_row
+    let target: u64 = if next {
+        let found: u64 = e.diff_hunks[0]
+        let done: bool = false
+        for h in e.diff_hunks {
+            if !done && h > row {
+                found = h
+                done = true
+            }
+        }
+        found
+    } else {
+        let found: u64 = e.diff_hunks[n - 1u64]
+        let done: bool = false
+        for i in 0..n {
+            let h: u64 = e.diff_hunks[n - 1u64 - i]
+            if !done && h < row {
+                found = h
+                done = true
+            }
+        }
+        found
+    }
+    let line: str = e.buffer.lines[target]
+    let col: u64 = Buffer.first_nonblank(line)
+    let max_col: u64 = Buffer.last_char_start(line)
+    e.buffer.cursor_row = target
+    e.buffer.cursor_col = if col > max_col { max_col } else { col }
+    Buffer.clamp_normal(mut e.buffer)
+}

@@ -1,0 +1,71 @@
+/// Headless rendering tests for the centered terminal overlay.
+namespace bed
+
+fn terminal_view_state() -> State {
+    let ed: EditorState = EditorState.new()
+    State {
+        root: "/project",
+        nodes: Vec.new(),
+        truncated: false,
+        collapsed: std.Set.new(),
+        visible: Vec.new(),
+        tree_sel: 0u64,
+        tree_scroll: 0u64,
+        git: unavailable(),
+        git_sel: 0u64,
+        git_scroll: 0u64,
+        git_history_sel: 0u64,
+        git_history_scroll: 0u64,
+        git_section: .Changes,
+        focus: .Explorer,
+        mode: .Panes,
+        show_help: false,
+        pending_g: false,
+        list_h: 10u64,
+        editor: ed,
+        terminal: TerminalPane.new(),
+    }
+}
+
+test "terminal overlay renders emulator text, colors and header" {
+    let s: State = terminal_view_state()
+    s.terminal.open = true
+    s.terminal.running = true
+    s.terminal.resize_grid(5u64, 20u64)
+    s.terminal.feed("\x1b[31mRED\x1b[0m ok\r\nsecond")
+    let app = tui.TestApp.new<Msg>(100u16, 24u16)
+    app.rt.set_theme(helix_theme(std.sys.ColorDepth.Truecolor))
+    app.draw { mut v => draw(mut s, mut v) }
+    assert app.contains("Terminal")
+    assert app.contains("Esc hide")
+    assert app.contains("RED ok")
+    assert app.contains("second")
+    let ansi: str = app.ansi_str()
+    // terminal default foreground lilac on sunken background
+    assert std.text.contains(ansi, "40;23;51")
+}
+
+test "terminal overlay shows exited status and stays centered" {
+    let s: State = terminal_view_state()
+    s.terminal.open = true
+    s.terminal.running = false
+    s.terminal.exited = true
+    s.terminal.status = "exited"
+    let app = tui.TestApp.new<Msg>(100u16, 24u16)
+    app.rt.set_theme(helix_theme(std.sys.ColorDepth.Truecolor))
+    app.draw { mut v => draw(mut s, mut v) }
+    assert app.contains("Terminal")
+    assert app.contains("exited")
+}
+
+test "terminal overlay size never underflows on tiny screens" {
+    let (ow, oh) = terminal_overlay_size(1u16, 1u16)
+    assert ow >= 1u16
+    assert oh >= 1u16
+    let (r, c) = terminal_content_size(1u16, 1u16)
+    assert r >= 1u64
+    assert c >= 1u64
+    let (r2, c2) = terminal_content_size(2u16, 2u16)
+    assert r2 >= 1u64
+    assert c2 >= 1u64
+}

@@ -1,0 +1,107 @@
+/// Project file tree: a compact pre-order node array plus cached visibility.
+///
+/// The filesystem is touched only when the tree is loaded or refreshed; navigation and
+/// folding operate on the cached arrays, so a frame never performs filesystem I/O.
+namespace bed
+
+/// Upper bound on cached project entries; keeps startup and memory bounded on huge trees.
+pub const MAX_NODES: u64 = 50_000u64
+
+/// One cached file or directory from the project walk.
+pub struct Node {
+    pub path: str
+    pub name: str
+    pub depth: u64
+    pub is_dir: bool
+}
+
+/// Result of scanning the project root with `.gitignore` rules applied.
+pub struct TreeData {
+    pub nodes: Vec<Node>
+    pub truncated: bool
+}
+
+/// Counts `/` separators to derive folder nesting independent of the walker's depth value.
+fn path_depth(path: str) -> u64 {
+    let depth = 0u64
+    for i in 0..path.len() {
+        if path.byte(i) == '/' {
+            depth += 1
+        }
+    }
+    depth
+}
+
+/// Scans `root` in sorted pre-order, honoring `.gitignore`/`.ignore` via `pkg/walk`.
+pub fn load_tree(root: str) -> TreeData needs { std.sys.Fs } {
+    let nodes: Vec<Node> = Vec.with_capacity(512u64)
+    let truncated = false
+    let opts: walk.Options = walk.Options.from_strs([root.clone()])
+    opts.sorted = true
+    opts.hidden = false
+    opts.enter_git = false
+    opts.gitignore = walk.GitIgnorePolicy.Always
+    let w: walk.Walk = walk.Walk.new(move opts)
+    while w.next() is .Some(e) {
+        if nodes.len() >= MAX_NODES {
+            truncated = true
+            break
+        }
+        let path: str = e.rel.to_str_lossy()
+        if path.len() == 0 {
+            continue
+        }
+        nodes.push(Node {
+            depth: path_depth(path),
+            name: e.name.to_str_lossy(),
+            is_dir: e.kind is std.sys.FileKind.Dir,
+            path: path,
+        })
+    }
+    TreeData { nodes: nodes, truncated: truncated }
+}
+
+/// Rebuilds the visible row list: a collapsed directory hides its whole subtree.
+pub fn rebuild_visible(nodes: [Node], collapsed: std.Set<str>) -> Vec<u64> {
+    let out: Vec<u64> = Vec.with_capacity(nodes.len())
+    let skip_depth: Option<u64> = .None
+    for i in 0..nodes.len() {
+        let n = nodes[i]
+        if skip_depth is .Some(d) {
+            if n.depth > d {
+                continue
+            }
+            skip_depth = .None
+        }
+        out.push(i)
+        if n.is_dir && collapsed.contains_str(n.path) {
+            skip_depth = .Some(n.depth)
+        }
+    }
+    out
+}
+
+/// Toggles fold state for directory `path`.
+pub fn toggle_collapsed(mut collapsed: std.Set<str>, path: str) {
+    if collapsed.contains_str(path) {
+        let _ = collapsed.remove(path.clone())
+    } else {
+        let _ = collapsed.insert(path.clone())
+    }
+}
+
+/// Keeps `sel` inside `[scroll, scroll + height)` and clamps `scroll` to the list extent.
+pub fn fit_scroll(sel: u64, scroll: u64, len: u64, height: u64) -> u64 {
+    if len == 0 || height == 0 {
+        return 0
+    }
+    let max_top: u64 = if len > height { len - height } else { 0 }
+    let top: u64 = if scroll > max_top { max_top } else { scroll }
+    if sel < top {
+        sel
+    } else if sel >= top + height {
+        sel + 1u64 - height
+    } else {
+        top
+    }
+}

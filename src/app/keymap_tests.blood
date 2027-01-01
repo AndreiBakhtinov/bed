@@ -1,0 +1,225 @@
+/// Key translation and state-transition tests for panel selection and panel interaction modes.
+namespace bed
+
+fn sample_state() -> State {
+    let nodes: Vec<Node> = [
+        Node { path: "src", name: "src", depth: 0u64, is_dir: true },
+        Node { path: "src/main.blood", name: "main.blood", depth: 1u64, is_dir: false },
+        Node { path: "src/ui.blood", name: "ui.blood", depth: 1u64, is_dir: false },
+        Node { path: "README.md", name: "README.md", depth: 0u64, is_dir: false },
+    ]
+    let collapsed: std.Set<str> = std.Set.new()
+    let visible: Vec<u64> = rebuild_visible(nodes, collapsed)
+    let rows: Vec<GitRow> = [
+        GitRow { code: " M", path: "src/main.blood", tone: TONE_WARN },
+        GitRow { code: "??", path: "notes.txt", tone: TONE_OK },
+    ]
+    let history: Vec<GitCommit> = [
+        GitCommit { hash: "aaaaaaa", summary: "latest commit" },
+        GitCommit { hash: "bbbbbbb", summary: "earlier commit" },
+        GitCommit { hash: "ccccccc", summary: "initial commit" },
+    ]
+    State {
+        root: "/project",
+        nodes: nodes,
+        truncated: false,
+        collapsed: collapsed,
+        visible: visible,
+        tree_sel: 0u64,
+        tree_scroll: 0u64,
+        git: GitInfo { available: true, branch: "main", rows: rows, history: history, message: "" },
+        git_sel: 0u64,
+        git_scroll: 0u64,
+        git_history_sel: 0u64,
+        git_history_scroll: 0u64,
+        git_section: .Changes,
+        focus: .Explorer,
+        mode: .Panes,
+        show_help: false,
+        pending_g: false,
+        list_h: 10u64,
+        editor: EditorState.new(),
+        terminal: TerminalPane.new(),
+    }
+}
+
+fn key_event(code: u32) -> terminal.Event {
+    terminal.Event.Key { code: code, mods: 0u8, kind: terminal.KEY_PRESS }
+}
+
+test "pane selection with h/l, Enter commits, Escape returns" {
+    provide { std.sys.SystemFs } {
+        let s: State = sample_state()
+        assert s.mode is .Panes
+
+        let _ = on_event(mut s, key_event('h'))
+        assert s.focus is .Explorer
+        let _ = on_event(mut s, key_event('l'))
+        assert s.focus is .Editor
+        let _ = on_event(mut s, key_event('l'))
+        assert s.focus is .Git
+        let _ = on_event(mut s, key_event('l'))
+        assert s.focus is .Git
+
+        // j duplicates Enter in PANES mode: it commits the panel without moving its selection.
+        let _ = on_event(mut s, key_event('j'))
+        assert s.mode is .Panel
+        assert s.focus is .Git
+        assert s.git_sel == 0u64
+        let _ = on_event(mut s, key_event(terminal.KEY_ESCAPE))
+        assert s.mode is .Panes
+        assert s.focus is .Git
+
+        let _ = on_event(mut s, key_event('h'))
+        assert s.focus is .Editor
+        let _ = on_event(mut s, key_event('h'))
+        assert s.focus is .Explorer
+        let _ = on_event(mut s, key_event(terminal.KEY_ENTER))
+        assert s.mode is .Panel
+
+        // Explorer works normally after Enter.
+        let _ = on_event(mut s, key_event('j'))
+        assert s.tree_sel == 1u64
+        let _ = on_event(mut s, key_event('G'))
+        assert s.tree_sel == 3u64
+        let _ = on_event(mut s, key_event('g'))
+        assert s.pending_g
+        let _ = on_event(mut s, key_event('g'))
+        assert s.tree_sel == 0u64
+        assert !s.pending_g
+
+        let _ = on_event(mut s, key_event('l'))
+        assert s.tree_sel == 1u64
+        let _ = on_event(mut s, key_event('h'))
+        assert s.tree_sel == 0u64
+        let _ = on_event(mut s, key_event('h'))
+        assert s.visible.len() == 2u64
+        let _ = on_event(mut s, key_event('l'))
+        assert s.visible.len() == 4u64
+
+        // Escape returns to pane selection; the committed panel stays selected.
+        let _ = on_event(mut s, key_event(terminal.KEY_ESCAPE))
+        assert s.mode is .Panes
+        assert s.focus is .Explorer
+
+        let _ = on_event(mut s, key_event('l'))
+        assert s.focus is .Editor
+        let _ = on_event(mut s, key_event(terminal.KEY_ENTER))
+        assert s.mode is .Panel
+        let _ = on_event(mut s, key_event('h'))
+        assert s.mode is .Panel
+        assert s.focus is .Editor
+        let _ = on_event(mut s, key_event(terminal.KEY_ESCAPE))
+        assert s.mode is .Panes
+
+        let _ = on_event(mut s, key_event('l'))
+        assert s.focus is .Git
+        let _ = on_event(mut s, key_event(terminal.KEY_ENTER))
+        assert s.mode is .Panel
+        let _ = on_event(mut s, key_event('j'))
+        assert s.git_sel == 1u64
+        let _ = on_event(mut s, key_event('k'))
+        assert s.git_sel == 0u64
+        assert on_event(mut s, key_event('q')) is .Quit
+    }
+}
+
+test "global help and g prefix inside a panel" {
+    provide { std.sys.SystemFs } {
+        let s: State = sample_state()
+        let _ = on_event(mut s, key_event('?'))
+        assert s.show_help
+        let _ = on_event(mut s, key_event('j'))
+        assert !s.show_help
+        assert s.mode is .Panes
+        assert s.focus is .Explorer
+
+        let _ = on_event(mut s, key_event(terminal.KEY_ENTER))
+        assert s.mode is .Panel
+        let _ = on_event(mut s, key_event('g'))
+        assert s.pending_g
+        let _ = on_event(mut s, key_event('j'))
+        assert !s.pending_g
+        assert s.tree_sel == 0u64
+        let _ = on_event(mut s, key_event('G'))
+        assert s.tree_sel == 3u64
+        let _ = on_event(mut s, key_event('g'))
+        let _ = on_event(mut s, key_event('g'))
+        assert s.tree_sel == 0u64
+    }
+}
+
+test "tilde opens terminal overlay, keys forward to pty and Esc hides" {
+    provide { std.sys.SystemFs } {
+        let s: State = sample_state()
+        s.terminal.running = true
+        let _ = on_event(mut s, key_event('~'))
+        assert s.terminal.open
+        let _ = on_event(mut s, key_event('e'))
+        assert std.text.from_utf8_lossy(s.terminal.pending_out.view_of()) == "e"
+        s.terminal.pending_out.clear()
+        let _ = on_event(mut s, key_event(terminal.KEY_ESCAPE))
+        assert !s.terminal.open
+
+        s.terminal.open = true
+        s.terminal.running = false
+        s.terminal.exited = true
+        let _ = on_event(mut s, key_event(terminal.KEY_ESCAPE))
+        assert !s.terminal.open
+    }
+}
+
+test "tilde opens terminal from explorer and git panels" {
+    provide { std.sys.SystemFs } {
+        let s: State = sample_state()
+        s.mode = .Panel
+        s.focus = .Explorer
+        let _ = on_event(mut s, key_event('~'))
+        assert s.terminal.open
+        let _ = on_event(mut s, key_event(terminal.KEY_ESCAPE))
+        assert !s.terminal.open
+
+        let s2: State = sample_state()
+        s2.mode = .Panel
+        s2.focus = .Git
+        let _ = on_event(mut s2, key_event('~'))
+        assert s2.terminal.open
+    }
+}
+
+test "git panel Tab toggles changes/history and navigates each section" {
+    provide { std.sys.SystemFs } {
+        let s: State = sample_state()
+        s.mode = .Panel
+        s.focus = .Git
+        s.list_h = 5u64
+        let _ = on_event(mut s, key_event('j'))
+        assert s.git_sel == 1u64
+
+        let _ = on_event(mut s, key_event(terminal.KEY_TAB))
+        assert s.git_section is .History
+        let _ = on_event(mut s, key_event('j'))
+        assert s.git_history_sel == 1u64
+        assert s.git_history_scroll == 1u64
+        assert s.git_sel == 1u64
+        assert !s.editor.loaded
+
+        let _ = on_event(mut s, key_event('j'))
+        assert s.git_history_sel == 2u64
+        let _ = on_event(mut s, key_event(terminal.KEY_ENTER))
+        assert s.focus is .Git
+        assert s.mode is .Panel
+
+        let _ = on_event(mut s, key_event('G'))
+        assert s.git_history_sel == 2u64
+        let _ = on_event(mut s, key_event('g'))
+        let _ = on_event(mut s, key_event('g'))
+        assert s.git_history_sel == 0u64
+        assert s.git_history_scroll == 0u64
+
+        let _ = on_event(mut s, key_event(terminal.KEY_TAB))
+        assert s.git_section is .Changes
+        let _ = on_event(mut s, key_event('k'))
+        assert s.git_sel == 0u64
+    }
+}

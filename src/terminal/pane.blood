@@ -1,0 +1,170 @@
+/// Terminal pane model: embedded VT emulator state, view visibility and outbound input buffer.
+///
+/// The process/PTY handle stays outside `State` (owned by the host loop); this module is pure
+/// apart from nothing — input events are encoded into `pending_out`, which the host loop writes
+/// to the PTY.
+namespace bed
+
+pub struct TerminalPane {
+    pub open: bool,
+    pub running: bool,
+    pub exited: bool,
+    pub status: str,
+    pub cols: u64,
+    pub rows: u64,
+    pub vt: vt.Terminal,
+    pub pending_out: std.bytes.Bytes,
+}
+
+pub fn TerminalPane.new() -> TerminalPane {
+    TerminalPane {
+        open: false,
+        running: false,
+        exited: false,
+        status: "",
+        cols: 78u64,
+        rows: 17u64,
+        vt: vt.Terminal.new(17u64, 78u64),
+        pending_out: std.bytes.Bytes.with_capacity(64u64),
+    }
+}
+
+/// Shows the terminal overlay; the shell process stays alive across toggles.
+pub fn TerminalPane.request_open(mut p: TerminalPane) {
+    p.open = true
+}
+
+/// Hides the overlay; a running shell stays alive for the next toggle.
+pub fn TerminalPane.hide(mut p: TerminalPane) {
+    p.open = false
+}
+
+/// Updates the grid dimensions used by the emulator and the PTY.
+pub fn TerminalPane.resize_grid(mut p: TerminalPane, rows: u64, cols: u64) {
+    let rr: u64 = if rows < 1u64 { 1u64 } else { rows }
+    let cc: u64 = if cols < 1u64 { 1u64 } else { cols }
+    if p.rows == rr && p.cols == cc {
+        return
+    }
+    p.rows = rr
+    p.cols = cc
+    vt.Terminal.resize(mut p.vt, rr, cc)
+}
+
+pub fn TerminalPane.feed(mut p: TerminalPane, bytes: [u8]) {
+    vt.Terminal.feed(mut p.vt, bytes)
+}
+
+fn is_text_scalar(code: u32) -> bool {
+    code >= 32u32 && code != 127u32 && code <= 0x10FFFFu32
+        && !(code >= 0x80u32 && code <= 0x9Fu32)
+        && !(code >= 0xD800u32 && code <= 0xDFFFu32)
+        && !(code >= 0xE000u32 && code <= 0xF8FFu32)
+}
+
+fn map_key(code: u32) -> Option<vt.Key> {
+    if code == terminal.KEY_ENTER {
+        return .Some(.Enter)
+    }
+    if code == terminal.KEY_TAB {
+        return .Some(.Tab)
+    }
+    if code == terminal.KEY_BACKSPACE {
+        return .Some(.Backspace)
+    }
+    if code == terminal.KEY_ESCAPE {
+        return .Some(.Escape)
+    }
+    if code == terminal.KEY_INSERT {
+        return .Some(.Insert)
+    }
+    if code == terminal.KEY_DELETE {
+        return .Some(.Delete)
+    }
+    if code == terminal.KEY_LEFT {
+        return .Some(.Left)
+    }
+    if code == terminal.KEY_RIGHT {
+        return .Some(.Right)
+    }
+    if code == terminal.KEY_UP {
+        return .Some(.Up)
+    }
+    if code == terminal.KEY_DOWN {
+        return .Some(.Down)
+    }
+    if code == terminal.KEY_HOME {
+        return .Some(.Home)
+    }
+    if code == terminal.KEY_END {
+        return .Some(.End)
+    }
+    if code == terminal.KEY_PAGE_UP {
+        return .Some(.PageUp)
+    }
+    if code == terminal.KEY_PAGE_DOWN {
+        return .Some(.PageDown)
+    }
+    if code >= ui.tokens.KEY_F1 && code <= ui.tokens.KEY_F1 + 34u32 {
+        let n: u32 = code - ui.tokens.KEY_F1 + 1u32
+        return .Some(.F(n.to_u8()))
+    }
+    if is_text_scalar(code) {
+        return .Some(.Char(code))
+    }
+    .None
+}
+
+fn map_mods(mods: u8) -> vt.KeyMods {
+    vt.KeyMods {
+        shift: (mods & terminal.MOD_SHIFT) != 0u8,
+        alt: (mods & terminal.MOD_ALT) != 0u8,
+        ctrl: (mods & terminal.MOD_CTRL) != 0u8,
+        super_key: (mods & terminal.MOD_SUPER) != 0u8,
+        caps_lock: (mods & terminal.MOD_CAPS_LOCK) != 0u8,
+        num_lock: (mods & terminal.MOD_NUM_LOCK) != 0u8,
+    }
+}
+
+/// Encodes one host key event for the child PTY using the emulator's current modes/kitty flags.
+pub fn TerminalPane.encode_key(mut p: TerminalPane, ev: terminal.Event) {
+    let .Key { code, mods, kind, us_key, .. } = ev else {
+        return
+    }
+    let .Some(key) = map_key(code) else {
+        return
+    }
+    let action: vt.KeyAction = if kind == terminal.KEY_RELEASE {
+        .Release
+    } else if kind == terminal.KEY_REPEAT {
+        .Repeat
+    } else {
+        .Press
+    }
+    let ctrl_alt: bool = (mods & (terminal.MOD_CTRL | terminal.MOD_ALT)) != 0u8
+    let text: str = if action != .Release && is_text_scalar(code) && !ctrl_alt {
+        std.text.from_scalar(code)
+    } else {
+        ""
+    }
+    let kev: vt.KeyEvent = vt.KeyEvent {
+        key: key,
+        mods: map_mods(mods),
+        action: action,
+        text: text,
+        shifted_key: .None,
+        base_layout_key: us_key,
+    }
+    let cfg: vt.KeyEncodeConfig = vt.KeyEncodeConfig {
+        modes: vt.Terminal.modes(p.vt),
+        kitty: vt.Terminal.kitty_flags(p.vt),
+        option_as_alt: .None,
+    }
+    vt.encode_key_into(kev, cfg, mut p.pending_out)
+}
+
+pub fn TerminalPane.encode_paste(mut p: TerminalPane, text: str) {
+    let bracketed: bool = vt.Terminal.modes(p.vt).bracketed_paste
+    vt.encode_paste_into(text, bracketed, mut p.pending_out)
+}
+

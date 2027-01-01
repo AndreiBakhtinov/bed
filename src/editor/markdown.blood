@@ -1,0 +1,469 @@
+/// Line-oriented Markdown highlighter with fenced code blocks delegated to `pkg/syntax`.
+namespace bed
+
+const MD_TEXT: u32 = 0xa4a0e8u32
+const MD_HEADING: u32 = 0xdbbfefu32
+const MD_BOLD: u32 = 0xffffffffu32
+const MD_CODE: u32 = 0xeccdbau32
+const MD_LINK_TEXT: u32 = 0xeccdbau32
+const MD_LINK_URL: u32 = 0xccccccu32
+const MD_QUOTE: u32 = 0x697c81u32
+const MD_LIST: u32 = 0xefba5du32
+const MD_FENCE: u32 = 0x697c81u32
+const MD_RULE: u32 = 0x5a5977u32
+const MD_TASK_DONE: u32 = 0x9ff28fu32
+
+pub struct MdState {
+    pub in_fence: bool
+    pub fence_char: u8
+    pub fence_len: u8
+    pub fence_lexer: syntax.Lexer
+    pub in_frontmatter: bool
+    pub fm_lexer: syntax.Lexer
+}
+
+pub fn md_state_new() -> MdState {
+    MdState {
+        in_fence: false,
+        fence_char: 0u8,
+        fence_len: 0u8,
+        fence_lexer: syntax.start(""),
+        in_frontmatter: false,
+        fm_lexer: syntax.start(""),
+    }
+}
+
+fn md_rgb(rgb: u32) -> ui.tokens.PackedColor {
+    ui.tokens.PackedColor.hex(rgb)
+}
+
+fn md_push(mut out: Vec<HiSpan>, start: u64, end: u64, rgb: u32, attrs: u16) {
+    push_hi(mut out, start, end, md_rgb(rgb), attrs)
+}
+
+fn md_append_syntax(mut out: Vec<HiSpan>, line: str, lexer_in: syntax.Lexer, mut syn: Vec<syntax.Span>) -> syntax.Lexer {
+    let lex: syntax.Lexer = lexer_in
+    syn.clear()
+    syntax.lex_line(mut lex, line, mut syn)
+    let cur: u64 = 0u64
+    for sp in syn {
+        if sp.start > cur {
+            md_push(mut out, cur, sp.start, MD_TEXT, 0u16)
+        }
+        md_push(mut out, sp.start, sp.end, tone_rgb(sp.tone), 0u16)
+        cur = sp.end
+    }
+    if cur < line.len() {
+        md_push(mut out, cur, line.len(), MD_TEXT, 0u16)
+    }
+    lex
+}
+
+fn md_leading_spaces(line: str) -> u64 {
+    let i: u64 = 0u64
+    while i < line.len() && line.byte(i) == ' ' {
+        i += 1u64
+    }
+    i
+}
+
+fn md_only_ws(line: str, from: u64) -> bool {
+    let i: u64 = from
+    while i < line.len() {
+        let b: u8 = line.byte(i)
+        if b != ' ' && b != '\t' && b != '\r' {
+            return false
+        }
+        i += 1u64
+    }
+    true
+}
+
+fn md_is_frontmatter_delim(line: str) -> bool {
+    let i: u64 = 0u64
+    while i < line.len() && (line.byte(i) == ' ' || line.byte(i) == '\t') {
+        i += 1u64
+    }
+    if i + 3u64 > line.len() {
+        return false
+    }
+    if line.byte(i) != '-' || line.byte(i + 1u64) != '-' || line.byte(i + 2u64) != '-' {
+        return false
+    }
+    md_only_ws(line, i + 3u64)
+}
+
+fn md_fence_open(line: str) -> Option<(u8, u8, u64)> {
+    let sp: u64 = md_leading_spaces(line)
+    if sp > 3u64 || sp >= line.len() {
+        return .None
+    }
+    let ch: u8 = line.byte(sp)
+    if ch != '`' && ch != '~' {
+        return .None
+    }
+    let i: u64 = sp
+    while i < line.len() && line.byte(i) == ch {
+        i += 1u64
+    }
+    let run: u64 = i - sp
+    if run < 3u64 {
+        return .None
+    }
+    .Some((ch, run.to_u8(), i))
+}
+
+fn md_fence_close(line: str, ch: u8, min_len: u8) -> bool {
+    let sp: u64 = md_leading_spaces(line)
+    if sp > 3u64 || sp >= line.len() || line.byte(sp) != ch {
+        return false
+    }
+    let i: u64 = sp
+    while i < line.len() && line.byte(i) == ch {
+        i += 1u64
+    }
+    if i - sp < min_len.to_u64() {
+        return false
+    }
+    md_only_ws(line, i)
+}
+
+fn md_fence_lang(line: str, after: u64) -> str {
+    let n: u64 = line.len()
+    let i: u64 = after
+    while i < n && (line.byte(i) == ' ' || line.byte(i) == '\t') {
+        i += 1u64
+    }
+    let start: u64 = i
+    while i < n && line.byte(i) != ' ' && line.byte(i) != '\t' && line.byte(i) != '\r' {
+        i += 1u64
+    }
+    if i > start { line[start..i].clone() } else { "" }
+}
+
+fn md_is_hr(line: str) -> bool {
+    let ch: u8 = 0u8
+    let count: u64 = 0u64
+    for i in 0..line.len() {
+        let b: u8 = line.byte(i)
+        if b == ' ' || b == '\t' || b == '\r' {
+            continue
+        }
+        if b != '-' && b != '*' && b != '_' {
+            return false
+        }
+        if ch == 0u8 {
+            ch = b
+        } else if ch != b {
+            return false
+        }
+        count += 1u64
+    }
+    count >= 3u64
+}
+
+fn md_list_prefix(line: str, sp: u64) -> Option<u64> {
+    let n: u64 = line.len()
+    if sp >= n {
+        return .None
+    }
+    let b: u8 = line.byte(sp)
+    let i: u64 = sp
+    if b == '-' || b == '+' || b == '*' {
+        i = sp + 1u64
+    } else if b >= '0' && b <= '9' {
+        while i < n && line.byte(i) >= '0' && line.byte(i) <= '9' {
+            i += 1u64
+        }
+        if i >= n {
+            return .None
+        }
+        let d: u8 = line.byte(i)
+        if d != '.' && d != ')' {
+            return .None
+        }
+        i += 1u64
+    } else {
+        return .None
+    }
+    if i < n && line.byte(i) != ' ' && line.byte(i) != '\t' {
+        return .None
+    }
+    if i < n {
+        i += 1u64
+    }
+    .Some(i)
+}
+
+fn md_find_byte(line: str, from: u64, end: u64, target: u8) -> Option<u64> {
+    let i: u64 = from
+    while i < end {
+        if line.byte(i) == target {
+            return .Some(i)
+        }
+        i += 1u64
+    }
+    .None
+}
+
+fn md_find_delim(line: str, from: u64, end: u64, ch: u8, dlen: u64) -> Option<u64> {
+    let i: u64 = from
+    while i + dlen <= end {
+        if line.byte(i) == ch {
+            let ok: bool = true
+            for k in 0..dlen {
+                if line.byte(i + k) != ch {
+                    ok = false
+                }
+            }
+            if ok {
+                return .Some(i)
+            }
+        }
+        i += 1u64
+    }
+    .None
+}
+
+fn md_inline(
+    mut out: Vec<HiSpan>, line: str, start: u64, end: u64, fg: ui.tokens.PackedColor, attrs: u16,
+) {
+    if start >= end {
+        return
+    }
+    let plain_start: u64 = start
+    let i: u64 = start
+    while i < end {
+        let b: u8 = line.byte(i)
+        if b == '\\' && i + 1u64 < end {
+            i += 2u64
+            continue
+        }
+        if b == '`' {
+            let run_start: u64 = i
+            let run_len: u64 = 0u64
+            while i + run_len < end && line.byte(i + run_len) == '`' {
+                run_len += 1u64
+            }
+            let j: u64 = run_start + run_len
+            let close_opt: Option<u64> = .None
+            while j < end {
+                if line.byte(j) == '`' {
+                    let cs: u64 = j
+                    while j < end && line.byte(j) == '`' {
+                        j += 1u64
+                    }
+                    if j - cs == run_len {
+                        close_opt = .Some(cs)
+                        break
+                    }
+                } else {
+                    j += 1u64
+                }
+            }
+            match close_opt {
+                .Some(close) => {
+                    push_hi(mut out, plain_start, run_start, fg, attrs)
+                    let close_end: u64 = close + run_len
+                    push_hi(mut out, run_start, close_end, md_rgb(MD_CODE), attrs)
+                    i = close_end
+                    plain_start = i
+                    continue
+                },
+                .None => {
+                    i = run_start + run_len
+                    continue
+                },
+            }
+        }
+        if b == '*' || b == '_' || b == '~' {
+            let dlen: u64 = 1u64
+            let is_bold: bool = b != '~' && i + 1u64 < end && line.byte(i + 1u64) == b
+            let is_strike: bool = b == '~' && i + 1u64 < end && line.byte(i + 1u64) == '~'
+            if b == '~' && !is_strike {
+                i += 1u64
+                continue
+            }
+            if is_bold {
+                dlen = 2u64
+            } else if is_strike {
+                dlen = 2u64
+            } else if i + 1u64 < end && line.byte(i + 1u64) == b {
+                i += 2u64
+                continue
+            }
+            let inner_start: u64 = i + dlen
+            let close_opt: Option<u64> = md_find_delim(line, inner_start, end, b, dlen)
+            match close_opt {
+                .Some(close) => {
+                    push_hi(mut out, plain_start, i, fg, attrs)
+                    let new_fg: ui.tokens.PackedColor = if is_bold && fg == md_rgb(MD_TEXT) {
+                        md_rgb(MD_BOLD)
+                    } else if is_strike {
+                        md_rgb(MD_QUOTE)
+                    } else {
+                        fg
+                    }
+                    let new_attrs: u16 = attrs | (if is_bold {
+                        ui.tokens.ATTR_BOLD
+                    } else if is_strike {
+                        ui.tokens.ATTR_STRIKE
+                    } else {
+                        ui.tokens.ATTR_ITALIC
+                    })
+                    push_hi(mut out, i, inner_start, new_fg, new_attrs)
+                    if close > inner_start {
+                        md_inline(mut out, line, inner_start, close, new_fg, new_attrs)
+                    }
+                    let close_end: u64 = close + dlen
+                    push_hi(mut out, close, close_end, new_fg, new_attrs)
+                    i = close_end
+                    plain_start = i
+                    continue
+                },
+                .None => {
+                    i += dlen
+                    continue
+                },
+            }
+        }
+        if b == '[' {
+            let br_opt: Option<u64> = md_find_byte(line, i + 1u64, end, ']')
+            match br_opt {
+                .Some(br) => {
+                    if br + 1u64 < end && line.byte(br + 1u64) == '(' {
+                        let par_opt: Option<u64> = md_find_byte(line, br + 2u64, end, ')')
+                        match par_opt {
+                            .Some(par) => {
+                                push_hi(mut out, plain_start, i, fg, attrs)
+                                push_hi(mut out, i, br + 1u64, md_rgb(MD_LINK_TEXT), attrs)
+                                push_hi(mut out, br + 1u64, par + 1u64, md_rgb(MD_LINK_URL), attrs | ui.tokens.ATTR_UNDERLINE)
+                                i = par + 1u64
+                                plain_start = i
+                                continue
+                            },
+                            .None => (),
+                        }
+                    }
+                },
+                .None => (),
+            }
+        }
+        i += 1u64
+    }
+    push_hi(mut out, plain_start, end, fg, attrs)
+}
+
+fn md_normal_line(line: str, mut out: Vec<HiSpan>) {
+    let n: u64 = line.len()
+    if n == 0u64 {
+        return
+    }
+    let sp: u64 = md_leading_spaces(line)
+    if sp <= 3u64 && sp < n && line.byte(sp) == '#' {
+        let i: u64 = sp
+        while i < n && line.byte(i) == '#' && i - sp < 7u64 {
+            i += 1u64
+        }
+        let hashes: u64 = i - sp
+        if hashes >= 1u64 && hashes <= 6u64 && (i >= n || line.byte(i) == ' ' || line.byte(i) == '\t') {
+            md_push(mut out, 0u64, i, MD_HEADING, ui.tokens.ATTR_BOLD)
+            md_inline(mut out, line, i, n, md_rgb(MD_HEADING), ui.tokens.ATTR_BOLD)
+            return
+        }
+    }
+    if md_is_hr(line) {
+        md_push(mut out, 0u64, n, MD_RULE, 0u16)
+        return
+    }
+    if sp <= 3u64 && sp < n && line.byte(sp) == '>' {
+        let i: u64 = sp + 1u64
+        if i < n && line.byte(i) == ' ' {
+            i += 1u64
+        }
+        if sp > 0u64 {
+            md_push(mut out, 0u64, sp, MD_TEXT, 0u16)
+        }
+        md_push(mut out, sp, i, MD_QUOTE, 0u16)
+        if i < n {
+            md_inline(mut out, line, i, n, md_rgb(MD_TEXT), 0u16)
+        }
+        return
+    }
+    let lp: Option<u64> = md_list_prefix(line, sp)
+    match lp {
+        .Some(marker_end) => {
+            if sp > 0u64 {
+                md_push(mut out, 0u64, sp, MD_TEXT, 0u16)
+            }
+            md_push(mut out, sp, marker_end, MD_LIST, ui.tokens.ATTR_BOLD)
+            let pos: u64 = marker_end
+            if pos + 3u64 <= n && line.byte(pos) == '[' && line.byte(pos + 2u64) == ']' {
+                let c: u8 = line.byte(pos + 1u64)
+                if c == ' ' || c == 'x' || c == 'X' {
+                    let rgb: u32 = if c == ' ' { MD_LIST } else { MD_TASK_DONE }
+                    md_push(mut out, pos, pos + 3u64, rgb, 0u16)
+                    pos += 3u64
+                    if pos < n && (line.byte(pos) == ' ' || line.byte(pos) == '\t') {
+                        md_push(mut out, pos, pos + 1u64, MD_TEXT, 0u16)
+                        pos += 1u64
+                    }
+                }
+            }
+            if pos < n {
+                md_inline(mut out, line, pos, n, md_rgb(MD_TEXT), 0u16)
+            }
+            return
+        },
+        .None => (),
+    }
+    md_inline(mut out, line, 0u64, n, md_rgb(MD_TEXT), 0u16)
+}
+
+/// Processes one Markdown line: writes full-line coverage spans into `out` and returns the state
+/// for the next line.
+pub fn md_collect_line(
+    st: MdState, line: str, row: u64, mut out: Vec<HiSpan>, mut syn: Vec<syntax.Span>,
+) -> MdState {
+    let state: MdState = st.clone()
+    let n: u64 = line.len()
+    if state.in_frontmatter {
+        if md_is_frontmatter_delim(line) {
+            md_push(mut out, 0u64, n, MD_FENCE, 0u16)
+            state.in_frontmatter = false
+        } else if n > 0u64 {
+            state.fm_lexer = md_append_syntax(mut out, line, state.fm_lexer, mut syn)
+        }
+        return state
+    }
+    if state.in_fence {
+        if md_fence_close(line, state.fence_char, state.fence_len) {
+            md_push(mut out, 0u64, n, MD_FENCE, 0u16)
+            state.in_fence = false
+        } else if n > 0u64 {
+            state.fence_lexer = md_append_syntax(mut out, line, state.fence_lexer, mut syn)
+        }
+        return state
+    }
+    if row == 0u64 && md_is_frontmatter_delim(line) {
+        state.in_frontmatter = true
+        state.fm_lexer = syntax.start("yaml")
+        md_push(mut out, 0u64, n, MD_FENCE, 0u16)
+        return state
+    }
+    let fence_opt = md_fence_open(line)
+    match fence_opt {
+        .Some((ch, run, after)) => {
+            let lang: str = md_fence_lang(line, after)
+            state.in_fence = true
+            state.fence_char = ch
+            state.fence_len = run
+            state.fence_lexer = syntax.start(lang)
+            md_push(mut out, 0u64, n, MD_FENCE, 0u16)
+            return state
+        },
+        .None => (),
+    }
+    md_normal_line(line, mut out)
+    state
+}

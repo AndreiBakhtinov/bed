@@ -1,0 +1,57 @@
+/// Helix-derived purple theme for blood editor.
+///
+/// Palette values are taken from Helix's built-in default theme (`theme.toml`, dark palette:
+/// midnight, revolver, bossanova, lilac, lavender, delta, selection #540099, plus semantic
+/// warning/error/success accents). `tui.Theme` expects `PackedColor`/`InkPen`; RGB values are
+/// quantized by the terminal encoder for 256/16-color terminals.
+namespace bed
+
+pub const HELIX_BG_SUNKEN: u32 = 0x281733u32
+pub const HELIX_BG_BASE: u32 = 0x3b224cu32
+pub const HELIX_BG_RAISED: u32 = 0x452859u32
+pub const HELIX_BG_OVERLAY: u32 = 0x281733u32
+pub const HELIX_SELECTION: u32 = 0x540099u32
+pub const HELIX_TEXT: u32 = 0xa4a0e8u32
+pub const HELIX_TITLE: u32 = 0xdbbfefu32
+pub const HELIX_FAINT: u32 = 0x697c81u32
+pub const HELIX_ACCENT: u32 = 0xdbbfefu32
+pub const HELIX_OK: u32 = 0x9ff28fu32
+pub const HELIX_WARN: u32 = 0xffcd1cu32
+pub const HELIX_DANGER: u32 = 0xf47868u32
+pub const HELIX_BORDER: u32 = 0x452859u32
+pub const HELIX_BORDER_FOCUS: u32 = 0x6f44f0u32
+pub const HELIX_HELP_BG: u32 = 0x7958dcu32
+pub const HELIX_HELP_FG: u32 = 0x171452u32
+
+@inline
+pub fn helix_color(rgb: u32) -> ui.tokens.PackedColor {
+    ui.tokens.PackedColor.hex(rgb)
+}
+
+fn helix_ink(rgb: u32, attributes: u16) -> tui.InkPen {
+    tui.InkPen { foreground: ui.tokens.PackedColor.hex(rgb), attributes: attributes }
+}
+
+/// Builds the Helix-inspired theme while preserving the terminal color depth and mode.
+pub fn helix_theme(depth: std.sys.ColorDepth) -> tui.Theme {
+    let base: tui.Theme = tui.Theme.dark(depth)
+    tui.Theme {
+        sunken: ui.tokens.PackedColor.hex(HELIX_BG_SUNKEN),
+        base: ui.tokens.PackedColor.hex(HELIX_BG_BASE),
+        raised: ui.tokens.PackedColor.hex(HELIX_BG_RAISED),
+        overlay: ui.tokens.PackedColor.hex(HELIX_BG_OVERLAY),
+        selected: ui.tokens.PackedColor.hex(HELIX_SELECTION),
+        text: helix_ink(HELIX_TEXT, 0u16),
+        title: helix_ink(HELIX_TITLE, ui.tokens.ATTR_BOLD),
+        quiet: helix_ink(HELIX_TEXT, ui.tokens.ATTR_DIM),
+        faint: helix_ink(HELIX_FAINT, 0u16),
+        accent: helix_ink(HELIX_ACCENT, 0u16),
+        link: helix_ink(HELIX_TEXT, ui.tokens.ATTR_UNDERLINE),
+        ok: helix_ink(HELIX_OK, 0u16),
+        warn: helix_ink(HELIX_WARN, 0u16),
+        danger: helix_ink(HELIX_DANGER, 0u16),
+        border: ui.tokens.PackedColor.hex(HELIX_BORDER),
+        border_focus: ui.tokens.PackedColor.hex(HELIX_BORDER_FOCUS),
+        ..base
+    }
+}

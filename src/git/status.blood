@@ -1,0 +1,87 @@
+/// Read-only Git status snapshot for the right-hand panel.
+///
+/// All Git work happens on load/refresh through the pure-Blood `pkg/git` library; rendering
+/// walks the cached `rows` array and never shells out or reads `.git`.
+namespace bed
+
+pub const TONE_NEUTRAL: u8 = 0u8
+pub const TONE_OK: u8 = 1u8
+pub const TONE_WARN: u8 = 2u8
+pub const TONE_DANGER: u8 = 3u8
+pub const TONE_QUIET: u8 = 4u8
+
+/// One rendered status line (`XY path`), precomputed for allocation-free drawing.
+pub struct GitRow {
+    pub code: str
+    pub path: str
+    pub tone: u8
+}
+
+/// Cached working-tree snapshot; `available = false` means the root is not a Git repository.
+pub struct GitInfo {
+    pub available: bool
+    pub branch: str
+    pub rows: Vec<GitRow>
+    pub history: Vec<GitCommit>
+    pub message: str
+}
+
+fn entry_tone(e: git.status.Entry) -> u8 {
+    if !(e.conflict is git.status.ConflictState.None) {
+        return TONE_DANGER
+    }
+    if e.worktree is git.status.WorktreeState.Untracked {
+        return TONE_OK
+    }
+    if e.worktree is git.status.WorktreeState.Ignored {
+        return TONE_QUIET
+    }
+    if e.index is git.status.IndexState.Deleted || e.worktree is git.status.WorktreeState.Deleted {
+        return TONE_DANGER
+    }
+    if e.index is git.status.IndexState.Added || e.worktree is git.status.WorktreeState.Added {
+        return TONE_OK
+    }
+    if e.index is git.status.IndexState.Modified
+        || e.worktree is git.status.WorktreeState.Modified
+        || e.index is git.status.IndexState.TypeChanged
+        || e.worktree is git.status.WorktreeState.TypeChanged
+    {
+        return TONE_WARN
+    }
+    TONE_NEUTRAL
+}
+
+/// Fallback snapshot used when the root is not inside a Git working tree.
+pub fn unavailable() -> GitInfo {
+    GitInfo {
+        available: false,
+        branch: "",
+        rows: Vec.new(),
+        history: Vec.new(),
+        message: "not a git repository",
+    }
+}
+
+priv fn read_git(root: str) -> GitInfo needs { std.sys.Fs } fails { git.Error, std.sys.IoError } {
+    let repo: git.Repo = git.open(root)?
+    if repo.bare {
+        return unavailable()
+    }
+    let branch: str = match git.refs.head_branch(repo)? {
+        .Some(name) => name,
+        .None => "HEAD",
+    }
+    let entries: Vec<git.status.Entry> = git.status.status(repo, git.status.Options.default())?
+    let rows: Vec<GitRow> = Vec.with_capacity(entries.len())
+    for e in entries {
+        rows.push(GitRow { code: e.xy().clone(), path: e.path.clone(), tone: entry_tone(e) })
+    }
+    let history: Vec<GitCommit> = history_for_repo(repo) ?? Vec.new()
+    GitInfo { available: true, branch: branch, rows: rows, history: history, message: "" }
+}
+
+/// Loads a fresh status snapshot; callers provide a fallback with `??` when outside a repo.
+pub fn load_git(root: str) -> GitInfo needs { std.sys.Fs } fails { git.Error, std.sys.IoError } {
+    read_git(root)?
+}

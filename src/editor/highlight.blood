@@ -1,0 +1,202 @@
+/// Incremental syntax highlighting cache over a Buffer using `pkg/syntax` and a built-in
+/// line-oriented Markdown lexer.
+///
+/// Per-line lexer start states are cached; an edit only invalidates states at/after the changed
+/// row (`Buffer.dirty_from`). Rendering asks for styled spans of visible lines and reuses one Vec.
+namespace bed
+
+/// One styled highlight span (`[start, end)` byte offsets) ready for the editor renderer.
+@derive(Copy, Eq)
+pub struct HiSpan {
+    pub start: u64
+    pub end: u64
+    pub fg: ui.tokens.PackedColor
+    pub attrs: u16
+}
+
+@derive(Copy)
+pub enum HighlightKind {
+    Syntax
+    Markdown
+}
+
+pub struct HighlightState {
+    pub kind: HighlightKind
+    pub initial: syntax.Lexer
+    pub line_starts: Vec<syntax.Lexer>
+    pub md_initial: MdState
+    pub md_starts: Vec<MdState>
+    pub scratch: Vec<syntax.Span>
+    pub seen_epoch: u64
+}
+
+fn extension_hint(path: str) -> str {
+    let slash: u64 = 0u64
+    let dot: u64 = 0u64
+    let has_dot: bool = false
+    for i in 0..path.len() {
+        let b: u8 = path.byte(i)
+        if b == '/' {
+            slash = i + 1u64
+            dot = slash
+            has_dot = false
+        } else if b == '.' && i >= slash {
+            dot = i
+            has_dot = true
+        }
+    }
+    let _ = slash
+    if has_dot && dot + 1u64 < path.len() {
+        path[dot + 1u64..path.len()].clone()
+    } else {
+        ""
+    }
+}
+
+fn is_markdown_ext(ext: str) -> bool {
+    ext == "md" || ext == "MD" || ext == "markdown" || ext == "mdx" || ext == "mkd"
+}
+
+pub fn HighlightState.new(path: str) -> HighlightState {
+    let ext: str = extension_hint(path)
+    let initial: syntax.Lexer = syntax.start(ext)
+    let starts: Vec<syntax.Lexer> = Vec.with_capacity(256u64)
+    starts.push(initial)
+    let md_initial: MdState = md_state_new()
+    if is_markdown_ext(ext) {
+        let md_starts: Vec<MdState> = Vec.with_capacity(256u64)
+        md_starts.push(md_initial.clone())
+        HighlightState {
+            kind: .Markdown,
+            initial: initial,
+            line_starts: Vec.new(),
+            md_initial: md_initial,
+            md_starts: md_starts,
+            scratch: Vec.with_capacity(128u64),
+            seen_epoch: 0u64,
+        }
+    } else {
+        HighlightState {
+            kind: .Syntax,
+            initial: initial,
+            line_starts: starts,
+            md_initial: md_initial,
+            md_starts: Vec.new(),
+            scratch: Vec.with_capacity(128u64),
+            seen_epoch: 0u64,
+        }
+    }
+}
+
+/// Invalidates cached lexer states from the first changed row onward.
+pub fn HighlightState.sync(mut h: HighlightState, b: Buffer) {
+    if h.seen_epoch == b.edit_epoch {
+        return
+    }
+    let keep: u64 = b.dirty_from + 1u64
+    if h.kind is .Markdown {
+        if keep < h.md_starts.len() {
+            h.md_starts.truncate(keep)
+        }
+        if h.md_starts.len() == 0u64 {
+            h.md_starts.push(h.md_initial.clone())
+        }
+    } else {
+        if keep < h.line_starts.len() {
+            h.line_starts.truncate(keep)
+        }
+        if h.line_starts.len() == 0u64 {
+            h.line_starts.push(h.initial)
+        }
+    }
+    h.seen_epoch = b.edit_epoch
+}
+
+/// Collects styled spans for `row`, advancing the cached lexer states as needed.
+pub fn HighlightState.collect_line(
+    mut h: HighlightState, b: Buffer, row: u64, mut out: Vec<HiSpan>,
+) {
+    HighlightState.sync(mut h, b)
+    out.clear()
+    if row >= b.lines.len() {
+        return
+    }
+    if h.kind is .Markdown {
+        while h.md_starts.len() <= row && h.md_starts.len() < b.lines.len() {
+            let idx: u64 = h.md_starts.len() - 1u64
+            let st: MdState = h.md_starts[idx].clone()
+            let line: str = b.lines[idx]
+            out.clear()
+            let next: MdState = md_collect_line(st, line, idx, mut out, mut h.scratch)
+            h.md_starts.push(next)
+        }
+        if row < h.md_starts.len() {
+            let st: MdState = h.md_starts[row].clone()
+            out.clear()
+            let line: str = b.lines[row]
+            let _ = md_collect_line(st, line, row, mut out, mut h.scratch)
+        }
+        return
+    }
+    while h.line_starts.len() <= row && h.line_starts.len() < b.lines.len() {
+        let idx: u64 = h.line_starts.len() - 1u64
+        let lex: syntax.Lexer = h.line_starts[idx]
+        h.scratch.clear()
+        let line: str = b.lines[idx]
+        syntax.lex_line(mut lex, line, mut h.scratch)
+        h.line_starts.push(lex)
+    }
+    if row < h.line_starts.len() {
+        let lex: syntax.Lexer = h.line_starts[row]
+        h.scratch.clear()
+        let line: str = b.lines[row]
+        syntax.lex_line(mut lex, line, mut h.scratch)
+        let mut_cur: u64 = 0u64
+        for sp in h.scratch {
+            if sp.start > mut_cur {
+                push_hi(mut out, mut_cur, sp.start, ui.tokens.PackedColor.hex(tone_rgb(.Plain)), 0u16)
+            }
+            push_hi(mut out, sp.start, sp.end, ui.tokens.PackedColor.hex(tone_rgb(sp.tone)), 0u16)
+            mut_cur = sp.end
+        }
+        if mut_cur < line.len() {
+            push_hi(mut out, mut_cur, line.len(), ui.tokens.PackedColor.hex(tone_rgb(.Plain)), 0u16)
+        }
+    }
+}
+
+/// Appends a span, merging with the previous span when the style is identical.
+pub fn push_hi(mut out: Vec<HiSpan>, start: u64, end: u64, fg: ui.tokens.PackedColor, attrs: u16) {
+    if end <= start {
+        return
+    }
+    let n: u64 = out.len()
+    if n > 0u64 && out[n - 1u64].end == start && out[n - 1u64].fg == fg && out[n - 1u64].attrs == attrs {
+        out[n - 1u64].end = end
+    } else {
+        out.push(HiSpan { start: start, end: end, fg: fg, attrs: attrs })
+    }
+}
+
+/// Mapping from syntax tone to Helix default theme colors.
+pub fn tone_rgb(tone: syntax.Tone) -> u32 {
+    match tone {
+        .Keyword => 0xdbbfefu32,
+        .StringLit => 0xccccccu32,
+        .Comment => 0x697c81u32,
+        .Number => 0xe8dca0u32,
+        .Type => 0xffffffffu32,
+        .Function => 0xffffffffu32,
+        .Property => 0xffffffffu32,
+        .Parameter => 0xa4a0e8u32,
+        .Variable => 0xa4a0e8u32,
+        .Constant => 0xffffffffu32,
+        .Operator => 0xdbbfefu32,
+        .Punctuation => 0xa4a0e8u32,
+        .Addition => 0x35bf86u32,
+        .Deletion => 0xf22c86u32,
+        .Info => 0x6f44f0u32,
+        .Space => 0xa4a0e8u32,
+        .Plain => 0xa4a0e8u32,
+    }
+}

@@ -1,0 +1,111 @@
+/// Buffer editing, cursor motion, undo/redo and file I/O tests.
+namespace bed
+
+fn text_buf(text: str) -> Buffer {
+    Buffer.from_text("/tmp/test.blood", text)
+}
+
+test "split and render preserve trailing newline" {
+    let b1: Buffer = text_buf("a\nb\n")
+    assert b1.lines.len() == 2u64
+    assert b1.lines[0] == "a"
+    assert b1.lines[1] == "b"
+    assert b1.trailing_newline
+    assert Buffer.render_text(b1) == "a\nb\n"
+
+    let b2: Buffer = text_buf("a\nb")
+    assert !b2.trailing_newline
+    assert Buffer.render_text(b2) == "a\nb"
+
+    let b3: Buffer = text_buf("")
+    assert b3.lines.len() == 1u64
+    assert Buffer.render_text(b3) == ""
+}
+
+test "insert text, newline and backspace edit lines" {
+    let b: Buffer = text_buf("abc")
+    Buffer.set_cursor(mut b, 0u64, 1u64)
+    Buffer.insert_str(mut b, std.text.from_scalar('X'))
+    assert b.lines[0] == "aXbc"
+    assert b.cursor_col == 2u64
+    assert b.modified
+
+    Buffer.insert_str(mut b, "\n")
+    assert b.lines.len() == 2u64
+    assert b.lines[0] == "aX"
+    assert b.lines[1] == "bc"
+    assert b.cursor_row == 1u64
+    assert b.cursor_col == 0u64
+
+    Buffer.backspace(mut b)
+    assert b.lines.len() == 1u64
+    assert b.lines[0] == "aXbc"
+    assert b.cursor_row == 0u64
+    assert b.cursor_col == 2u64
+}
+
+test "delete positions charwise and linewise" {
+    let b: Buffer = text_buf("one\ntwo\nthree")
+    let removed: str = Buffer.delete_positions(mut b, 1u64, 0u64, 1u64, 3u64, false)
+    assert removed == "two"
+    assert b.lines[1] == ""
+    assert b.lines.len() == 3u64
+
+    let line: str = Buffer.delete_positions(mut b, 2u64, 0u64, 2u64, 0u64, true)
+    assert line == "three"
+    assert b.lines.len() == 2u64
+    assert b.cursor_row == 1u64
+}
+
+test "undo and redo restore edits" {
+    let b: Buffer = text_buf("abc")
+    Buffer.set_cursor(mut b, 0u64, 3u64)
+    Buffer.insert_str(mut b, "def")
+    assert b.lines[0] == "abcdef"
+    Buffer.insert_str(mut b, "\n")
+    assert b.lines.len() == 2u64
+    Buffer.undo(mut b)
+    assert b.lines.len() == 1u64
+    assert b.lines[0] == "abcdef"
+    Buffer.undo(mut b)
+    assert b.lines[0] == "abc"
+    Buffer.redo(mut b)
+    assert b.lines[0] == "abcdef"
+    Buffer.redo(mut b)
+    assert b.lines.len() == 2u64
+}
+
+test "word motions move across words and lines" {
+    let b: Buffer = text_buf("foo bar_baz\nqux")
+    Buffer.word_next(mut b)
+    assert b.cursor_row == 0u64
+    assert b.cursor_col == 4u64
+    Buffer.word_next(mut b)
+    assert b.cursor_row == 1u64
+    assert b.cursor_col == 0u64
+    Buffer.word_prev(mut b)
+    assert b.cursor_row == 0u64
+    assert b.cursor_col == 4u64
+    Buffer.word_end(mut b)
+    assert b.cursor_row == 0u64
+    assert b.cursor_col == 10u64
+}
+
+test "open and save round-trip file" {
+    provide { std.sys.SystemEnv, std.sys.SystemFs } {
+        let td: std.r#test.TempDir = std.r#test.TempDir.with_prefix("bed-buf")?
+        defer std.r#test.TempDir.close_quiet(move td)
+        let path: str = td.join("a.blood")?
+        std.sys.write_text(path, "hello\nworld\n")?
+        let b: Buffer = Buffer.open(path)?
+        assert b.lines.len() == 2u64
+        assert !b.modified
+        Buffer.set_cursor(mut b, 1u64, 5u64)
+        Buffer.insert_str(mut b, std.text.from_scalar('!'))
+        let err: Option<str> = Buffer.save(mut b)
+        assert err is .None
+        assert !b.modified
+        let reloaded: str = std.sys.Fs.read_text(path)?
+        assert reloaded == "hello\nworld!\n"
+    }
+}
