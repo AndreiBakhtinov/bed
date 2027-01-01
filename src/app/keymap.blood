@@ -45,6 +45,30 @@ pub fn on_event(mut s: State, ev: terminal.Event) -> tui.Action needs { std.sys.
         }
         return .Quit
     }
+    if s.commit_open {
+        if code == terminal.KEY_ESCAPE || code == terminal.KEY_ENTER || code == 'q' {
+            s.close_commit_view()
+        } else if code == 'j' || code == terminal.KEY_DOWN {
+            s.scroll_commit_view(true, 1u64)
+        } else if code == 'k' || code == terminal.KEY_UP {
+            s.scroll_commit_view(false, 1u64)
+        } else if code == 'g' || code == terminal.KEY_HOME {
+            s.scroll_commit_view(false, std.u64.MAX)
+        } else if code == 'G' || code == terminal.KEY_END {
+            s.scroll_commit_view(true, std.u64.MAX)
+        } else if code == terminal.KEY_PAGE_DOWN
+            || ((mods & terminal.MOD_CTRL) != 0 && (code == 'd' || code == 'D'))
+        {
+            let page: u64 = if s.commit_viewport_h > 1u64 { s.commit_viewport_h - 1u64 } else { 1u64 }
+            s.scroll_commit_view(true, page)
+        } else if code == terminal.KEY_PAGE_UP
+            || ((mods & terminal.MOD_CTRL) != 0 && (code == 'u' || code == 'U'))
+        {
+            let page: u64 = if s.commit_viewport_h > 1u64 { s.commit_viewport_h - 1u64 } else { 1u64 }
+            s.scroll_commit_view(false, page)
+        }
+        return .Redraw
+    }
     let editor_input: bool = s.mode is .Panel && s.focus is .Editor
         && (s.editor.vim_mode is .Insert || s.editor.vim_mode is .Command)
     if !editor_input && (code == '~' || code == '`') {
@@ -114,6 +138,16 @@ pub fn on_event(mut s: State, ev: terminal.Event) -> tui.Action needs { std.sys.
             s.sync_preview()
             return .Redraw
         }
+        return .Redraw
+    }
+    if code == 'c' && s.focus is .Git {
+        s.refresh_git()
+        s.select_git_section(.Changes)
+        return .Redraw
+    }
+    if code == 'h' && s.focus is .Git {
+        s.refresh_git()
+        s.select_git_section(.History)
         return .Redraw
     }
     if code == 'g' {

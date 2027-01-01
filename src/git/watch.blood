@@ -39,6 +39,8 @@ pub fn git_watch_signature(root: str) -> str needs { std.sys.Fs } {
         let ref_path: str = std.path.join_in(flavor, repo.common_dir, target)
         out.push("|RF:")
         out.push(watch_stat_key(ref_path))
+        out.push("|RC:")
+        out.push(std.sys.Fs.read_text(ref_path.clone()) ?? "")
     }
     out
 }

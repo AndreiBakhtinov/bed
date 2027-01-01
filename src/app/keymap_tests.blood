@@ -209,6 +209,10 @@ test "git panel Tab toggles changes/history and navigates each section" {
         let _ = on_event(mut s, key_event(terminal.KEY_ENTER))
         assert s.focus is .Git
         assert s.mode is .Panel
+        assert s.commit_open
+        assert s.commit_detail.hash == "ccccccc"
+        let _ = on_event(mut s, key_event(terminal.KEY_ESCAPE))
+        assert !s.commit_open
 
         let _ = on_event(mut s, key_event('G'))
         assert s.git_history_sel == 2u64
@@ -221,5 +225,65 @@ test "git panel Tab toggles changes/history and navigates each section" {
         assert s.git_section is .Changes
         let _ = on_event(mut s, key_event('k'))
         assert s.git_sel == 0u64
+    }
+}
+
+test "git panel c and h go directly to Changes and History" {
+    provide { std.sys.SystemFs } {
+        let s: State = sample_state()
+        s.mode = .Panel
+        s.focus = .Git
+        let _ = on_event(mut s, key_event('h'))
+        assert s.git_section is .History
+        let _ = on_event(mut s, key_event('j'))
+        assert s.git_history_sel == 1u64
+        assert s.git_sel == 0u64
+
+        let _ = on_event(mut s, key_event('c'))
+        assert s.git_section is .Changes
+        let _ = on_event(mut s, key_event('j'))
+        assert s.git_sel == 1u64
+        assert s.git_history_sel == 1u64
+
+        let _ = on_event(mut s, key_event('h'))
+        assert s.git_section is .History
+        let _ = on_event(mut s, key_event('c'))
+        assert s.git_section is .Changes
+    }
+}
+
+test "commit overlay opens on history Enter and scrolls without moving selection" {
+    provide { std.sys.SystemFs } {
+        let s: State = sample_state()
+        s.mode = .Panel
+        s.focus = .Git
+        s.git_section = .History
+        s.git_history_sel = 1u64
+        let _ = on_event(mut s, key_event(terminal.KEY_ENTER))
+        assert s.commit_open
+        assert s.commit_detail.hash == "bbbbbbb"
+        assert s.git_history_sel == 1u64
+        assert s.mode is .Panel
+
+        s.commit_total_h = 20u64
+        s.commit_viewport_h = 5u64
+        let _ = on_event(mut s, key_event('j'))
+        assert s.commit_scroll == 1u64
+        let _ = on_event(mut s, key_event(terminal.KEY_PAGE_DOWN))
+        assert s.commit_scroll == 5u64
+        let _ = on_event(mut s, key_event('G'))
+        assert s.commit_scroll == 15u64
+        let _ = on_event(mut s, key_event('k'))
+        assert s.commit_scroll == 14u64
+        let _ = on_event(mut s, key_event('g'))
+        assert s.commit_scroll == 0u64
+        assert s.git_history_sel == 1u64
+
+        let _ = on_event(mut s, key_event(terminal.KEY_ESCAPE))
+        assert !s.commit_open
+        let _ = on_event(mut s, key_event(terminal.KEY_ENTER))
+        assert s.commit_open
+        let _ = on_event(mut s, key_event('q'))
+        assert !s.commit_open
     }
 }

@@ -147,3 +147,90 @@ test "draw uses Helix purple palette in encoded ANSI" {
     // selection #540099 -> SGR 48;2;84;0;153
     assert std.text.contains(ansi, "84;0;153")
 }
+
+test "commit details overlay renders metadata, message and scrolls" {
+    let detail: GitCommit = GitCommit {
+        hash: "abc1234",
+        summary: "split git panel",
+        oid: "abc1234567890abcdef1234567890abcdef12345",
+        message: "split git panel\n\nbody line\nbody line\nbody line\nbody line\nbody line\nbody line\nbody line\nbody line\nbody line\nbody line\nbody line\nbody line\nbody line\nbody line\nbody line\nbody line\nbody line\nbody line\nbody line\nbody line\ntail marker\n",
+        author_name: "Ada Lovelace",
+        author_email: "ada@example.com",
+        author_time: 1700000000i64,
+        author_tz: 180i32,
+        committer_name: "Ada Lovelace",
+        committer_email: "ada@example.com",
+        committer_time: 1700000000i64,
+        committer_tz: 180i32,
+        parents: "def5678",
+    }
+    let state: State = State {
+        commit_open: true,
+        commit_detail: detail,
+        ..render_state()
+    }
+    let app = headless(100u16, 24u16)
+    app.draw { mut v => draw(mut state, mut v) }
+    assert app.contains("Commit · abc1234")
+    assert app.contains("commit abc1234567890abcdef1234567890abcdef12345")
+    assert app.contains("Author: Ada Lovelace <ada@example.com>")
+    assert app.contains("AuthorDate: 2023-11-15 01:13:20 +0300")
+    assert app.contains("Parents: def5678")
+    assert app.contains("body line")
+    assert app.contains("Esc close")
+    assert !app.contains("CommitDate:")
+    assert state.commit_total_h > state.commit_viewport_h
+    assert state.commit_viewport_h > 0u64
+    assert !app.contains("tail marker")
+
+    state.commit_scroll = std.u64.MAX
+    let app2 = headless(100u16, 24u16)
+    app2.draw { mut v => draw(mut state, mut v) }
+    assert app2.contains("tail marker")
+    assert state.commit_scroll == state.commit_total_h - state.commit_viewport_h
+}
+
+test "commit overlay size never underflows on tiny screens" {
+    let (w, h) = commit_overlay_size(1u16, 1u16)
+    assert w >= 1u16 && h >= 1u16
+    let (w2, h2) = commit_overlay_size(10u16, 10u16)
+    assert w2 >= 1u16 && h2 >= 1u16
+}
+
+test "commit details overlay renders changed files and colored diff" {
+    let files: Vec<GitCommitFile> = [
+        GitCommitFile {
+            path: "src/a.blood",
+            status: "M",
+            added: 2u64,
+            deleted: 1u64,
+            patch: "@@ -1 +1,2 @@\n-old\n+new\n+more\n",
+        },
+    ]
+    let content: GitCommitContent = GitCommitContent {
+        files: files,
+        added: 2u64,
+        deleted: 1u64,
+    }
+    let detail: GitCommit = GitCommit {
+        hash: "abc1234",
+        summary: "change file",
+        message: "change file",
+    }
+    let state: State = State {
+        commit_open: true,
+        commit_detail: detail,
+        commit_content: content,
+        ..render_state()
+    }
+    let app = headless(100u16, 24u16)
+    app.draw { mut v => draw(mut state, mut v) }
+    assert app.contains("Changes · 1 files  +2 -1")
+    assert app.contains("M src/a.blood (+2 -1)")
+    assert app.contains("@@ -1 +1,2 @@")
+    assert app.contains("+new")
+    assert app.contains("-old")
+    let ansi: str = app.ansi_str()
+    assert std.text.contains(ansi, "53;191;134")
+    assert std.text.contains(ansi, "242;44;134")
+}

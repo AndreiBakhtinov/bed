@@ -1,0 +1,153 @@
+/// On-demand commit contents: changed files and unified diff text for the commit overlay.
+namespace bed
+
+priv const MAX_COMMIT_FILES: u64 = 200u64
+priv const MAX_COMMIT_BLOB_BYTES: u64 = 1_000_000u64
+priv const MAX_COMMIT_TOTAL_BYTES: u64 = 4_000_000u64
+priv const MAX_COMMIT_DIFF_LINES: u64 = 4000u64
+
+/// One changed file in a commit, with the display-ready unified diff body.
+pub struct GitCommitFile {
+    pub path: str = ""
+    pub status: str = ""
+    pub added: u64 = 0u64
+    pub deleted: u64 = 0u64
+    pub patch: str = ""
+}
+
+/// Cached commit diff snapshot loaded when a commit-details overlay opens.
+pub struct GitCommitContent {
+    pub loaded: bool = true
+    pub files: Vec<GitCommitFile> = Vec.new()
+    pub added: u64 = 0u64
+    pub deleted: u64 = 0u64
+    pub truncated: bool = false
+    pub error: str = ""
+}
+
+fn commit_mode_is_blob(mode: u32) -> bool {
+    let kind: u32 = mode & 0xF000u32
+    kind == 0x8000u32 || kind == 0xA000u32
+}
+
+fn commit_delta_status(kind: git.diff.DeltaKind) -> str {
+    match kind {
+        .Added => "A",
+        .Deleted => "D",
+        .Modified => "M",
+        .TypeChanged => "T",
+    }
+}
+
+fn commit_read_blob(
+    mut store: git.object.Store, oid: Option<git.Oid>, mode: u32, budget: u64,
+) -> (Vec<u8>, bool) needs { std.sys.Fs } fails { git.Error, std.sys.IoError } {
+    let .Some(id) = oid else {
+        return (Vec.new(), false)
+    }
+    if !commit_mode_is_blob(mode) {
+        return (Vec.new(), false)
+    }
+    let hdr: git.object.Header = store.read_header(id)?
+    if hdr.size > MAX_COMMIT_BLOB_BYTES || hdr.size > budget {
+        return (Vec.new(), true)
+    }
+    (store.read_blob(id)?, false)
+}
+
+/// Loads changed files and unified patches for `oid` against its first parent (or the empty tree
+/// for a root commit). Work is bounded by file, blob-byte and diff-line limits.
+pub fn load_commit_content(
+    root: str, oid_hex: str,
+) -> GitCommitContent needs { std.sys.Fs } fails { git.Error, std.sys.IoError } {
+    let out: GitCommitContent = GitCommitContent {}
+    if oid_hex.len() == 0u64 {
+        return out
+    }
+    let oid: git.Oid = git.Oid.parse(oid_hex)?
+    let repo: git.Repo = git.open(root)?
+    if repo.bare {
+        out.error = "repository is bare"
+        return out
+    }
+    let store: git.object.Store = git.object.Store.open(repo)?
+    let commit: git.object.Commit = store.read_commit(oid)?
+    let old_tree: Option<git.Oid> = if commit.parents.len() > 0u64 {
+        .Some(store.read_commit(commit.parents[0u64])?.tree)
+    } else {
+        .None
+    }
+    let diffs: Vec<git.diff.FileDiff> = git.diff.diff_trees(
+        mut store, old_tree, .Some(commit.tree), git.diff.TreeDiffOptions.default(),
+    )?
+    let remaining_bytes: u64 = MAX_COMMIT_TOTAL_BYTES
+    let remaining_lines: u64 = MAX_COMMIT_DIFF_LINES
+    for fd in diffs {
+        if out.files.len() >= MAX_COMMIT_FILES {
+            out.truncated = true
+            break
+        }
+        let path: str = fd.path.clone()
+        let status: str = commit_delta_status(fd.kind).clone()
+        let (old_data, old_large): (Vec<u8>, bool) = commit_read_blob(
+            mut store, fd.old_oid, fd.old_mode, remaining_bytes,
+        )?
+        remaining_bytes -= old_data.len()
+        let (new_data, new_large): (Vec<u8>, bool) = commit_read_blob(
+            mut store, fd.new_oid, fd.new_mode, remaining_bytes,
+        )?
+        remaining_bytes -= new_data.len()
+
+        let patch_out: str = ""
+        let file_added: u64 = 0u64
+        let file_deleted: u64 = 0u64
+        if old_large || new_large {
+            out.truncated = true
+            patch_out.push("(binary or large file differs)")
+        } else {
+            let patch: std.bytes.Bytes = git.diff.format_file_patch(
+                path,
+                fd.old_mode,
+                fd.new_mode,
+                fd.old_oid,
+                fd.new_oid,
+                old_data.view_of(),
+                new_data.view_of(),
+                3u64,
+            )
+            let patch_str: str = std.text.from_utf8_lossy(patch.view_of())
+            let lines: Vec<str> = std.text.lines(patch_str)
+            for line in lines {
+                if std.text.starts_with(line, "diff --git ")
+                    || std.text.starts_with(line, "index ")
+                    || std.text.starts_with(line, "--- ")
+                    || std.text.starts_with(line, "+++ ")
+                {
+                    continue
+                }
+                if std.text.starts_with(line, "+") {
+                    file_added += 1u64
+                } else if std.text.starts_with(line, "-") {
+                    file_deleted += 1u64
+                }
+                if remaining_lines > 0u64 {
+                    patch_out.push(line)
+                    patch_out.push("\n")
+                    remaining_lines -= 1u64
+                } else {
+                    out.truncated = true
+                }
+            }
+        }
+        out.added += file_added
+        out.deleted += file_deleted
+        out.files.push(GitCommitFile {
+            path: path,
+            status: status,
+            added: file_added,
+            deleted: file_deleted,
+            patch: patch_out,
+        })
+    }
+    out
+}

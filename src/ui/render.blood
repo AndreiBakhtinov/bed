@@ -352,7 +352,8 @@ fn draw_hints<Msg>(mut v: tui.View<Msg>, s: State, th: tui.Theme) {
             draw_hint(mut v, "Esc", "panels", th)
             draw_hint(mut v, "j/k", "move", th)
             if s.focus is .Git {
-                draw_hint(mut v, "Tab", "changes/history", th)
+                draw_hint(mut v, "c/h", "changes/history", th)
+                draw_hint(mut v, "Enter", "commit", th)
             } else {
                 draw_hint(mut v, "h/l", "fold", th)
             }
@@ -387,7 +388,7 @@ fn draw_help<Msg>(mut v: tui.View<Msg>) {
         v.text("~ terminal from any non-input mode", foreground: fg)
         v.text("PANEL", foreground: fg, bold: true)
         v.text("Esc panes   j k move   h l fold   Enter toggle", foreground: fg)
-        v.text("Git: Tab changes/history   j k move   Enter open", foreground: fg)
+        v.text("Git: c changes  h history  Tab toggle  Enter commit", foreground: fg)
         v.text("g g / G top/end   r refresh   ? help", foreground: fg)
         v.text("EDITOR (Vim)", foreground: fg, bold: true)
         v.text("i a I A o O insert   Esc normal   Tab 4 spaces", foreground: fg)
@@ -435,6 +436,9 @@ pub fn draw(mut s: State, mut v: tui.View<Msg>) {
     }
     if s.terminal.open {
         draw_terminal_overlay(mut v, s, th)
+    }
+    if s.commit_open {
+        draw_commit_overlay(mut v, mut s, th)
     }
     if s.show_help {
         draw_help(mut v)

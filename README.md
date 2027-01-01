@@ -50,8 +50,10 @@ to return to panel selection.
 | `h` / `←` | Collapse directory, or jump to parent directory (Explorer) |
 | `l` / `→` | Expand directory, or move to first child (Explorer) |
 | `Enter`, `Space` | Toggle directory, or pin/open selected file in Editor (Explorer) |
+| `Enter` | In Git History, open centered commit-details overlay |
 | `g g` / `G` | Jump to top / bottom |
-| `Tab` | In the Git panel, switch between **Changes** and **History** |
+| `c` / `h` | In the Git panel, switch directly to **Changes** / **History** |
+| `Tab` | In the Git panel, toggle between **Changes** and **History** |
 | `r` | Reload tree and Git status/history (Git also auto-refreshes on panel focus/Tab/terminal close) |
 | `?` | Toggle key help overlay |
 | `q` | Quit |
@@ -61,9 +63,14 @@ to return to panel selection.
 The right-hand Git panel is split in half: the top section lists working-tree **Changes**
 (`XY path`), and the bottom section shows **History** as `short-oid summary` rows for recent
 commits reachable from `HEAD` (newest first, up to 200 commits; an unborn branch shows
-`no commits`). Press `Tab` while working in the Git panel to switch the active section; `j`/`k`,
-`g g`/`G` and scrolling apply to the selected section. History navigation never changes the editor
-preview. The snapshot (changes, history and the editor diff baseline) refreshes automatically when
+`no commits`). Press `c` for Changes or `h` for History (`Tab` still toggles); `j`/`k`, `g g`/`G`
+and scrolling apply to the selected section. History navigation never changes the editor preview.
+Pressing `Enter` on a History row opens a centered commit-details window with the full hash,
+author/committer identity and dates, parents, the complete commit message, and changed files with
+their unified diff (`+`/`-` colored, hunk headers, binary/large-file and truncation limits). The
+diff is loaded only when the window opens, bounded by file/blob/line caps. Scroll it with `j`/`k`,
+`PageUp`/`PageDown`, `Ctrl-u`/`Ctrl-d`, `g`/`G`, and close with `Esc`, `Enter` or `q`.
+The snapshot (changes, history and the editor diff baseline) refreshes automatically when
 closing the terminal overlay, when the app regains terminal focus, when entering the Git panel,
 and whenever `Tab` switches sections. The event loop also polls a cheap Git metadata fingerprint
 (`HEAD`, current branch ref, `packed-refs`, `index`) every 500 ms, so external commits, checkouts
@@ -184,6 +191,7 @@ bed/
     ├── git/
     │   ├── status.blood        # read-only Git status snapshot via pkg/git
     │   ├── history.blood       # cached HEAD commit history via git.rev walk
+    │   ├── commit_content.blood # on-demand changed files + unified diff for commit view
     │   ├── history_tests.blood
     │   └── watch.blood         # cheap HEAD/ref/index fingerprint for event-loop polling
     ├── terminal/
@@ -196,6 +204,7 @@ bed/
         ├── theme.blood         # Helix default purple palette -> tui.Theme
         ├── theme_tests.blood
         ├── render.blood        # panes, statusline, hints, overlay (pkg/tui)
+        ├── commit_view.blood   # centered commit-details overlay with scrolling
         ├── render_tests.blood
         ├── editor_view.blood   # line numbers, cursorline, cursor, selection, code spans
         └── editor_view_tests.blood

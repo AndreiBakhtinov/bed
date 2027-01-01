@@ -19,7 +19,7 @@ pub enum Mode {
 }
 
 /// Active list inside the split Git panel.
-@derive(Copy)
+@derive(Copy, Eq)
 pub enum GitSection {
     Changes
     History
@@ -50,6 +50,12 @@ pub struct State {
     pub show_help: bool
     pub pending_g: bool
     pub list_h: u64
+    pub commit_open: bool = false
+    pub commit_detail: GitCommit = GitCommit {}
+    pub commit_scroll: u64 = 0u64
+    pub commit_viewport_h: u64 = 0u64
+    pub commit_total_h: u64 = 0u64
+    pub commit_content: GitCommitContent = GitCommitContent {}
     pub editor: EditorState
     pub terminal: TerminalPane
 }
@@ -103,7 +109,11 @@ pub fn git_split_rows(list_h: u64) -> (u64, u64) {
 /// If the file is already shown as a preview, Enter just pins and focuses it.
 pub fn State.activate_selected(mut s: State) needs { std.sys.Fs } {
     if s.focus is .Git {
-        if !(s.git_section is .Changes) || s.git_sel >= s.git.rows.len() {
+        if s.git_section is .History {
+            s.open_commit_view()
+            return
+        }
+        if s.git_sel >= s.git.rows.len() {
             return
         }
         let rel: str = s.git.rows[s.git_sel].path.clone()
@@ -297,14 +307,11 @@ pub fn State.poll_git_worktree(mut s: State) -> bool needs { std.sys.Fs } {
 }
 
 /// Switches the Git panel between its Changes and History sections.
-pub fn State.toggle_git_section(mut s: State) {
-    if !(s.focus is .Git) {
+pub fn State.select_git_section(mut s: State, section: GitSection) {
+    if !(s.focus is .Git) || s.git_section == section {
         return
     }
-    s.git_section = match s.git_section {
-        .Changes => .History,
-        .History => .Changes,
-    }
+    s.git_section = section
     s.pending_g = false
     let (changes_h, history_h) = git_split_rows(s.list_h)
     if s.git_section is .History {
@@ -313,6 +320,60 @@ pub fn State.toggle_git_section(mut s: State) {
         )
     } else {
         s.git_scroll = fit_scroll(s.git_sel, s.git_scroll, s.git.rows.len(), changes_h)
+    }
+}
+
+/// Toggles the Git panel between Changes and History.
+pub fn State.toggle_git_section(mut s: State) {
+    if !(s.focus is .Git) {
+        return
+    }
+    let next: GitSection = match s.git_section {
+        .Changes => .History,
+        .History => .Changes,
+    }
+    s.select_git_section(next)
+}
+
+/// Opens the centered commit-details overlay for the selected history row and loads its diff.
+pub fn State.open_commit_view(mut s: State) needs { std.sys.Fs } {
+    if s.git_history_sel >= s.git.history.len() {
+        return
+    }
+    s.commit_detail = s.git.history[s.git_history_sel].clone()
+    let oid: str = s.commit_detail.oid.clone()
+    s.commit_content = load_commit_content(s.root, oid) ?? GitCommitContent {
+        loaded: true,
+        error: "cannot load commit contents",
+    }
+    s.commit_open = true
+    s.commit_scroll = 0u64
+    s.commit_viewport_h = 0u64
+    s.commit_total_h = 0u64
+}
+
+pub fn State.close_commit_view(mut s: State) {
+    s.commit_open = false
+    s.commit_scroll = 0u64
+}
+
+/// Scrolls the commit overlay by `amount` rows up or down, clamped to its height.
+pub fn State.scroll_commit_view(mut s: State, down: bool, amount: u64) {
+    if !s.commit_open {
+        return
+    }
+    let max_scroll: u64 = if s.commit_total_h > s.commit_viewport_h {
+        s.commit_total_h - s.commit_viewport_h
+    } else {
+        0u64
+    }
+    if down {
+        let room: u64 = max_scroll - if s.commit_scroll < max_scroll { s.commit_scroll } else { max_scroll }
+        s.commit_scroll = if amount >= room { max_scroll } else { s.commit_scroll + amount }
+    } else if amount >= s.commit_scroll {
+        s.commit_scroll = 0u64
+    } else {
+        s.commit_scroll -= amount
     }
 }
 

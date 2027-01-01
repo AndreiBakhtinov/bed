@@ -4,10 +4,21 @@ namespace bed
 /// Maximum commits loaded into the cached history list.
 pub const GIT_HISTORY_LIMIT: u64 = 200u64
 
-/// One rendered commit row (`short-oid summary`), cached for allocation-free drawing.
+/// One cached commit: row fields plus metadata for the centered commit-details overlay.
 pub struct GitCommit {
-    pub hash: str
-    pub summary: str
+    pub hash: str = ""
+    pub summary: str = ""
+    pub oid: str = ""
+    pub message: str = ""
+    pub author_name: str = ""
+    pub author_email: str = ""
+    pub author_time: i64 = 0i64
+    pub author_tz: i32 = 0i32
+    pub committer_name: str = ""
+    pub committer_email: str = ""
+    pub committer_time: i64 = 0i64
+    pub committer_tz: i32 = 0i32
+    pub parents: str = ""
 }
 
 /// Walks commits reachable from `HEAD` newest-first; an unborn `HEAD` yields an empty list.
@@ -24,9 +35,26 @@ pub fn history_for_repo(repo: git.Repo) -> Vec<GitCommit> needs { std.sys.Fs } f
     let entries: Vec<git.rev.Entry> = walk.walk(mut store)?
     let out: Vec<GitCommit> = Vec.with_capacity(entries.len())
     for e in entries {
+        let commit: git.object.Commit = e.commit
+        let parents: str = ""
+        for pi in 0..commit.parents.len() {
+            if pi > 0u64 { parents.push(" ") }
+            parents.push(git.Oid.short_hex(commit.parents[pi], 7u64))
+        }
         out.push(GitCommit {
             hash: git.Oid.short_hex(e.oid, 7u64),
-            summary: e.commit.summary.clone(),
+            summary: commit.summary.clone(),
+            oid: e.oid.to_hex(),
+            message: commit.message.clone(),
+            author_name: commit.author.name.clone(),
+            author_email: commit.author.email.clone(),
+            author_time: commit.author.timestamp,
+            author_tz: commit.author.tz_offset_min,
+            committer_name: commit.committer.name.clone(),
+            committer_email: commit.committer.email.clone(),
+            committer_time: commit.committer.timestamp,
+            committer_tz: commit.committer.tz_offset_min,
+            parents: parents,
         })
     }
     out
