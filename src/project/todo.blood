@@ -1,0 +1,114 @@
+/// Project-wide TODO comment scan: walks tracked text files and collects highlighted tags.
+namespace bed
+
+const MAX_TODO_FILE_BYTES: u64 = 524_288u64
+const MAX_TODO_TOTAL_BYTES: u64 = 8_388_608u64
+pub const MAX_TODO_ITEMS: u64 = 1000u64
+
+pub struct TodoItem {
+    pub path: str
+    pub row: u64
+    pub col: u64
+    pub level: u8
+    pub text: str
+}
+
+pub struct TodoScan {
+    pub items: Vec<TodoItem>
+    pub truncated: bool
+}
+
+pub fn todo_level_label(level: u8) -> str {
+    if level == TODO_LEVEL_ERROR {
+        "E"
+    } else if level == TODO_LEVEL_WARNING {
+        "W"
+    } else if level == TODO_LEVEL_INFO {
+        "I"
+    } else {
+        "H"
+    }
+}
+
+/// Scans the project root for TODO-style tags inside comments, reusing the editor highlighter.
+pub fn scan_todo_project(root: str) -> TodoScan needs { std.sys.Fs } {
+    let items: Vec<TodoItem> = Vec.new()
+    let truncated = false
+    let budget: u64 = MAX_TODO_TOTAL_BYTES
+    let opts: walk.Options = walk.Options.from_strs([root.clone()])
+    opts.sorted = true
+    opts.hidden = false
+    opts.enter_git = false
+    opts.gitignore = walk.GitIgnorePolicy.RepoOnly
+    let w: walk.Walk = walk.Walk.new(move opts)
+    while w.next() is .Some(e) {
+        if items.len() >= MAX_TODO_ITEMS {
+            truncated = true
+            break
+        }
+        if e.kind is std.sys.FileKind.Dir {
+            continue
+        }
+        let rel: str = e.rel.to_str_lossy()
+        if rel.len() == 0u64 {
+            continue
+        }
+        let full: str = std.path.join(root, rel)
+        let raw_opt: Option<std.bytes.Bytes> = try {
+            .Some(std.sys.Fs.read_regular_bounded(full, MAX_TODO_FILE_BYTES)?)
+        } catch {
+            std.sys.IoError { .. } => .None,
+        }
+        let .Some(raw) = raw_opt else {
+            continue
+        }
+        let bytes: [u8] = raw.view_of()
+        let has_nul: bool = for k in 0..bytes.len() {
+            if bytes[k] == 0u8 {
+                break true
+            }
+        } else {
+            false
+        }
+        if has_nul || bytes.len() == 0u64 {
+            continue
+        }
+        if bytes.len() > budget {
+            truncated = true
+            break
+        }
+        budget -= bytes.len()
+        let text: str = std.text.from_utf8_lossy(bytes)
+        let buf: Buffer = Buffer.from_text(full, text)
+        let hl: HighlightState = HighlightState.new(full)
+        let spans: Vec<HiSpan> = Vec.new()
+        let done = false
+        for row in 0..buf.lines.len() {
+            HighlightState.collect_line(mut hl, buf, row, mut spans)
+            let line: str = buf.lines[row]
+            for k in 0..spans.len() {
+                match todo_span_level(spans[k], line) {
+                    .Some(level) => {
+                        items.push(TodoItem {
+                            path: rel.clone(),
+                            row: row,
+                            col: spans[k].start,
+                            level: level,
+                            text: std.text.trim(line).clone(),
+                        })
+                        if items.len() >= MAX_TODO_ITEMS {
+                            truncated = true
+                            done = true
+                            break
+                        }
+                    },
+                    .None => (),
+                }
+            }
+            if done {
+                break
+            }
+        }
+    }
+    TodoScan { items: items, truncated: truncated }
+}

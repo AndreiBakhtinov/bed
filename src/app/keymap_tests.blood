@@ -360,6 +360,44 @@ test "Alt+H opens commit history modal with navigation and commit details" {
     }
 }
 
+test "Alt+T opens todo list and Enter jumps to tag" {
+    provide { std.sys.SystemEnv, std.sys.SystemFs, TreeSitterSys } {
+        let td: std.r#test.TempDir = std.r#test.TempDir.with_prefix("bed-todo-key")?
+        defer std.r#test.TempDir.close_quiet(move td)
+        let root: str = std.r#test.TempDir.path(td)
+        std.sys.write_text(std.path.join(root, "a.blood"), "let x = 1\n// TODO: fix\n")?
+
+        let alt_t: terminal.Event = terminal.Event.Key {
+            code: 't',
+            mods: terminal.MOD_ALT,
+            kind: terminal.KEY_PRESS,
+        }
+        let s: State = State.open(root)
+        let _ = on_event(mut s, alt_t)
+        assert s.todo_open
+        assert s.todo_items.len() == 1u64
+        assert s.todo_items[0].row == 1u64
+        assert s.todo_items[0].level == TODO_LEVEL_INFO
+
+        let _ = on_event(mut s, key_event(terminal.KEY_ESCAPE))
+        assert !s.todo_open
+        assert s.todo_items.len() == 0u64
+
+        let _ = on_event(mut s, alt_t)
+        let _ = on_event(mut s, key_event(terminal.KEY_ENTER))
+        assert !s.todo_open
+        assert s.focus is .Editor
+        assert s.editor.buffer.path == std.path.join(root, "a.blood")
+        assert s.editor.buffer.cursor_row == 1u64
+        assert s.editor.buffer.cursor_col == 3u64
+
+        let _ = on_event(mut s, alt_t)
+        assert s.todo_open
+        let _ = on_event(mut s, alt_t)
+        assert !s.todo_open
+    }
+}
+
 test "history modal t and v toggle tag-only view" {
     provide { std.sys.SystemFs, TreeSitterSys } {
         let alt_h: terminal.Event = terminal.Event.Key {

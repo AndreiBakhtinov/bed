@@ -48,6 +48,7 @@ Editor, Git), and keys bind directly to the focused panel with no separate activ
 | `Alt+F` | Open fuzzy file finder (works outside editor Insert/Command input) |
 | `Alt+D` | Open working-tree diff overlay (same as `d` on Git Changes; outside editor Insert/Command input) |
 | `Alt+H` | Open centered commit-history overlay (outside editor Insert/Command input) |
+| `Alt+T` | Open project TODO list overlay (outside editor Insert/Command input) |
 | `?` | Toggle key help overlay |
 | `q` | Quit (in Explorer / Git) |
 
@@ -217,6 +218,22 @@ available as commands. Rename applies the server `WorkspaceEdit` (`changes` and
 requests completions and the server-provided trigger characters (for example `.`) trigger them
 automatically; the completion popup filters by the typed prefix and accepts with `Enter`
 (`↑`/`↓`, `Tab`/`Shift-Tab` or `Ctrl-N`/`Ctrl-P` navigate, `Esc` closes).
+
+### TODO comments
+
+TODO-style tags inside comments are highlighted in bold using severity colors: error
+(`FIXME`, `FIX`, `BUG`), warning (`HACK`, `WARN`, `WARNING`, `TEMP`), info (`TODO`, `TO-DO`,
+`NOTE`, `INFO`, `PERF`, `OPTIMIZE`) and hint (`HINT`, `TIP`, `MARK`, `STUB`, `MOCK`). Tags are
+case-sensitive and only match at a word boundary followed by `:` or `(` (for example
+`// TODO: ...`, `# FIXME(owner): ...`). The rest of the comment keeps its normal comment color.
+Highlights work in regular source files and in fenced code blocks/frontmatter inside Markdown.
+
+Press `Alt+T` outside editor Insert/Command input to open the centered TODO list overlay: it scans
+tracked project text files (respecting `.gitignore`, skipping hidden and binary files, bounded by
+a per-file byte limit and an item/byte budget with a `truncated` marker) and lists matching tags
+with severity letter, `path:line:col` and the trimmed line. Use `j`/`k` or arrows to move,
+`PageUp`/`PageDown` or `Ctrl-u`/`Ctrl-d` to page, `Enter` to jump to the tag's file and position,
+and `Esc`/`q`/`Alt+T` to close.
 
 ### Tree-sitter and AST navigation
 

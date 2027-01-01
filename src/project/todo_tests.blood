@@ -1,0 +1,47 @@
+/// Unit tests for the project-wide TODO comment scanner.
+namespace bed
+
+test "scan_todo_project finds comment tags and skips prose and strings" {
+    provide { std.sys.SystemEnv, std.sys.SystemFs } {
+        let td: std.r#test.TempDir = std.r#test.TempDir.with_prefix("bed-todo-scan")?
+        defer std.r#test.TempDir.close_quiet(move td)
+        let root: str = std.r#test.TempDir.path(td)
+        std.sys.write_text(
+            std.path.join(root, "a.blood"),
+            "let s = \"TODO: not comment\"\n// TODO: fix this\n// NOTE no colon\n// todo: lower\n",
+        )?
+        std.sys.write_text(
+            std.path.join(root, "b.rs"),
+            "/* FIXME(bob): broken */\n",
+        )?
+        std.sys.write_text(
+            std.path.join(root, "README.md"),
+            "**TODO:** bold prose\n```blood\n// HACK: nasty\n```\n",
+        )?
+
+        let scan: TodoScan = scan_todo_project(root)
+        assert !scan.truncated
+        assert scan.items.len() == 3u64
+        let saw_todo: bool = false
+        let saw_fixme: bool = false
+        let saw_hack: bool = false
+        for it in scan.items {
+            if it.path == "a.blood" && it.text == "// TODO: fix this" {
+                saw_todo = true
+                assert it.row == 1u64 && it.col == 3u64
+                assert it.level == TODO_LEVEL_INFO
+            }
+            if it.path == "b.rs" && it.text == "/* FIXME(bob): broken */" {
+                saw_fixme = true
+                assert it.row == 0u64 && it.col == 3u64
+                assert it.level == TODO_LEVEL_ERROR
+            }
+            if it.path == "README.md" && it.text == "// HACK: nasty" {
+                saw_hack = true
+                assert it.row == 2u64 && it.col == 3u64
+                assert it.level == TODO_LEVEL_WARNING
+            }
+        }
+        assert saw_todo && saw_fixme && saw_hack
+    }
+}

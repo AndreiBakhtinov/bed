@@ -418,6 +418,35 @@ pub fn on_event(mut s: State, ev: terminal.Event) -> tui.Action needs { std.sys.
         }
         return .None
     }
+    if s.todo_open {
+        let ctrl: bool = (mods & terminal.MOD_CTRL) != 0u8
+        let alt_t: bool = (mods & terminal.MOD_ALT) != 0u8 && (code == 't' || code == 'T')
+        if alt_t || code == terminal.KEY_ESCAPE || code == 'q' {
+            s.close_todo_modal()
+            return .Redraw
+        }
+        if code == terminal.KEY_ENTER || code == '\n' {
+            let _ = s.todo_accept()
+            return .Redraw
+        }
+        if code == terminal.KEY_DOWN || code == 'j' {
+            s.todo_move(true)
+            return .Redraw
+        }
+        if code == terminal.KEY_UP || code == 'k' {
+            s.todo_move(false)
+            return .Redraw
+        }
+        if code == terminal.KEY_PAGE_DOWN || (ctrl && (code == 'd' || code == 'D')) {
+            s.todo_page(true)
+            return .Redraw
+        }
+        if code == terminal.KEY_PAGE_UP || (ctrl && (code == 'u' || code == 'U')) {
+            s.todo_page(false)
+            return .Redraw
+        }
+        return .None
+    }
     if s.diag_open {
         let ctrl: bool = (mods & terminal.MOD_CTRL) != 0u8
         if code == terminal.KEY_ESCAPE || code == 'q' {
@@ -566,6 +595,11 @@ pub fn on_event(mut s: State, ev: terminal.Event) -> tui.Action needs { std.sys.
     if !editor_input && (mods & terminal.MOD_ALT) != 0u8 && (code == 'h' || code == 'H') {
         s.show_help = false
         s.open_history_modal()
+        return .Redraw
+    }
+    if !editor_input && (mods & terminal.MOD_ALT) != 0u8 && (code == 't' || code == 'T') {
+        s.show_help = false
+        s.open_todo_modal()
         return .Redraw
     }
     if !editor_input && (code == '~' || code == '`') {

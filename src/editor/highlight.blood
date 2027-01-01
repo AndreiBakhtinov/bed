@@ -190,19 +190,53 @@ fn todo_ident_byte(b: u8) -> bool {
         || b == '-'
 }
 
-fn todo_word_color(word: str) -> Option<u32> {
+pub const TODO_LEVEL_ERROR: u8 = 0u8
+pub const TODO_LEVEL_WARNING: u8 = 1u8
+pub const TODO_LEVEL_INFO: u8 = 2u8
+pub const TODO_LEVEL_HINT: u8 = 3u8
+
+pub fn todo_level_rgb(level: u8) -> u32 {
+    if level == TODO_LEVEL_ERROR {
+        HELIX_DANGER
+    } else if level == TODO_LEVEL_WARNING {
+        HELIX_WARN
+    } else if level == TODO_LEVEL_INFO {
+        HELIX_ACCENT
+    } else {
+        HELIX_FAINT
+    }
+}
+
+pub fn todo_word_level(word: str) -> Option<u8> {
     if word == "FIXME" || word == "FIX" || word == "BUG" {
-        .Some(HELIX_DANGER)
+        .Some(TODO_LEVEL_ERROR)
     } else if word == "HACK" || word == "WARN" || word == "WARNING" || word == "TEMP" {
-        .Some(HELIX_WARN)
+        .Some(TODO_LEVEL_WARNING)
     } else if word == "TODO" || word == "TO-DO" || word == "NOTE" || word == "INFO"
         || word == "PERF" || word == "OPTIMIZE"
     {
-        .Some(HELIX_ACCENT)
+        .Some(TODO_LEVEL_INFO)
     } else if word == "HINT" || word == "TIP" || word == "MARK" || word == "STUB" || word == "MOCK" {
-        .Some(HELIX_FAINT)
+        .Some(TODO_LEVEL_HINT)
     } else {
         .None
+    }
+}
+
+/// Recognizes a highlighted TODO keyword span from the editor highlighter.
+pub fn todo_span_level(sp: HiSpan, line: str) -> Option<u8> {
+    if (sp.attrs & ui.tokens.ATTR_BOLD) == 0u16 || sp.start >= sp.end || sp.end > line.len() {
+        return .None
+    }
+    match todo_word_level(line[sp.start..sp.end]) {
+        .Some(level) => {
+            if sp.fg == ui.tokens.PackedColor.hex(todo_level_rgb(level)) {
+                .Some(level)
+            } else {
+                .None
+            }
+        },
+        .None => .None,
     }
 }
 
@@ -225,10 +259,10 @@ pub fn push_comment_span(mut out: Vec<HiSpan>, line: str, from: u64, to: u64) {
             }
             let delim: bool = j < end && (line.byte(j) == ':' || line.byte(j) == '(')
             if delim {
-                match todo_word_color(line[i..j]) {
-                    .Some(rgb) => {
+                match todo_word_level(line[i..j]) {
+                    .Some(level) => {
                         push_hi(mut out, plain, i, base, 0u16)
-                        push_hi(mut out, i, j, ui.tokens.PackedColor.hex(rgb), ui.tokens.ATTR_BOLD)
+                        push_hi(mut out, i, j, ui.tokens.PackedColor.hex(todo_level_rgb(level)), ui.tokens.ATTR_BOLD)
                         plain = j
                     },
                     .None => (),

@@ -1,0 +1,228 @@
+/// Centered project TODO list overlay: navigation and jump-to-location behaviour.
+namespace bed
+
+pub fn todo_overlay_size(cols: u16, rows: u16) -> (u16, u16) {
+    let c: u64 = cols.to_u64()
+    let r: u64 = rows.to_u64()
+    let max_w: u64 = if c > 2u64 { c - 2u64 } else { c }
+    let max_h: u64 = if r > 2u64 { r - 2u64 } else { r }
+    let want_w: u64 = (c * 4u64) / 5u64
+    let want_h: u64 = (r * 3u64) / 5u64
+    let w0: u64 = if want_w > max_w {
+        max_w
+    } else if want_w < 48u64 && max_w >= 48u64 {
+        48u64
+    } else {
+        want_w
+    }
+    let h0: u64 = if want_h > max_h {
+        max_h
+    } else if want_h < 8u64 && max_h >= 8u64 {
+        8u64
+    } else {
+        want_h
+    }
+    let w: u16 = if w0 < 1u64 { 1u16 } else if w0 > 65535u64 { 65535u16 } else { w0.to_u16() }
+    let h: u16 = if h0 < 1u64 { 1u16 } else if h0 > 65535u64 { 65535u16 } else { h0.to_u16() }
+    (w, h)
+}
+
+pub fn State.open_todo_modal(mut s: State) needs { std.sys.Fs } {
+    let scan: TodoScan = scan_todo_project(s.root)
+    s.todo_items = scan.items
+    s.todo_truncated = scan.truncated
+    s.todo_open = true
+    s.todo_sel = 0u64
+    s.todo_scroll = 0u64
+}
+
+pub fn State.close_todo_modal(mut s: State) {
+    s.todo_open = false
+    s.todo_sel = 0u64
+    s.todo_scroll = 0u64
+    s.todo_viewport_h = 0u64
+    s.todo_items.clear()
+    s.todo_truncated = false
+}
+
+fn clamp_todo_scroll(mut s: State) {
+    let h: u64 = if s.todo_viewport_h > 0u64 { s.todo_viewport_h } else { 10u64 }
+    s.todo_scroll = fit_scroll(s.todo_sel, s.todo_scroll, s.todo_items.len(), h)
+}
+
+pub fn State.todo_move(mut s: State, down: bool) {
+    if !s.todo_open || s.todo_items.len() == 0u64 {
+        return
+    }
+    let n: u64 = s.todo_items.len()
+    if down {
+        if s.todo_sel + 1u64 < n {
+            s.todo_sel += 1u64
+        }
+    } else if s.todo_sel > 0u64 {
+        s.todo_sel -= 1u64
+    }
+    clamp_todo_scroll(mut s)
+}
+
+pub fn State.todo_page(mut s: State, down: bool) {
+    if !s.todo_open || s.todo_items.len() == 0u64 {
+        return
+    }
+    let page: u64 = if s.todo_viewport_h > 1u64 { s.todo_viewport_h - 1u64 } else { 8u64 }
+    let n: u64 = s.todo_items.len()
+    if down {
+        let next: u64 = s.todo_sel + page
+        s.todo_sel = if next >= n { n - 1u64 } else { next }
+    } else {
+        s.todo_sel = if page >= s.todo_sel { 0u64 } else { s.todo_sel - page }
+    }
+    clamp_todo_scroll(mut s)
+}
+
+/// Jumps from the TODO list to the selected item and closes the overlay.
+pub fn State.todo_accept(mut s: State) -> bool needs { std.sys.Fs } {
+    if !s.todo_open {
+        return false
+    }
+    if s.todo_items.len() == 0u64 || s.todo_sel >= s.todo_items.len() {
+        s.close_todo_modal()
+        return false
+    }
+    let item: TodoItem = s.todo_items[s.todo_sel]
+    let rel: str = item.path.clone()
+    let row: u64 = item.row
+    let col: u64 = item.col
+    let full: str = std.path.join(s.root, rel)
+    s.close_todo_modal()
+    match s.editor.open_path(full) {
+        .Some(msg) => {
+            s.editor.message = msg
+            false
+        },
+        .None => {
+            load_git_base(mut s.editor, s.root)
+            sync_diff(mut s.editor)
+            if s.editor.buffer.lines.len() > 0u64 {
+                let last: u64 = s.editor.buffer.lines.len() - 1u64
+                let target_row: u64 = if row > last { last } else { row }
+                let line: str = s.editor.buffer.lines[target_row]
+                let target_col: u64 = if col > line.len() { line.len() } else { col }
+                Buffer.set_cursor(mut s.editor.buffer, target_row, target_col)
+                Buffer.clamp_normal(mut s.editor.buffer)
+            }
+            s.editor.vim_mode = .Normal
+            s.editor.reset_pending()
+            s.focus = .Editor
+            s.pending_g = false
+            true
+        },
+    }
+}
+
+fn todo_level_color(th: tui.Theme, level: u8) -> ui.tokens.PackedColor {
+    if level == TODO_LEVEL_ERROR {
+        th.danger.foreground
+    } else if level == TODO_LEVEL_WARNING {
+        th.warn.foreground
+    } else if level == TODO_LEVEL_INFO {
+        th.accent.foreground
+    } else {
+        th.faint.foreground
+    }
+}
+
+pub fn draw_todo_overlay<Msg>(mut v: tui.View<Msg>, mut s: State, th: tui.Theme) {
+    if !s.todo_open {
+        return
+    }
+    let (ow, oh) = todo_overlay_size(v.width(), v.height())
+    let inner_h: u64 = if oh.to_u64() > 4u64 { oh.to_u64() - 4u64 } else { 0u64 }
+    let body_h: u64 = if inner_h > 2u64 { inner_h - 2u64 } else { 0u64 }
+    s.todo_viewport_h = body_h
+    let count: u64 = s.todo_items.len()
+    if count == 0u64 {
+        s.todo_sel = 0u64
+        s.todo_scroll = 0u64
+    } else if s.todo_sel >= count {
+        s.todo_sel = count - 1u64
+    }
+    if body_h > 0u64 && count > 0u64 {
+        s.todo_scroll = fit_scroll(s.todo_sel, s.todo_scroll, count, body_h)
+    }
+    let title: str = if s.todo_truncated {
+        "TODOs · ${count} · truncated"
+    } else {
+        "TODOs · ${count}"
+    }
+    v.overlay(
+        "todos",
+        tui.Overlay {
+            anchor: .Center,
+            width: .fixed(ow),
+            height: .fixed(oh),
+            border: .Rounded,
+            border_color: th.border_focus,
+            background: th.sunken,
+            padding: .all(1),
+            trap_focus: false,
+        },
+    ) { mut v =>
+        if inner_h > 0u64 {
+            v.row_keyed("todo-head", width: .Fill, height: .fixed(1), padding: .x(1), background: th.raised) { mut v =>
+                v.text(title, foreground: th.title.foreground, attributes: th.title.attributes, bold: true)
+                v.spacer(.Fill, .fixed(1))
+                v.text(
+                    "Esc close · Enter jump · ↑/↓ move",
+                    foreground: th.quiet.foreground,
+                    attributes: th.quiet.attributes,
+                )
+            }
+        }
+        if inner_h > 1u64 {
+            v.row_keyed("todo-sub", width: .Fill, height: .fixed(1), padding: .x(1), background: th.sunken) { mut v =>
+                if count > 0u64 {
+                    v.text(
+                        "${s.todo_sel + 1u64}/${count}",
+                        foreground: th.quiet.foreground,
+                        attributes: th.quiet.attributes,
+                    )
+                } else {
+                    v.text("no todos", foreground: th.faint.foreground, attributes: th.faint.attributes)
+                }
+            }
+        }
+        if body_h == 0u64 {
+            return
+        }
+        if count == 0u64 {
+            v.row(width: .Fill, height: .fixed(1), align: .Center, justify: .Center) { mut v =>
+                v.text("no todos", foreground: th.faint.foreground, attributes: th.faint.attributes)
+            }
+            return
+        }
+        let end: u64 = if s.todo_scroll + body_h < count {
+            s.todo_scroll + body_h
+        } else {
+            count
+        }
+        for idx in s.todo_scroll..end {
+            let item: TodoItem = s.todo_items[idx]
+            let selected: bool = idx == s.todo_sel
+            let bg: ui.tokens.PackedColor = if selected { th.selected } else { th.sunken }
+            let sev_color: ui.tokens.PackedColor = todo_level_color(th, item.level)
+            let fg: ui.tokens.PackedColor = if selected { th.title.foreground } else { th.text.foreground }
+            let disp: str = display_path(s.root, item.path)
+            let loc_txt: str = "${disp}:${item.row + 1u64}:${item.col + 1u64}"
+            let label: str = todo_level_label(item.level)
+            v.rich(width: .Fill, height: .fixed(1), background: bg) { mut v =>
+                v.span(" ", tui.Style { foreground: th.text.foreground, attributes: 0u16 })
+                v.span(label, tui.Style { foreground: sev_color, attributes: ui.tokens.ATTR_BOLD })
+                v.span(" ")
+                v.span(loc_txt, tui.Style { foreground: th.quiet.foreground, attributes: 0u16 })
+                v.span("  ")
+                v.span(item.text, tui.Style { foreground: fg, attributes: 0u16 })
+            }
+        }
+    }
+}

@@ -123,6 +123,8 @@ test "help overlay renders grouped two-column cheat sheet" {
     assert app.contains("Working-tree diff")
     assert app.contains("Alt+H")
     assert app.contains("Open / history")
+    assert app.contains("Alt+T")
+    assert app.contains("TODO list")
     assert app.contains("Save, quit, edit")
     assert app.contains("Ctrl-Q quit")
     assert app.contains("Alt+arrows AST · Drag to copy · Ctrl-Space completion")
@@ -138,6 +140,36 @@ test "help overlay renders grouped two-column cheat sheet" {
     assert small.contains(":rename name :ast")
     assert small.contains("Rename / AST info")
     assert small.contains("Esc / any key closes · q quits")
+}
+
+test "todo overlay renders entries and empty state" {
+    let items: Vec<TodoItem> = [
+        TodoItem {
+            path: "src/main.blood",
+            row: 1u64,
+            col: 3u64,
+            level: TODO_LEVEL_ERROR,
+            text: "// FIXME: broken",
+        },
+    ]
+    let state: State = State {
+        todo_open: true,
+        todo_items: items,
+        todo_sel: 0u64,
+        ..render_state()
+    }
+    let app = headless(100u16, 24u16)
+    app.draw { mut v => draw(mut state, mut v) }
+    assert app.contains("TODOs · 1")
+    assert app.contains("1/1")
+    assert app.contains("src/main.blood:2:4")
+    assert app.contains("// FIXME: broken")
+
+    let empty: State = State { todo_open: true, ..render_state() }
+    let app2 = headless(100u16, 24u16)
+    app2.draw { mut v => draw(mut empty, mut v) }
+    assert app2.contains("TODOs · 0")
+    assert app2.contains("no todos")
 }
 
 test "history modal renders date sections, tags and selected commit" {

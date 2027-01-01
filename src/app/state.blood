@@ -102,6 +102,12 @@ pub struct State {
     pub diag_sel: u64 = 0u64
     pub diag_scroll: u64 = 0u64
     pub diag_viewport_h: u64 = 0u64
+    pub todo_open: bool = false
+    pub todo_sel: u64 = 0u64
+    pub todo_scroll: u64 = 0u64
+    pub todo_viewport_h: u64 = 0u64
+    pub todo_items: Vec<TodoItem> = Vec.new()
+    pub todo_truncated: bool = false
     pub file_modal_open: bool = false
     pub file_modal_path: str = ""
     pub file_modal_title: str = ""

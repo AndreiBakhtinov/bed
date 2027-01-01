@@ -513,6 +513,10 @@ fn draw_hints<Msg>(mut v: tui.View<Msg>, s: State, th: tui.Theme) {
             draw_hint(mut v, "Esc", "close", th)
             draw_hint(mut v, "Enter", "jump", th)
             draw_hint(mut v, "j/k", "move", th)
+        } else if s.todo_open {
+            draw_hint(mut v, "Esc", "close", th)
+            draw_hint(mut v, "Enter", "jump", th)
+            draw_hint(mut v, "j/k", "move", th)
         } else if s.lsp.hover_open {
             draw_hint(mut v, "j/k", "scroll", th)
             draw_hint(mut v, "Esc", "close", th)
@@ -602,7 +606,7 @@ fn draw_hints<Msg>(mut v: tui.View<Msg>, s: State, th: tui.Theme) {
 }
 
 const HELP_KEY_WIDTH: u16 = 18u16;
-const HELP_BODY_ROWS: u16 = 18u16;
+const HELP_BODY_ROWS: u16 = 19u16;
 
 /// Sizes the cheat-sheet overlay to the terminal while keeping both key columns readable.
 pub fn help_overlay_width(cols: u16) -> u16 {
@@ -653,6 +657,7 @@ fn help_column_left<Msg>(mut v: tui.View<Msg>, fg: ui.tokens.PackedColor) {
         help_row(mut v, "c / h / ↓", "Changes / History", fg)
         help_row(mut v, "d · Alt+D", "Working-tree diff", fg)
         help_row(mut v, "Enter · Alt+H", "Open / history", fg)
+        help_row(mut v, "Alt+T", "TODO list", fg)
         help_heading(mut v, "OVERLAYS · FOLDS", fg)
         help_row(mut v, "~ / Alt-F", "Terminal / finder", fg)
         help_row(mut v, "Ctrl-P / Alt+1..9", "Profiles / switch", fg)
@@ -856,6 +861,9 @@ pub fn draw(mut s: State, mut v: tui.View<Msg>) {
     }
     if s.diag_open {
         draw_diag_overlay(mut v, mut s, th)
+    }
+    if s.todo_open {
+        draw_todo_overlay(mut v, mut s, th)
     }
     if s.lsp.hover_open {
         draw_hover_overlay(mut v, mut s, th)
