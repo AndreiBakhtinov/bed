@@ -33,8 +33,14 @@ fn history_modal_note<Msg>(mut v: tui.View<Msg>, text: str, th: tui.Theme) {
     }
 }
 
-fn history_modal_date_row<Msg>(mut v: tui.View<Msg>, day: str, count: u64, th: tui.Theme) {
-    let word: str = if count == 1u64 { "commit" } else { "commits" }
+fn history_modal_date_row<Msg>(
+    mut v: tui.View<Msg>, day: str, count: u64, tag_count: bool, th: tui.Theme,
+) {
+    let word: str = if tag_count {
+        if count == 1u64 { "tag" } else { "tags" }
+    } else {
+        if count == 1u64 { "commit" } else { "commits" }
+    }
     let count_txt: str = " · ${count} ${word}"
     v.rich(width: .Fill, height: .fixed(1), background: th.raised) { mut v =>
         v.span("── ", tui.Style { foreground: th.faint.foreground, attributes: 0u16 })
@@ -43,6 +49,61 @@ fn history_modal_date_row<Msg>(mut v: tui.View<Msg>, day: str, count: u64, th: t
             tui.Style { foreground: th.accent.foreground, attributes: ui.tokens.ATTR_BOLD },
         )
         v.span(count_txt, tui.Style { foreground: th.faint.foreground, attributes: 0u16 })
+    }
+}
+
+fn history_modal_section_tag_count(
+    entries: [HistoryEntry], history: [GitCommit], slot: u64,
+) -> u64 {
+    if slot >= entries.len() {
+        return 0u64
+    }
+    let date_row: HistoryEntry = entries[slot]
+    let end: u64 = slot + 1u64 + date_row.count
+    let lim: u64 = if end > entries.len() { entries.len() } else { end }
+    let count = 0u64
+    for i in slot + 1u64..lim {
+        let row: HistoryEntry = entries[i]
+        if row.kind == HISTORY_ROW_COMMIT && row.commit_index < history.len() {
+            count += history[row.commit_index].tags.len()
+        }
+    }
+    count
+}
+
+fn history_modal_time(commit: GitCommit) -> str {
+    let t: std.time.Timestamp = std.time.Timestamp {
+        ns: commit.author_time * 1_000_000_000i64,
+    }
+    let dt: std.time.DateTime = std.time.at_offset(t, commit.author_tz.to_i64() * 60i64)
+    std.time.format_civil(dt, "%H:%M")
+}
+
+fn history_modal_tag_row<Msg>(
+    mut v: tui.View<Msg>, commit: GitCommit, selected: bool, th: tui.Theme,
+) {
+    let bg: ui.tokens.PackedColor = if selected { th.selected } else { ui.tokens.PackedColor.default() }
+    let time_fg: ui.tokens.PackedColor = if selected { th.title.foreground } else { th.quiet.foreground }
+    let time_attrs: u16 = if selected { th.title.attributes } else { th.quiet.attributes }
+    let tag_fg: ui.tokens.PackedColor = if selected { th.title.foreground } else { th.text.foreground }
+    let tag_attrs: u16 = if selected { th.title.attributes } else { th.text.attributes }
+    let time: str = history_modal_time(commit)
+    v.row(width: .Fill, height: .fixed(1), background: bg, gap: 1) { mut v =>
+        v.text(time, foreground: time_fg, attributes: time_attrs, width: .fixed(5u16), height: .fixed(1))
+        v.rich(width: .Fill, height: .fixed(1), background: bg) { mut v =>
+            for i in 0..commit.tags.len() {
+                if i > 0u64 {
+                    v.span(
+                        " · ",
+                        tui.Style { foreground: time_fg, attributes: time_attrs },
+                    )
+                }
+                v.span(
+                    commit.tags[i],
+                    tui.Style { foreground: tag_fg, attributes: tag_attrs },
+                )
+            }
+        }
     }
 }
 
@@ -84,43 +145,51 @@ pub fn draw_history_modal<Msg>(mut v: tui.View<Msg>, mut s: State, th: tui.Theme
     } else {
         0u64
     }
-    s.history_modal_viewport_h = body_h
+    let content_h: u64 = history_scroll_rows(body_h)
+    s.history_modal_viewport_h = content_h
     let n: u64 = s.git.history.len()
     if n == 0u64 {
         s.history_modal_sel = 0u64
     } else if s.history_modal_sel >= n {
         s.history_modal_sel = n - 1u64
     }
-    let matches: Vec<u64> = if s.git.available && s.history_modal_search_open {
-        history_match_indices(s.git.history, s.history_modal_query)
+    let matches: Vec<u64> = if s.git.available
+        && (s.history_modal_search_open || s.history_modal_tag_mode)
+    {
+        history_modal_visible_indices(s)
     } else {
         Vec.new()
     }
     let entries: Vec<HistoryEntry> = if !s.git.available {
         Vec.new()
-    } else if s.history_modal_search_open {
+    } else if s.history_modal_search_open || s.history_modal_tag_mode {
         build_history_entries_filtered(s.git.history, matches.view_of())
     } else {
         build_history_entries(s.git.history)
     }
     let total: u64 = entries.len()
-    if body_h > 0u64 && total > 0u64 {
+    if content_h > 0u64 && total > 0u64 {
         let sel_row: u64 = history_selected_entry_row(entries.view_of(), s.history_modal_sel)
         s.history_modal_scroll = fit_scroll(
-            sel_row, s.history_modal_scroll, total, body_h,
+            sel_row, s.history_modal_scroll, total, content_h,
         )
     }
-    let title: str = if s.git.available && s.git.branch.len() > 0u64 {
+    let title_base: str = if s.git.available && s.git.branch.len() > 0u64 {
         "History · ${s.git.branch}"
     } else {
         "History"
+    }
+    let title: str = if s.history_modal_tag_mode {
+        "${title_base} · tags"
+    } else {
+        title_base
     }
     let progress: str = if n > 0u64 {
         "${s.history_modal_sel + 1u64}/${n}"
     } else {
         "0 commits"
     }
-    let hint: str = "${progress} · j/k move · / search · Enter open · Esc close"
+    let hint: str = "${progress} · j/k · / search · t/v tags · Enter · Esc"
     v.overlay(
         "history-modal",
         tui.Overlay {
@@ -171,21 +240,64 @@ pub fn draw_history_modal<Msg>(mut v: tui.View<Msg>, mut s: State, th: tui.Theme
             return
         }
         if total == 0u64 {
-            history_modal_note(mut v, "no matches", th)
+            let no_tags: bool = s.history_modal_tag_mode
+                && std.text.trim(s.history_modal_query).len() == 0u64
+            history_modal_note(mut v, if no_tags { "no tags" } else { "no matches" }, th)
             return
         }
-        let scroll: u64 = s.history_modal_scroll
-        let end: u64 = if scroll + body_h < total { scroll + body_h } else { total }
-        for slot in scroll..end {
+        let last: u64 = total - 1u64
+        let top: u64 = if s.history_modal_scroll > last { last } else { s.history_modal_scroll }
+        let start: u64 = if body_h >= 2u64 {
+            let header: u64 = top
+            while header > 0u64 && entries[header].kind != HISTORY_ROW_DATE {
+                header -= 1u64
+            }
+            let head_entry: HistoryEntry = entries[header]
+            let day: str = history_day_key(s.git.history[head_entry.commit_index])
+            let section_count: u64 = if s.history_modal_tag_mode {
+                history_modal_section_tag_count(
+                    entries.view_of(), s.git.history, header,
+                )
+            } else {
+                head_entry.count
+            }
+            history_modal_date_row(
+                mut v, day, section_count, s.history_modal_tag_mode, th,
+            )
+            if entries[top].kind == HISTORY_ROW_DATE {
+                top + 1u64
+            } else {
+                top
+            }
+        } else {
+            top
+        }
+        let end: u64 = if start + content_h < total { start + content_h } else { total }
+        for slot in start..end {
             let entry: HistoryEntry = entries[slot]
             if entry.kind == HISTORY_ROW_DATE {
                 let day: str = history_day_key(s.git.history[entry.commit_index])
-                history_modal_date_row(mut v, day, entry.count, th)
+                let section_count: u64 = if s.history_modal_tag_mode {
+                    history_modal_section_tag_count(
+                        entries.view_of(), s.git.history, slot,
+                    )
+                } else {
+                    entry.count
+                }
+                history_modal_date_row(
+                    mut v, day, section_count, s.history_modal_tag_mode, th,
+                )
             } else {
                 let selected: bool = entry.commit_index == s.history_modal_sel
-                history_modal_commit_row(
-                    mut v, s.git.history[entry.commit_index], selected, th,
-                )
+                if s.history_modal_tag_mode {
+                    history_modal_tag_row(
+                        mut v, s.git.history[entry.commit_index], selected, th,
+                    )
+                } else {
+                    history_modal_commit_row(
+                        mut v, s.git.history[entry.commit_index], selected, th,
+                    )
+                }
             }
         }
     }

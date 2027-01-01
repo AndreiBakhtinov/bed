@@ -83,6 +83,7 @@ pub struct State {
     pub history_modal_viewport_h: u64 = 0u64
     pub history_modal_search_open: bool = false
     pub history_modal_query: str = ""
+    pub history_modal_tag_mode: bool = false
     pub git_global_ignore: Option<str> = .None
     pub finder_open: bool = false
     pub finder_query: str = ""
@@ -805,14 +806,26 @@ fn open_commit_detail(mut s: State, detail: GitCommit) needs { std.sys.Fs } {
     clear_commit_layout(mut s)
 }
 
-fn history_modal_matches(s: State) -> Vec<u64> {
+pub fn history_modal_visible_indices(s: State) -> Vec<u64> {
     let query: str = if s.history_modal_search_open { s.history_modal_query } else { "" }
-    history_match_indices(s.git.history, query)
+    let matches: Vec<u64> = history_match_indices(s.git.history, query)
+    if !s.history_modal_tag_mode {
+        return matches
+    }
+    let out: Vec<u64> = Vec.with_capacity(matches.len())
+    for i in 0..matches.len() {
+        let idx: u64 = matches[i]
+        if idx < s.git.history.len() && s.git.history[idx].tags.len() > 0u64 {
+            out.push(idx)
+        }
+    }
+    out
 }
 
 fn fit_history_modal_scroll(mut s: State) {
-    let entries: Vec<HistoryEntry> = if s.history_modal_search_open {
-        history_entries_for_query(s.git.history, s.history_modal_query)
+    let entries: Vec<HistoryEntry> = if s.history_modal_search_open || s.history_modal_tag_mode {
+        let matches: Vec<u64> = history_modal_visible_indices(s)
+        build_history_entries_filtered(s.git.history, matches.view_of())
     } else {
         build_history_entries(s.git.history)
     }
@@ -823,7 +836,7 @@ fn fit_history_modal_scroll(mut s: State) {
 }
 
 fn history_modal_reconcile_query(mut s: State) {
-    let matches: Vec<u64> = history_modal_matches(s)
+    let matches: Vec<u64> = history_modal_visible_indices(s)
     if matches.len() > 0u64 && git_history_match_pos(matches.view_of(), s.history_modal_sel) is .None {
         s.history_modal_sel = matches[0]
     }
@@ -836,6 +849,7 @@ pub fn State.open_history_modal(mut s: State) needs { std.sys.Fs } {
     s.history_modal_open = true
     s.history_modal_search_open = false
     s.history_modal_query = ""
+    s.history_modal_tag_mode = false
     let n: u64 = s.git.history.len()
     if n == 0u64 {
         s.history_modal_sel = 0u64
@@ -853,8 +867,23 @@ pub fn State.close_history_modal(mut s: State) {
     s.history_modal_open = false
     s.history_modal_search_open = false
     s.history_modal_query = ""
+    s.history_modal_tag_mode = false
     s.history_modal_scroll = 0u64
     s.history_modal_viewport_h = 0u64
+}
+
+pub fn State.toggle_history_modal_tag_mode(mut s: State) {
+    if !s.history_modal_open {
+        return
+    }
+    s.history_modal_tag_mode = !s.history_modal_tag_mode
+    let matches: Vec<u64> = history_modal_visible_indices(s)
+    if matches.len() > 0u64
+        && git_history_match_pos(matches.view_of(), s.history_modal_sel) is .None
+    {
+        s.history_modal_sel = matches[0]
+    }
+    fit_history_modal_scroll(mut s)
 }
 
 pub fn State.open_history_modal_search(mut s: State) {
@@ -908,7 +937,7 @@ pub fn State.history_modal_move(mut s: State, down: bool) {
     if !s.history_modal_open || s.git.history.len() == 0u64 {
         return
     }
-    let matches: Vec<u64> = history_modal_matches(s)
+    let matches: Vec<u64> = history_modal_visible_indices(s)
     if matches.len() == 0u64 {
         return
     }
@@ -934,7 +963,7 @@ pub fn State.history_modal_jump(mut s: State, top: bool) {
     if !s.history_modal_open || s.git.history.len() == 0u64 {
         return
     }
-    let matches: Vec<u64> = history_modal_matches(s)
+    let matches: Vec<u64> = history_modal_visible_indices(s)
     if matches.len() == 0u64 {
         return
     }
@@ -946,7 +975,7 @@ pub fn State.history_modal_page(mut s: State, down: bool) {
     if !s.history_modal_open || s.git.history.len() == 0u64 {
         return
     }
-    let matches: Vec<u64> = history_modal_matches(s)
+    let matches: Vec<u64> = history_modal_visible_indices(s)
     if matches.len() == 0u64 {
         return
     }
@@ -974,8 +1003,8 @@ pub fn State.open_history_modal_commit(mut s: State) needs { std.sys.Fs } {
     if !s.history_modal_open || s.history_modal_sel >= s.git.history.len() {
         return
     }
-    if s.history_modal_search_open {
-        let matches: Vec<u64> = history_modal_matches(s)
+    if s.history_modal_search_open || s.history_modal_tag_mode {
+        let matches: Vec<u64> = history_modal_visible_indices(s)
         if matches.len() == 0u64
             || git_history_match_pos(matches.view_of(), s.history_modal_sel) is .None
         {

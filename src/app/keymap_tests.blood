@@ -360,6 +360,53 @@ test "Alt+H opens commit history modal with navigation and commit details" {
     }
 }
 
+test "history modal t and v toggle tag-only view" {
+    provide { std.sys.SystemFs, TreeSitterSys } {
+        let alt_h: terminal.Event = terminal.Event.Key {
+            code: 'h',
+            mods: terminal.MOD_ALT,
+            kind: terminal.KEY_PRESS,
+        }
+        let s: State = sample_state()
+        s.git.history = [
+            GitCommit { hash: "aaaaaaa", summary: "first", tags: ["v1"] },
+            GitCommit { hash: "bbbbbbb", summary: "second" },
+            GitCommit { hash: "ccccccc", summary: "third", tags: ["v2"] },
+        ]
+        s.git_history_sel = 1u64
+        let _ = on_event(mut s, alt_h)
+        assert !s.history_modal_tag_mode
+
+        let _ = on_event(mut s, key_event('t'))
+        assert s.history_modal_tag_mode
+        assert s.history_modal_sel == 0u64
+        let _ = on_event(mut s, key_event('j'))
+        assert s.history_modal_sel == 2u64
+        let _ = on_event(mut s, key_event('j'))
+        assert s.history_modal_sel == 2u64
+        let _ = on_event(mut s, key_event(terminal.KEY_ENTER))
+        assert s.commit_open
+        assert s.commit_detail.hash == "ccccccc"
+        let _ = on_event(mut s, key_event(terminal.KEY_ESCAPE))
+        assert !s.commit_open
+
+        let _ = on_event(mut s, key_event('v'))
+        assert !s.history_modal_tag_mode
+        let _ = on_event(mut s, key_event('v'))
+        assert s.history_modal_tag_mode
+        let _ = on_event(mut s, key_event('/'))
+        type_form_text(mut s, "v1")
+        assert s.history_modal_sel == 0u64
+        let _ = on_event(mut s, key_event(terminal.KEY_ESCAPE))
+        assert !s.history_modal_search_open
+        assert s.history_modal_tag_mode
+        let _ = on_event(mut s, key_event('t'))
+        assert !s.history_modal_tag_mode
+        let _ = on_event(mut s, key_event('q'))
+        assert !s.history_modal_open
+    }
+}
+
 test "history modal search filters commits and tags" {
     provide { std.sys.SystemFs, TreeSitterSys } {
         let alt_h: terminal.Event = terminal.Event.Key {

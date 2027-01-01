@@ -160,7 +160,7 @@ test "history modal renders date sections, tags and selected commit" {
     let app = headless(100u16, 24u16)
     app.draw { mut v => draw(mut state, mut v) }
     assert app.contains("History · main")
-    assert app.contains("2/2 · j/k move · / search · Enter open · Esc close")
+    assert app.contains("2/2 · j/k · / search · t/v tags · Enter · Esc")
     assert app.contains("2023-11-15")
     assert app.contains("2023-11-14")
     assert app.contains("aaa1111")
@@ -222,6 +222,99 @@ test "history modal renders date sections, tags and selected commit" {
     assert app4.contains("/zzz")
     assert app4.contains("0/2 · Esc cancel · Enter open · ↑/↓ move")
     assert app4.contains("no matches")
+
+    let tagged_history: Vec<GitCommit> = [
+        GitCommit {
+            hash: "aaa1111",
+            summary: "ship",
+            day: "2023-11-15",
+            author_time: 3600i64,
+            author_tz: 0i32,
+            tags: ["v2", "latest"],
+        },
+        GitCommit {
+            hash: "bbb2222",
+            summary: "untagged work",
+            day: "2023-11-14",
+            author_time: 7200i64,
+            author_tz: 0i32,
+        },
+        GitCommit {
+            hash: "ccc3333",
+            summary: "initial",
+            day: "2023-11-13",
+            author_time: 10800i64,
+            author_tz: 0i32,
+            tags: ["v1"],
+        },
+    ]
+    let tags: State = State {
+        history_modal_open: true,
+        history_modal_tag_mode: true,
+        history_modal_sel: 0u64,
+        git: GitInfo {
+            available: true,
+            branch: "main",
+            rows: Vec.new(),
+            history: tagged_history.clone(),
+            message: "",
+        },
+        ..render_state()
+    }
+    let app5 = headless(100u16, 24u16)
+    app5.draw { mut v => draw(mut tags, mut v) }
+    assert app5.contains("History · main · tags")
+    assert app5.contains("t/v tags")
+    assert app5.contains("2023-11-15 · 2 tags")
+    assert app5.contains("2023-11-13 · 1 tag")
+    assert app5.contains("01:00 v2 · latest")
+    assert app5.contains("03:00 v1")
+    assert !app5.contains("untagged work")
+    assert !app5.contains("aaa1111")
+    assert !app5.contains("ship")
+
+    let no_tags: State = State {
+        history_modal_open: true,
+        history_modal_tag_mode: true,
+        git: GitInfo {
+            available: true,
+            branch: "main",
+            rows: Vec.new(),
+            history: [
+                GitCommit { hash: "ddd4444", summary: "only untagged", day: "2023-11-12" },
+            ],
+            message: "",
+        },
+        ..render_state()
+    }
+    let app6 = headless(100u16, 24u16)
+    app6.draw { mut v => draw(mut no_tags, mut v) }
+    assert app6.contains("no tags")
+
+    let many: Vec<GitCommit> = Vec.new()
+    for _ in 0..20u64 {
+        many.push(GitCommit {
+            hash: "eeeeeee",
+            summary: "work",
+            day: "2024-01-02",
+        })
+    }
+    let scrolled: State = State {
+        history_modal_open: true,
+        history_modal_sel: 18u64,
+        git: GitInfo {
+            available: true,
+            branch: "main",
+            rows: Vec.new(),
+            history: many,
+            message: "",
+        },
+        ..render_state()
+    }
+    let app7 = headless(100u16, 24u16)
+    app7.draw { mut v => draw(mut scrolled, mut v) }
+    assert scrolled.history_modal_scroll > 0u64
+    assert app7.contains("2024-01-02 · 20 commits")
 }
 
 test "modified buffer is highlighted in the explorer tree" {

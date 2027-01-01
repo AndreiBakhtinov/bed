@@ -336,6 +336,8 @@ pub fn on_event(mut s: State, ev: terminal.Event) -> tui.Action needs { std.sys.
         }
         if code == terminal.KEY_ESCAPE || code == 'q' {
             s.close_history_modal()
+        } else if code == 't' || code == 'v' || code == 'T' || code == 'V' {
+            s.toggle_history_modal_tag_mode()
         } else if code == '/' {
             s.open_history_modal_search()
         } else if code == terminal.KEY_ENTER || code == '\n' {

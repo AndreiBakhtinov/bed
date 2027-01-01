@@ -94,7 +94,9 @@ arrows move the selection, `g`/`G` jump to the first/last commit, `PageUp`/`Page
 or `Ctrl-u`/`Ctrl-d` page, `Enter` opens commit details for the selected commit, and `Esc`/`q`/`Alt+H`
 close the overlay. Press `/` inside the overlay to filter commits by message, summary and tags
 (case-insensitive, whitespace-separated terms); `↑`/`↓` move through matches, `Enter` opens the
-selected commit, and `Esc` cancels the search.
+selected commit, and `Esc` cancels the search. Press `t` or `v` to toggle the tag-only view:
+only tagged commits are listed, grouped by date, with the commit time (`HH:MM`) on the left and
+plain tag names separated by `·` in place of the hash and summary.
 Pressing `Enter` on a History row opens a large centered commit-details window (4/5 of the screen
 by default, like the terminal overlay; `z` toggles maximized). It shows the full hash,
 author/committer identity and dates, parents, the complete commit message, then a **Files changed**
