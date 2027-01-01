@@ -31,6 +31,23 @@ make lint    # lint rules
 make clean
 ```
 
+## Start screen
+
+Until a file is opened, the Editor pane shows a structured quick-start guide instead of an empty
+buffer. **Start here** walks through opening a file (`Enter` in Explorer or `Alt+F` finder),
+switching panels (`Tab` / `Shift-Tab`), the basic Vim flow (`i` insert, `Esc` normal, `:w` save),
+and full help (`?` / `:help`, `Ctrl+Q` quit). Below it:
+- **Panels** — everyday keys for Explorer, Editor, and Git;
+- **Alt commands** — `Alt+F` finder, `Alt+H` history, `Alt+T` TODOs, `Alt+D` working diff,
+  `Alt+C` conflicts, `Alt+arrows` AST navigation;
+- **Ctrl commands** — `Ctrl+Q/C` quit, `Ctrl+E` Explorer, `Ctrl+G` Git, `Ctrl+R` redo,
+  `Ctrl+Space` completion, `Ctrl+U` clear input.
+
+The Alt and Ctrl sections sit side by side (shortened labels on narrow panes). The guide adapts to
+the editor width and height (fewer rows or no Panels section on short terminals), shows the
+currently selected file or an editor message, and keeps `?` / `:help` as the single source for the
+complete key map.
+
 ## Keys (Vim-style)
 
 Keyboard focus is always active: `Tab` / `Shift-Tab` cycle between visible panels (Explorer,

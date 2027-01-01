@@ -35,6 +35,97 @@ fn editor_headless(cols: u16, rows: u16) -> tui.TestApp<Msg> {
     app
 }
 
+test "startup welcome shows structured quick start and panel hints" {
+    let state: State = State {
+        editor: EditorState.new(),
+        tree_sel: 3u64,
+        ..render_state()
+    }
+    let app = editor_headless(100u16, 24u16)
+    app.draw { mut v => draw(mut state, mut v) }
+    assert app.contains("blood editor")
+    assert app.contains("Keyboard-first · Vim modal")
+    assert app.contains("selected  README.md")
+    assert app.contains("START HERE")
+    assert app.contains("Enter in Explorer · Alt+F")
+    assert app.contains("Tab / Shift-Tab · Ctrl-E/G")
+    assert app.contains("i insert · Esc · :w saves")
+    assert app.contains("? all keys · Ctrl+Q quit")
+    assert !app.contains("PANELS")
+    assert app.contains("ALT COMMANDS")
+    assert app.contains("CTRL COMMANDS")
+    assert app.contains("Alt+F search")
+    assert app.contains("Alt+H history")
+    assert app.contains("Alt+T todos")
+    assert app.contains("Alt+D working diff")
+    assert app.contains("Alt+C conflicts")
+    assert app.contains("Alt+arrows AST")
+    assert app.contains("Ctrl+Q/C quit")
+    assert app.contains("Ctrl+E Explorer")
+    assert app.contains("Ctrl+G Git")
+    assert app.contains("Ctrl+R redo")
+    assert app.contains("Ctrl+Space completion")
+    assert app.contains("Ctrl+U clear input")
+    assert app.contains("~ terminal · drag copy · ? help")
+    let lines: Vec<str> = std.text.lines(app.text())
+    let title_at: u64 = 0u64
+    let start_at: u64 = 0u64
+    let alt_at: u64 = 0u64
+    for i in 0..lines.len() {
+        if std.text.contains(lines[i], "blood editor") { title_at = i }
+        if std.text.contains(lines[i], "START HERE") { start_at = i }
+        if std.text.contains(lines[i], "ALT COMMANDS") { alt_at = i }
+    }
+    // Blank line separates the header/selected block from START HERE and START HERE
+    // from the command sections.
+    assert start_at == title_at + 3u64
+    assert alt_at == start_at + 6u64
+
+    let narrow = editor_headless(80u16, 24u16)
+    narrow.draw { mut v => draw(mut state, mut v) }
+    assert narrow.contains("Enter tree · Alt+F")
+    assert narrow.contains("Tab / Shift-Tab")
+    assert narrow.contains("i insert · Esc · :w")
+    assert narrow.contains("Alt+F search")
+    assert narrow.contains("Alt+D diff")
+    assert narrow.contains("Ctrl+Space LSP")
+    assert narrow.contains("Ctrl+U clear")
+    assert narrow.contains("~ terminal · ? help")
+
+    let short = editor_headless(100u16, 18u16)
+    short.draw { mut v => draw(mut state, mut v) }
+    assert short.contains("START HERE")
+    assert short.contains("ALT COMMANDS")
+    assert short.contains("Alt+F search")
+    assert short.contains("Alt+H history")
+    assert !short.contains("Alt+D working diff")
+    assert !short.contains("Alt+arrows AST")
+    assert !short.contains("Ctrl+Space completion")
+    assert !short.contains("PANELS")
+
+    let medium = editor_headless(100u16, 22u16)
+    medium.draw { mut v => draw(mut state, mut v) }
+    assert medium.contains("ALT COMMANDS")
+    assert medium.contains("CTRL COMMANDS")
+    assert medium.contains("Alt+arrows AST")
+    assert medium.contains("Ctrl+Space completion")
+    assert !medium.contains("~ terminal")
+    assert !medium.contains("PANELS")
+
+    let tall = editor_headless(100u16, 30u16)
+    tall.draw { mut v => draw(mut state, mut v) }
+    assert tall.contains("PANELS")
+    assert tall.contains("j/k move · h/l fold · / find")
+    assert tall.contains("i/a insert · u undo · / find")
+    assert tall.contains("c changes · h history · d diff")
+    assert tall.contains("ALT COMMANDS")
+    assert tall.contains("~ terminal · drag copy · ? help")
+
+    let tiny = editor_headless(40u16, 10u16)
+    tiny.draw { mut v => draw(mut state, mut v) }
+    assert tiny.contains("blood editor")
+}
+
 test "editor shows helix syntax tones and cursor line" {
     let state: State = editor_view_state("let answer = 42\n// note\n", "/project/a.blood")
     let app = editor_headless(100u16, 24u16)

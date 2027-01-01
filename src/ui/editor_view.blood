@@ -657,6 +657,260 @@ fn editor_title(s: State) -> str {
     out
 }
 
+fn welcome_heading<Msg>(mut v: tui.View<Msg>, title: str, th: tui.Theme) {
+    v.text(
+        title,
+        foreground: th.accent.foreground,
+        attributes: ui.tokens.ATTR_BOLD,
+        width: .Fill,
+        height: .fixed(1),
+    )
+}
+
+fn welcome_step<Msg>(
+    mut v: tui.View<Msg>, num: str, action: str, desc: str, th: tui.Theme,
+) {
+    v.row(width: .Fill, height: .fixed(1), gap: 1) { mut v =>
+        v.text(
+            num,
+            foreground: th.accent.foreground,
+            attributes: ui.tokens.ATTR_BOLD,
+            width: .fixed(2),
+            height: .fixed(1),
+        )
+        v.text(
+            action,
+            foreground: th.title.foreground,
+            attributes: ui.tokens.ATTR_BOLD,
+            width: .fixed(7),
+            height: .fixed(1),
+        )
+        v.text(
+            desc,
+            foreground: th.quiet.foreground,
+            attributes: th.quiet.attributes,
+            width: .Fill,
+            height: .fixed(1),
+        )
+    }
+}
+
+fn welcome_meta_row<Msg>(
+    mut v: tui.View<Msg>, label: str, desc: str, th: tui.Theme,
+) {
+    v.row(width: .Fill, height: .fixed(1), gap: 1) { mut v =>
+        v.text(
+            label,
+            foreground: th.title.foreground,
+            attributes: ui.tokens.ATTR_BOLD,
+            width: .fixed(10),
+            height: .fixed(1),
+        )
+        v.text(
+            desc,
+            foreground: th.quiet.foreground,
+            attributes: th.quiet.attributes,
+            width: .Fill,
+            height: .fixed(1),
+        )
+    }
+}
+
+fn welcome_command<Msg>(
+    mut v: tui.View<Msg>, key: str, desc: str, th: tui.Theme,
+) {
+    v.rich(width: .Fill, height: .fixed(1)) { mut v =>
+        v.span(
+            key,
+            tui.Style { foreground: th.accent.foreground, attributes: ui.tokens.ATTR_BOLD },
+        )
+        v.span(" ", tui.Style { foreground: th.quiet.foreground, attributes: th.quiet.attributes })
+        v.span(
+            desc,
+            tui.Style { foreground: th.quiet.foreground, attributes: th.quiet.attributes },
+        )
+    }
+}
+
+fn draw_command_columns<Msg>(
+    mut v: tui.View<Msg>, th: tui.Theme, inner_w: u64, max_rows: u64, short: bool,
+) {
+    let col_w: u64 = if inner_w >= 3u64 { (inner_w - 1u64) / 2u64 } else { 1u64 }
+    let cw: u16 = if col_w > 65535u64 { 65535u16 } else { col_w.to_u16() }
+    let h: u16 = if max_rows + 1u64 > 65535u64 { 65535u16 } else { (max_rows + 1u64).to_u16() }
+    v.row(width: .Fill, height: .fixed(h), gap: 1) { mut v =>
+        v.col(width: .fixed(cw), height: .Fill) { mut v =>
+            welcome_heading(mut v, "ALT COMMANDS", th)
+            if max_rows >= 1u64 {
+                welcome_command(mut v, "Alt+F", "search", th)
+            }
+            if max_rows >= 2u64 {
+                welcome_command(mut v, "Alt+H", "history", th)
+            }
+            if max_rows >= 3u64 {
+                welcome_command(mut v, "Alt+T", "todos", th)
+            }
+            if max_rows >= 4u64 {
+                welcome_command(mut v, "Alt+D", if short { "diff" } else { "working diff" }, th)
+            }
+            if max_rows >= 5u64 {
+                welcome_command(mut v, "Alt+C", "conflicts", th)
+            }
+            if max_rows >= 6u64 {
+                welcome_command(mut v, "Alt+arrows", "AST", th)
+            }
+        }
+        v.col(width: .Fill, height: .Fill) { mut v =>
+            welcome_heading(mut v, "CTRL COMMANDS", th)
+            if max_rows >= 1u64 {
+                welcome_command(mut v, "Ctrl+Q/C", "quit", th)
+            }
+            if max_rows >= 2u64 {
+                welcome_command(mut v, "Ctrl+E", "Explorer", th)
+            }
+            if max_rows >= 3u64 {
+                welcome_command(mut v, "Ctrl+G", "Git", th)
+            }
+            if max_rows >= 4u64 {
+                welcome_command(mut v, "Ctrl+R", "redo", th)
+            }
+            if max_rows >= 5u64 {
+                welcome_command(
+                    mut v,
+                    "Ctrl+Space",
+                    if short { "LSP" } else { "completion" },
+                    th,
+                )
+            }
+            if max_rows >= 6u64 {
+                welcome_command(
+                    mut v,
+                    "Ctrl+U",
+                    if short { "clear" } else { "clear input" },
+                    th,
+                )
+            }
+        }
+    }
+}
+
+fn draw_welcome<Msg>(mut v: tui.View<Msg>, s: State, th: tui.Theme, panel_w: u16) {
+    let inner_w: u64 = if panel_w.to_u64() > 4u64 { panel_w.to_u64() - 4u64 } else { 1u64 }
+    let wide: bool = inner_w >= 40u64
+    let short: bool = inner_w < 42u64
+    let inner_h: u64 = s.list_h
+    v.rich(width: .Fill, height: .fixed(1)) { mut v =>
+        v.span(
+            "blood editor",
+            tui.Style {
+                foreground: th.title.foreground,
+                attributes: th.title.attributes | ui.tokens.ATTR_BOLD,
+            },
+        )
+        if inner_w >= 40u64 {
+            v.span(
+                "  Keyboard-first · Vim modal",
+                tui.Style { foreground: th.quiet.foreground, attributes: th.quiet.attributes },
+            )
+        }
+    }
+    let selected: str = s.selected_path()
+    let has_notice: bool = s.editor.message.len() > 0u64 || selected.len() > 0u64
+    if s.editor.message.len() > 0u64 {
+        v.text(
+            s.editor.message,
+            foreground: th.warn.foreground,
+            attributes: th.warn.attributes,
+        )
+    } else if selected.len() > 0u64 {
+        v.rich { mut v =>
+            v.span(
+                "selected  ",
+                tui.Style { foreground: th.quiet.foreground, attributes: th.quiet.attributes },
+            )
+            v.span(
+                selected,
+                tui.Style { foreground: th.title.foreground, attributes: th.title.attributes },
+            )
+        }
+    }
+    v.text("")
+    welcome_heading(mut v, "START HERE", th)
+    welcome_step(
+        mut v,
+        "1",
+        "Open",
+        if wide { "Enter in Explorer · Alt+F" } else { "Enter tree · Alt+F" },
+        th,
+    )
+    welcome_step(
+        mut v,
+        "2",
+        "Panels",
+        if wide { "Tab / Shift-Tab · Ctrl-E/G" } else { "Tab / Shift-Tab" },
+        th,
+    )
+    welcome_step(
+        mut v,
+        "3",
+        "Edit",
+        if wide { "i insert · Esc · :w saves" } else { "i insert · Esc · :w" },
+        th,
+    )
+    welcome_step(
+        mut v,
+        "4",
+        "Help",
+        if wide { "? all keys · Ctrl+Q quit" } else { "? keys · Ctrl+Q quit" },
+        th,
+    )
+    let used_no_panels: u64 = 9u64 + if has_notice { 1u64 } else { 0u64 }
+    let show_panels: bool = inner_h >= used_no_panels + 5u64 + 6u64
+    if show_panels {
+        v.text("")
+        welcome_heading(mut v, "PANELS", th)
+        welcome_meta_row(
+            mut v,
+            "Explorer",
+            if wide { "j/k move · h/l fold · / find" } else { "j/k move · h/l fold" },
+            th,
+        )
+        welcome_meta_row(
+            mut v,
+            "Editor",
+            if wide { "i/a insert · u undo · / find" } else { "i/a insert · u undo" },
+            th,
+        )
+        welcome_meta_row(
+            mut v,
+            "Git",
+            if wide { "c changes · h history · d diff" } else { "c changes · h history" },
+            th,
+        )
+    }
+    let used_before_cmds: u64 = used_no_panels + if show_panels { 5u64 } else { 0u64 }
+    let avail: u64 = if inner_h > used_before_cmds { inner_h - used_before_cmds } else { 0u64 }
+    let max_rows: u64 = if avail > 6u64 { 6u64 } else { avail }
+    if max_rows > 0u64 {
+        v.text("")
+        draw_command_columns(mut v, th, inner_w, max_rows, short)
+    }
+    let used_lines: u64 = used_before_cmds + max_rows
+    if max_rows > 0u64 && inner_h >= used_lines + 2u64 {
+        v.text("")
+        let tip: str = if inner_w >= 40u64 {
+            "~ terminal · drag copy · ? help"
+        } else {
+            "~ terminal · ? help"
+        }
+        v.text(
+            tip,
+            foreground: th.faint.foreground,
+            attributes: th.faint.attributes,
+        )
+    }
+}
+
 pub fn draw_editor<Msg>(mut v: tui.View<Msg>, s: State, th: tui.Theme, width: u16) {
     let active: bool = s.focus is .Editor
     let border = if active { th.border_focus } else { th.border }
@@ -673,21 +927,7 @@ pub fn draw_editor<Msg>(mut v: tui.View<Msg>, s: State, th: tui.Theme, width: u1
         },
     ) { mut v =>
         if !s.editor.loaded {
-            let selected: str = s.selected_path()
-            v.text("blood editor", foreground: th.title.foreground, attributes: th.title.attributes, bold: true)
-            v.text("Vim modal editing · syntax highlight", foreground: th.quiet.foreground, attributes: th.quiet.attributes)
-            v.text("")
-            if selected.len() > 0u64 {
-                v.rich { mut v =>
-                    v.span("selected  ", tui.Style { foreground: th.quiet.foreground, attributes: th.quiet.attributes })
-                    v.span(selected, tui.Style { foreground: th.text.foreground, attributes: th.text.attributes })
-                }
-            }
-            if s.editor.message.len() > 0u64 {
-                v.text(s.editor.message, foreground: th.warn.foreground, attributes: th.warn.attributes)
-            }
-            v.text("")
-            v.text("Open a file from Explorer: Enter on file.", foreground: th.faint.foreground, attributes: th.faint.attributes)
+            draw_welcome(mut v, s, th, width)
         } else if s.editor.view_h > 0u64 {
             let total: u64 = s.editor.buffer.lines.len()
             let num_w: u64 = number_width(total)
