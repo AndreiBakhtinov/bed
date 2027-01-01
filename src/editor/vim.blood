@@ -355,6 +355,10 @@ fn execute_command(mut s: State) -> tui.Action needs { std.sys.Fs, TreeSitterSys
         s.open_diag_list()
         return .Redraw
     }
+    if cmd == "help" || cmd == "h" {
+        s.show_help = true
+        return .Redraw
+    }
     if cmd == "ast" {
         if s.ast_sync() {
             let ts: TsAst = s.editor.ts
@@ -608,6 +612,37 @@ fn command_key(mut s: State, code: u32) -> tui.Action needs { std.sys.Fs, TreeSi
     .None
 }
 
+fn search_prompt_key(mut s: State, code: u32, mods: u8) -> tui.Action {
+    let ctrl: bool = (mods & terminal.MOD_CTRL) != 0u8
+    if code == terminal.KEY_ESCAPE {
+        s.cancel_search_prompt()
+        return .Redraw
+    }
+    if code == terminal.KEY_ENTER || code == '\n' {
+        let _ = s.accept_search_prompt()
+        s.editor.scroll_row = s.editor.scroll_row
+        return .Redraw
+    }
+    if code == terminal.KEY_BACKSPACE || code == 127u32 {
+        let n: u64 = s.editor.search_prompt_query.len()
+        if n > 0u64 {
+            let prev: u64 = Buffer.prev_boundary(s.editor.search_prompt_query, n)
+            s.editor.search_prompt_query = s.editor.search_prompt_query[0u64..prev].clone()
+        }
+        return .Redraw
+    }
+    if ctrl && (code == 'u' || code == 'U') {
+        s.editor.search_prompt_query = ""
+        return .Redraw
+    }
+    let text_mods: bool = ctrl || (mods & (terminal.MOD_ALT | terminal.MOD_SUPER)) != 0u8
+    if !text_mods && is_text_code(code) {
+        s.editor.search_prompt_query.push(std.text.from_scalar(code))
+        return .Redraw
+    }
+    .None
+}
+
 fn visual_key(mut s: State, code: u32) -> tui.Action needs { TreeSitterSys } {
     if code == terminal.KEY_ESCAPE {
         s.editor.vim_mode = .Normal
@@ -773,6 +808,9 @@ pub fn on_editor_key(mut s: State, code: u32, mods: u8) -> tui.Action needs { st
     let action: tui.Action = handle_editor_key(mut s, code, mods)
     record_editor_key(mut s, code, mods, before_mode, before_epoch)
     let _ = s.ast_sync()
+    if s.editor.search_active && s.editor.buffer.edit_epoch != before_epoch {
+        s.search_refresh()
+    }
     autosave_editor(mut s)
     sync_diff(mut s.editor)
     action
@@ -781,6 +819,9 @@ pub fn on_editor_key(mut s: State, code: u32, mods: u8) -> tui.Action needs { st
 fn handle_editor_key(mut s: State, code: u32, mods: u8) -> tui.Action needs { std.sys.Fs, TreeSitterSys } {
     if !s.editor.loaded {
         return .None
+    }
+    if s.editor.search_prompt_open {
+        return search_prompt_key(mut s, code, mods)
     }
     let ctrl: bool = (mods & terminal.MOD_CTRL) != 0
     if s.editor.message.len() > 0u64 {
@@ -792,6 +833,16 @@ fn handle_editor_key(mut s: State, code: u32, mods: u8) -> tui.Action needs { st
             || code == 'n' || code == 'N' || code == 'p' || code == 'P')
     if ctrl && !(ctrl_redo || ctrl_insert) {
         return .None
+    }
+    let plain: bool = (mods & (terminal.MOD_CTRL | terminal.MOD_ALT | terminal.MOD_SUPER)) == 0u8
+    let search_mode_ok: bool = s.editor.vim_mode is .Normal
+        || s.editor.vim_mode is .Visual || s.editor.vim_mode is .VisualLine
+    if plain && search_mode_ok && !editor_has_pending(s.editor)
+        && (code == '/' || code == '?')
+    {
+        s.editor.vim_mode = .Normal
+        s.open_search_prompt(code == '/')
+        return .Redraw
     }
     match s.editor.vim_mode {
         .Insert => return insert_key(mut s, code, mods),
@@ -1033,6 +1084,27 @@ fn handle_editor_key(mut s: State, code: u32, mods: u8) -> tui.Action needs { st
         || code == terminal.KEY_UP || code == terminal.KEY_DOWN
     {
         normal_motion(mut s, code, s.editor.count)
+        return .Redraw
+    }
+    if code == 'n' || code == 'N' {
+        if s.editor.search_query.len() == 0u64 {
+            s.editor.message = "no search pattern"
+        } else {
+            let forward: bool = if code == 'n' {
+                s.editor.search_forward
+            } else {
+                !s.editor.search_forward
+            }
+            if !s.search_jump_match(forward) {
+                s.editor.message = "pattern not found"
+            }
+        }
+        s.editor.reset_pending()
+        return .Redraw
+    }
+    if code == '*' {
+        let _ = s.search_word_under_cursor()
+        s.editor.reset_pending()
         return .Redraw
     }
     if code == 'i' {

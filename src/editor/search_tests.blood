@@ -1,0 +1,127 @@
+/// In-buffer search model, key handling and highlight rendering tests.
+namespace bed
+
+fn search_state(text: str) -> State {
+    let ed: EditorState = EditorState.new()
+    ed.buffer = Buffer.from_text("/project/a.blood", text)
+    ed.loaded = true
+    ed.hl = HighlightState.new("/project/a.blood")
+    State {
+        root: "/project",
+        nodes: Vec.new(),
+        truncated: false,
+        collapsed: std.Set.new(),
+        visible: Vec.new(),
+        tree_sel: 0u64,
+        tree_scroll: 0u64,
+        git: unavailable(),
+        git_sel: 0u64,
+        git_scroll: 0u64,
+        git_history_sel: 0u64,
+        git_history_scroll: 0u64,
+        git_section: .Changes,
+        focus: .Editor,
+        show_help: false,
+        pending_g: false,
+        list_h: 10u64,
+        editor: ed,
+        terminal: TerminalPane.new(),
+    }
+}
+
+fn search_key(code: u32) -> terminal.Event {
+    terminal.Event.Key { code: code, mods: 0u8, kind: terminal.KEY_PRESS }
+}
+
+fn search_type(mut s: State, text: str) needs { std.sys.Fs, TreeSitterSys } {
+    for i in 0..text.len() {
+        let _ = on_event(mut s, search_key(text.byte(i).to_u32()))
+    }
+}
+
+test "in-buffer search supports slash question n N and star" {
+    provide { std.sys.SystemFs, TreeSitterSys } {
+        let s: State = search_state("one two\none two\n")
+        let _ = on_event(mut s, search_key('/'))
+        assert s.editor.search_prompt_open
+        assert s.editor.search_prompt_forward
+        search_type(mut s, "two")
+        let _ = on_event(mut s, search_key(terminal.KEY_ENTER))
+        assert !s.editor.search_prompt_open
+        assert s.editor.search_active
+        assert s.editor.search_query == "two"
+        assert s.editor.search_matches.len() == 2u64
+        assert s.editor.buffer.cursor_row == 0u64
+        assert s.editor.buffer.cursor_col == 4u64
+
+        let _ = on_event(mut s, search_key('n'))
+        assert s.editor.buffer.cursor_row == 1u64
+        assert s.editor.buffer.cursor_col == 4u64
+        let _ = on_event(mut s, search_key('n'))
+        assert s.editor.buffer.cursor_row == 0u64
+        let _ = on_event(mut s, search_key('N'))
+        assert s.editor.buffer.cursor_row == 1u64
+
+        let _ = on_event(mut s, search_key('?'))
+        assert s.editor.search_prompt_open
+        assert !s.editor.search_prompt_forward
+        search_type(mut s, "one")
+        let _ = on_event(mut s, search_key(terminal.KEY_ENTER))
+        assert s.editor.search_query == "one"
+        assert s.editor.buffer.cursor_row == 1u64
+        assert s.editor.buffer.cursor_col == 0u64
+
+        let star: State = search_state("foo bar foo\nfoo\n")
+        let _ = on_event(mut star, search_key('*'))
+        assert star.editor.search_query == "foo"
+        assert star.editor.search_whole_word
+        assert star.editor.buffer.cursor_row == 0u64
+        assert star.editor.buffer.cursor_col == 8u64
+        let _ = on_event(mut star, search_key('n'))
+        assert star.editor.buffer.cursor_row == 1u64
+        assert star.editor.buffer.cursor_col == 0u64
+    }
+}
+
+test "buffer search is smart-case and supports whole-word matches" {
+    let matches = search_collect_lines(["Foo foo FOO", "bar"], "foo", false)
+    assert matches.len() == 3u64
+    let sensitive = search_collect_lines(["Foo foo FOO", "bar"], "Foo", false)
+    assert sensitive.len() == 1u64
+    assert sensitive[0].row == 0u64
+    assert sensitive[0].col == 0u64
+    let words = search_collect_lines(["foo food foo"], "foo", true)
+    assert words.len() == 2u64
+    assert words[1].col == 9u64
+}
+
+test "search prompt supports backspace ctrl-u cancel and highlights matches" {
+    provide { std.sys.SystemFs, TreeSitterSys } {
+        let s: State = search_state("alpha beta alpha\n")
+        let _ = on_event(mut s, search_key('/'))
+        search_type(mut s, "alpz")
+        let _ = on_event(mut s, search_key(terminal.KEY_BACKSPACE))
+        assert s.editor.search_prompt_query == "alp"
+        let ctrl_u: terminal.Event = terminal.Event.Key {
+            code: 'u', mods: terminal.MOD_CTRL, kind: terminal.KEY_PRESS,
+        }
+        let _ = on_event(mut s, ctrl_u)
+        assert s.editor.search_prompt_query == ""
+        let _ = on_event(mut s, search_key(terminal.KEY_ESCAPE))
+        assert !s.editor.search_prompt_open
+        let _ = on_event(mut s, search_key('n'))
+        assert s.editor.message == "no search pattern"
+
+        let shown: State = search_state("alpha beta alpha\n")
+        shown.editor.search_active = true
+        shown.editor.search_query = "alpha"
+        shown.editor.search_matches = search_collect_lines(
+            shown.editor.buffer.lines.view_of(), "alpha", false,
+        )
+        let app = tui.TestApp.new<Msg>(100u16, 24u16)
+        app.rt.set_theme(helix_theme(std.sys.ColorDepth.Truecolor))
+        app.draw { mut v => draw(mut shown, mut v) }
+        assert app.contains("alpha beta alpha")
+        assert std.text.contains(app.ansi_str(), "48;2;107;86;28")
+    }
+}

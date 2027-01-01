@@ -65,6 +65,12 @@ struct DiagMark {
     severity: u8
 }
 
+@derive(Copy)
+struct SearchMark {
+    start: u64
+    end: u64
+}
+
 fn diag_color(th: tui.Theme, severity: u8) -> ui.tokens.PackedColor {
     if severity == 1u8 {
         th.danger.foreground
@@ -97,7 +103,7 @@ fn mark_severity_at(marks: [DiagMark], at: u64) -> Option<u8> {
 
 fn emit_code_span<Msg>(
     mut v: tui.View<Msg>, line: str, a: u64, b: u64, fg: ui.tokens.PackedColor, attrs: u16, th: tui.Theme,
-    pr: PaintRange, marks: [DiagMark], guides: [u64],
+    pr: PaintRange, marks: [DiagMark], search: [SearchMark], guides: [u64],
 ) {
     let p: u64 = a
     while p < b {
@@ -123,6 +129,15 @@ fn emit_code_span<Msg>(
                 nxt = m.end
             }
         }
+        for i in 0..search.len() {
+            let m = search[i]
+            if m.start > p && m.start < nxt {
+                nxt = m.start
+            }
+            if m.end > p && m.end < nxt {
+                nxt = m.end
+            }
+        }
         for i in 0..guides.len() {
             let g: u64 = guides[i]
             if g > p && g < nxt {
@@ -141,6 +156,13 @@ fn emit_code_span<Msg>(
         }
         let in_cur: bool = pr.cur_active && p >= pr.cur_a && p < pr.cur_b
         let in_sel: bool = pr.sel_active && p >= pr.sel_a && p < pr.sel_b
+        let in_search: bool = for i in 0..search.len() {
+            if p >= search[i].start && p < search[i].end {
+                break true
+            }
+        } else {
+            false
+        }
         let diag_sev: Option<u8> = mark_severity_at(marks, p)
         let out_fg: ui.tokens.PackedColor = match diag_sev {
             .Some(sev) => diag_color(th, sev),
@@ -164,6 +186,12 @@ fn emit_code_span<Msg>(
             })
         } else if in_sel {
             v.span(piece, tui.Style { foreground: style_fg, background: th.selected, attributes: out_attrs })
+        } else if in_search {
+            v.span(piece, tui.Style {
+                foreground: style_fg,
+                background: ui.tokens.PackedColor.hex(0x6b561cu32),
+                attributes: out_attrs | ui.tokens.ATTR_BOLD,
+            })
         } else {
             v.span(piece, tui.Style { foreground: style_fg, attributes: out_attrs })
         }
@@ -289,13 +317,13 @@ fn semantic_overlay_line(s: State, row: u64, line: str, base: [HiSpan]) -> Vec<H
 
 fn draw_code_slice<Msg>(
     mut v: tui.View<Msg>, line: str, a: u64, b: u64, spans: [HiSpan], th: tui.Theme,
-    paint: PaintRange, marks: [DiagMark], guides: [u64],
+    paint: PaintRange, marks: [DiagMark], search: [SearchMark], guides: [u64],
 ) {
     if b <= a {
         return
     }
     if spans.len() == 0u64 {
-        emit_code_span(mut v, line, a, b, th.text.foreground, 0u16, th, paint, marks, guides)
+        emit_code_span(mut v, line, a, b, th.text.foreground, 0u16, th, paint, marks, search, guides)
         return
     }
     for i in 0..spans.len() {
@@ -303,7 +331,7 @@ fn draw_code_slice<Msg>(
         let a0: u64 = if sp.start > a { sp.start } else { a }
         let b0: u64 = if sp.end < b { sp.end } else { b }
         if a0 < b0 {
-            emit_code_span(mut v, line, a0, b0, sp.fg, sp.attrs, th, paint, marks, guides)
+            emit_code_span(mut v, line, a0, b0, sp.fg, sp.attrs, th, paint, marks, search, guides)
         }
     }
 }
@@ -482,6 +510,16 @@ pub fn draw_editor_row<Msg>(
     }
     let blank: str = if vr.first { "" } else { blank_gutter(num_w) }
     let guides: Vec<u64> = indent_guides(line)
+    let search_marks: Vec<SearchMark> = Vec.new()
+    if s.editor.search_active && s.editor.search_query.len() > 0u64 {
+        let row_matches: Vec<SearchMatch> = search_marks_for_row(
+            s.editor.search_matches.view_of(), row,
+        )
+        for i in 0..row_matches.len() {
+            let m: SearchMatch = row_matches[i]
+            search_marks.push(SearchMark { start: m.col, end: m.col + m.len })
+        }
+    }
     v.rich(width: .Fill, height: .fixed(1), background: row_bg) { mut v =>
         if vr.first {
             v.span(sign, tui.Style {
@@ -512,7 +550,8 @@ pub fn draw_editor_row<Msg>(
                     continue
                 }
                 draw_code_slice(
-                    mut v, line, pos, hcol, spans, th, paint, marks.view_of(), guides.view_of(),
+                    mut v, line, pos, hcol, spans, th, paint, marks.view_of(),
+                    search_marks.view_of(), guides.view_of(),
                 )
                 let txt = ""
                 if h.padding_left {
@@ -531,7 +570,8 @@ pub fn draw_editor_row<Msg>(
             }
         }
         draw_code_slice(
-            mut v, line, pos, vr.end, spans, th, paint, marks.view_of(), guides.view_of(),
+            mut v, line, pos, vr.end, spans, th, paint, marks.view_of(),
+            search_marks.view_of(), guides.view_of(),
         )
         if vr.end == line.len() && s.editor.ts.valid
             && s.editor.ts.path == s.editor.buffer.path

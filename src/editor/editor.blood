@@ -51,6 +51,14 @@ pub struct EditorState {
     pub awaiting_space: bool,
     pub awaiting_textobj: u8,
     pub awaiting_z: bool,
+    pub search_active: bool = false,
+    pub search_query: str = "",
+    pub search_forward: bool = true,
+    pub search_whole_word: bool = false,
+    pub search_prompt_open: bool = false,
+    pub search_prompt_forward: bool = true,
+    pub search_prompt_query: str = "",
+    pub search_matches: Vec<SearchMatch> = Vec.new(),
     pub repeat_scratch: Vec<u32>,
     pub last_change: Vec<u32>,
     pub repeat_changed: bool,
@@ -153,6 +161,14 @@ fn apply_buffer(mut e: EditorState, move b: Buffer, path: str, preview: bool) {
     e.awaiting_space = false
     e.awaiting_textobj = 0u8
     e.awaiting_z = false
+    e.search_active = false
+    e.search_query = ""
+    e.search_forward = true
+    e.search_whole_word = false
+    e.search_prompt_open = false
+    e.search_prompt_forward = true
+    e.search_prompt_query = ""
+    e.search_matches.clear()
     e.repeat_scratch.clear()
     e.last_change.clear()
     e.repeat_changed = false
@@ -259,6 +275,14 @@ pub fn EditorState.close(mut e: EditorState) {
     e.awaiting_space = false
     e.awaiting_textobj = 0u8
     e.awaiting_z = false
+    e.search_active = false
+    e.search_query = ""
+    e.search_forward = true
+    e.search_whole_word = false
+    e.search_prompt_open = false
+    e.search_prompt_forward = true
+    e.search_prompt_query = ""
+    e.search_matches.clear()
     e.repeat_scratch.clear()
     e.last_change.clear()
     e.repeat_changed = false

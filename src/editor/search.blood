@@ -1,0 +1,249 @@
+/// In-buffer literal search support: smart-case matching, word search and match navigation.
+namespace bed
+
+@derive(Copy)
+pub struct SearchMatch {
+    pub row: u64
+    pub col: u64
+    pub len: u64
+}
+
+fn search_has_upper(text: str) -> bool {
+    for i in 0..text.len() {
+        let b: u8 = text.byte(i)
+        if b >= 'A' && b <= 'Z' {
+            return true
+        }
+    }
+    false
+}
+
+fn search_is_word_byte(b: u8) -> bool {
+    (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z')
+        || (b >= '0' && b <= '9') || b == '_' || b >= 128u8
+}
+
+fn search_find_from(text: str, needle: str, start: u64) -> Option<u64> {
+    let res: Option<u64> = try {
+        .Some(text.find_from(needle, start)?)
+    } catch {
+        NotFound {} => .None,
+    }
+    res
+}
+
+/// Collects non-overlapping literal matches of `query` using smart case.
+pub fn search_collect_lines(lines: [str], query: str, whole_word: bool) -> Vec<SearchMatch> {
+    let out: Vec<SearchMatch> = Vec.new()
+    if query.len() == 0u64 {
+        return out
+    }
+    let sensitive: bool = search_has_upper(query)
+    let needle: str = if sensitive { query.clone() } else { std.text.ascii_lower_str(query) }
+    let nlen: u64 = needle.len()
+    if nlen == 0u64 {
+        return out
+    }
+    for row in 0..lines.len() {
+        let line: str = lines[row]
+        let hay: str = if sensitive { line.clone() } else { std.text.ascii_lower_str(line) }
+        let cursor: u64 = 0u64
+        while cursor + nlen <= hay.len() {
+            let .Some(idx) = search_find_from(hay, needle, cursor) else {
+                break
+            }
+            let end: u64 = idx + nlen
+            let boundary_ok: bool = if !whole_word {
+                true
+            } else {
+                let before_bad: bool = idx > 0u64 && search_is_word_byte(line.byte(idx - 1u64))
+                let after_bad: bool = end < line.len() && search_is_word_byte(line.byte(end))
+                !before_bad && !after_bad
+            }
+            if boundary_ok {
+                out.push(SearchMatch { row: row, col: idx, len: nlen })
+                cursor = end
+            } else {
+                cursor = idx + 1u64
+            }
+        }
+    }
+    out
+}
+
+pub fn search_word_at(lines: [str], row: u64, col: u64) -> Option<(str, u64, u64)> {
+    if row >= lines.len() {
+        return .None
+    }
+    let line: str = lines[row]
+    if line.len() == 0u64 {
+        return .None
+    }
+    let c: u64 = if col >= line.len() { line.len() } else { col }
+    if c < line.len() && Buffer.char_class_at(line, c) != 1u8 {
+        let dec = std.text.decode_char_bounded(line, c, line.len())
+        let step: u64 = if dec.len == 0u64 { 1u64 } else { dec.len }
+        c = if c + step <= line.len() { c + step } else { c }
+        while c < line.len() && Buffer.char_class_at(line, c) == 0u8 {
+            c = Buffer.next_boundary(line, c)
+        }
+    }
+    if c >= line.len() || Buffer.char_class_at(line, c) != 1u8 {
+        return .None
+    }
+    let start: u64 = c
+    while start > 0u64 {
+        let prev: u64 = Buffer.prev_boundary(line, start)
+        if Buffer.char_class_at(line, prev) != 1u8 {
+            break
+        }
+        start = prev
+    }
+    let end: u64 = c
+    while end < line.len() && Buffer.char_class_at(line, end) == 1u8 {
+        end = Buffer.next_boundary(line, end)
+    }
+    if end <= start {
+        return .None
+    }
+    .Some((line[start..end].clone(), start, end))
+}
+
+pub fn search_marks_for_row(matches: [SearchMatch], row: u64) -> Vec<SearchMatch> {
+    let out: Vec<SearchMatch> = Vec.new()
+    for i in 0..matches.len() {
+        if matches[i].row == row {
+            out.push(matches[i])
+        }
+    }
+    out
+}
+
+pub fn State.search_refresh(mut s: State) {
+    if s.editor.search_query.len() == 0u64 {
+        s.editor.search_matches.clear()
+    } else {
+        s.editor.search_matches = search_collect_lines(
+            s.editor.buffer.lines.view_of(),
+            s.editor.search_query,
+            s.editor.search_whole_word,
+        )
+    }
+}
+
+fn search_match_after(cursor: Pos, matches: [SearchMatch]) -> Option<u64> {
+    for i in 0..matches.len() {
+        let m: SearchMatch = matches[i]
+        if m.row > cursor.row || (m.row == cursor.row && m.col > cursor.col) {
+            return .Some(i)
+        }
+    }
+    if matches.len() > 0u64 { .Some(0u64) } else { .None }
+}
+
+fn search_match_before(cursor: Pos, matches: [SearchMatch]) -> Option<u64> {
+    let found: Option<u64> = .None
+    for i in 0..matches.len() {
+        let m: SearchMatch = matches[i]
+        if m.row < cursor.row || (m.row == cursor.row && m.col < cursor.col) {
+            found = .Some(i)
+        } else {
+            break
+        }
+    }
+    match found {
+        .Some(i) => .Some(i),
+        .None => if matches.len() > 0u64 { .Some(matches.len() - 1u64) } else { .None },
+    }
+}
+
+/// Moves the cursor to the next/previous search match with wrap-around.
+pub fn State.search_jump_match(mut s: State, forward: bool) -> bool {
+    if s.editor.search_matches.len() == 0u64 {
+        return false
+    }
+    let cursor: Pos = Pos {
+        row: s.editor.buffer.cursor_row,
+        col: s.editor.buffer.cursor_col,
+    }
+    let hit: Option<u64> = if forward {
+        search_match_after(cursor, s.editor.search_matches.view_of())
+    } else {
+        search_match_before(cursor, s.editor.search_matches.view_of())
+    }
+    let .Some(ix) = hit else { return false }
+    let m: SearchMatch = s.editor.search_matches[ix]
+    Buffer.set_cursor(mut s.editor.buffer, m.row, m.col)
+    Buffer.clamp_normal(mut s.editor.buffer)
+    s.adjust_cursor_for_folds(false)
+    true
+}
+
+pub fn State.open_search_prompt(mut s: State, forward: bool) {
+    if !s.editor.loaded {
+        return
+    }
+    s.editor.search_prompt_open = true
+    s.editor.search_prompt_forward = forward
+    s.editor.search_prompt_query = ""
+    s.editor.reset_pending()
+}
+
+pub fn State.cancel_search_prompt(mut s: State) {
+    s.editor.search_prompt_open = false
+    s.editor.search_prompt_query = ""
+}
+
+pub fn State.accept_search_prompt(mut s: State) -> bool {
+    if !s.editor.search_prompt_open {
+        return false
+    }
+    let raw: str = s.editor.search_prompt_query.clone()
+    let use_q: bool = raw.len() > 0u64
+    if use_q {
+        s.editor.search_query = raw
+        s.editor.search_whole_word = false
+    }
+    let forward: bool = s.editor.search_prompt_forward
+    s.editor.search_forward = forward
+    s.editor.search_prompt_open = false
+    s.editor.search_prompt_query = ""
+    s.editor.search_active = s.editor.search_query.len() > 0u64
+    s.search_refresh()
+    if s.editor.search_matches.len() == 0u64 {
+        s.editor.message = "pattern not found"
+        return false
+    }
+    let ok: bool = s.search_jump_match(forward)
+    if ok && use_q {
+        s.editor.message = ""
+    }
+    ok
+}
+
+/// Starts a whole-word search for the word under the cursor (`*`).
+pub fn State.search_word_under_cursor(mut s: State) -> bool {
+    if !s.editor.loaded {
+        return false
+    }
+    let row: u64 = s.editor.buffer.cursor_row
+    let col: u64 = s.editor.buffer.cursor_col
+    match search_word_at(s.editor.buffer.lines.view_of(), row, col) {
+        .Some((word, _start, _end)) => {
+            s.editor.search_query = word
+            s.editor.search_whole_word = true
+            s.editor.search_forward = true
+            s.editor.search_active = true
+            s.search_refresh()
+            if s.editor.search_matches.len() == 0u64 {
+                s.editor.message = "pattern not found"
+                return false
+            }
+            s.search_jump_match(true)
+        },
+        .None => {
+            s.editor.message = "no word under cursor"
+            false
+        },
+    }
+}

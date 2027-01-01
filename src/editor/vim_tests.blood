@@ -220,14 +220,15 @@ test "selecting a directory keeps the current preview" {
     }
 }
 
-test "question mark opens help in normal and types in insert" {
+test "question mark starts backward search in normal and types in insert" {
     provide { std.sys.SystemFs, TreeSitterSys } {
         let s: State = editor_state("abc", "")
         let _ = on_event(mut s, key('?'))
-        assert s.show_help
-        let _ = on_event(mut s, key('j'))
+        assert s.editor.search_prompt_open
+        assert !s.editor.search_prompt_forward
         assert !s.show_help
-        assert s.editor.buffer.cursor_row == 0u64
+        let _ = on_event(mut s, key(terminal.KEY_ESCAPE))
+        assert !s.editor.search_prompt_open
 
         let s2: State = editor_state("abc", "")
         type_keys(mut s2, ['i', '?'])

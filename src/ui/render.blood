@@ -528,6 +528,20 @@ fn draw_hints<Msg>(mut v: tui.View<Msg>, s: State, th: tui.Theme) {
             draw_hint(mut v, "↑/↓", "select", th)
             draw_hint(mut v, "Enter", "accept", th)
             draw_hint(mut v, "Esc", "close", th)
+        } else if in_editor && s.editor.search_prompt_open {
+            let prefix: str = if s.editor.search_prompt_forward { "/" } else { "?" }
+            v.rich { mut v =>
+                v.span(prefix, tui.Style { foreground: th.accent.foreground, attributes: ui.tokens.ATTR_BOLD })
+                v.span(
+                    s.editor.search_prompt_query,
+                    tui.Style { foreground: th.title.foreground, attributes: th.title.attributes },
+                )
+                v.span("▌", tui.Style { foreground: th.accent.foreground, attributes: 0u16 })
+                v.span(
+                    "  Enter search · Esc cancel",
+                    tui.Style { foreground: th.quiet.foreground, attributes: th.quiet.attributes },
+                )
+            }
         } else if in_editor && s.editor.vim_mode is .Command {
             let cmdline: str = ":${s.editor.cmd}"
             v.text(cmdline, foreground: th.text.foreground, attributes: th.text.attributes)
@@ -573,9 +587,10 @@ fn draw_hints<Msg>(mut v: tui.View<Msg>, s: State, th: tui.Theme) {
                     draw_hint(mut v, "Esc", "cancel", th)
                     draw_hint(mut v, "i/a", "insert", th)
                     draw_hint(mut v, "v", "visual", th)
+                    draw_hint(mut v, "/", "search", th)
                     draw_hint(mut v, ":", "command", th)
                     draw_hint(mut v, "u", "undo", th)
-                    draw_hint(mut v, "?", "help", th)
+                    draw_hint(mut v, ":help", "help", th)
                 },
                 .Command => (),
             }
@@ -676,7 +691,7 @@ fn help_column_right<Msg>(mut v: tui.View<Msg>, fg: ui.tokens.PackedColor) {
         help_row(mut v, "d c y + motion", "Operators", fg)
         help_row(mut v, "dd/cc/yy · x X D C", "Line / char edits", fg)
         help_row(mut v, "p P · u / Ctrl-r", "Paste, undo, redo", fg)
-        help_row(mut v, ". · v / V", "Repeat / visual", fg)
+        help_row(mut v, ". · v/V · / ?", "Repeat, visual, search", fg)
         help_heading(mut v, "LSP · AST · COMMANDS", fg)
         help_row(mut v, "K · g d · g r", "Hover, def, refs", fg)
         help_row(mut v, "Space r · g b", "Rename / blame", fg)
